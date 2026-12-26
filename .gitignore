@@ -1,0 +1,54 @@
+# Build artifacts & Xcode / Swift / Python outputs
+build/
+.build/
+DerivedData/
+.swiftpm/
+*.xcresult/
+*.xcarchive/
+*.dSYM/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Personal databases & local state
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+*.realm
+*.store
+spaces.json
+personal-data/
+
+# User attachments & local recordings
+attachments/
+recordings/
+*.mov
+*.mp4
+
+# Model configs, weights & local credentials
+models/
+*.gguf
+*.safetensors
+*.mlmodelc/
+model-config.*
+.env
+.env.*
+hub.json
+*.secret*
+
+# Local evidence & unredacted receipts
+evidence/
+*.unredacted*
+*.raw.log
+
+# OS & editor files
+.DS_Store
+*.swp
+*~
