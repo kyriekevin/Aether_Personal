@@ -9,6 +9,75 @@ private struct FixedTimelineClock: TimelineClock {
     func currentTimeZone() -> TimeZone { timeZone }
 }
 
+private final class ControllableTimelineStore: TimelineStore, @unchecked Sendable {
+    private let underlying: any TimelineStore
+    private let lock = NSLock()
+    private var shouldFailFetch: Bool
+    private var failAfterFirstSaveCommit: Bool
+
+    init(
+        underlying: any TimelineStore,
+        shouldFailFetch: Bool = false,
+        failAfterFirstSaveCommit: Bool = false
+    ) {
+        self.underlying = underlying
+        self.shouldFailFetch = shouldFailFetch
+        self.failAfterFirstSaveCommit = failAfterFirstSaveCommit
+    }
+
+    func setShouldFailFetch(_ value: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        shouldFailFetch = value
+    }
+
+    func saveCapture(rawText: String, requestId: String) throws -> SaveReceipt {
+        let receipt = try underlying.saveCapture(rawText: rawText, requestId: requestId)
+        lock.lock()
+        let shouldThrow = failAfterFirstSaveCommit
+        failAfterFirstSaveCommit = false
+        lock.unlock()
+        if shouldThrow {
+            throw TimelineStoreError.diskWriteFailed("Simulated post-commit acknowledgement loss")
+        }
+        return receipt
+    }
+
+    func fetchEntries() throws -> [TimelineEntry] {
+        lock.lock()
+        let fail = shouldFailFetch
+        lock.unlock()
+        if fail {
+            throw TimelineStoreError.storageUnavailable("Simulated local archive read failure")
+        }
+        return try underlying.fetchEntries()
+    }
+
+    func fetchEntry(id: UUID) throws -> TimelineEntry? {
+        try underlying.fetchEntry(id: id)
+    }
+}
+
+private final class ToggleFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool
+
+    init(_ value: Bool) { self.value = value }
+
+    var isEnabled: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            value = newValue
+        }
+    }
+}
+
 final class PersonalOfflineCaptureTests: XCTestCase {
     private var tempDir: URL!
 
@@ -96,23 +165,28 @@ final class PersonalOfflineCaptureTests: XCTestCase {
         XCTAssertEqual(try restartedStore.fetchEntries().count, 1)
     }
 
-    // AC2: Request ID rotates only after confirmed save; intentionally re-entering identical text saves a 2nd entry
+    // AC2: Rapid duplicate ViewModel submission creates only 1 entry; re-entering identical text creates 2 entries
     @MainActor
-    func testAC2_ViewModelRotatesRequestIdOnlyAfterSuccessAndAllowsIntentionalDuplicateContent() throws {
+    func testAC2_ViewModelRapidDuplicateTriggerCreatesSingleEntryAndReentryCreatesTwo() throws {
         let clock = try fixedClock()
-        let storeURL = tempDir.appendingPathComponent("personal-vm-dup.sqlite")
+        let storeURL = tempDir.appendingPathComponent("personal-vm-rapid-dup.sqlite")
         let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
         let vm = TimelineViewModel(store: store)
 
         let initialRequestId = vm.currentRequestId
         vm.draftText = "喝了一杯水"
+
+        // Rapid consecutive trigger for the same submission produces only 1 entry
         let firstReceipt = vm.submitDraft()
+        let rapidDuplicate = vm.submitDraft()
 
         XCTAssertNotNil(firstReceipt)
+        XCTAssertNil(rapidDuplicate, "Immediate second trigger on the same draft must not duplicate")
         XCTAssertEqual(vm.entries.count, 1)
         XCTAssertEqual(vm.draftText, "")
         XCTAssertNotEqual(vm.currentRequestId, initialRequestId, "Request ID must rotate after confirmed save")
 
+        // Intentionally re-entering identical text creates a second distinct entry
         vm.draftText = "喝了一杯水"
         let secondReceipt = vm.submitDraft()
 
@@ -122,6 +196,30 @@ final class PersonalOfflineCaptureTests: XCTestCase {
 
         let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
         XCTAssertEqual(try restartedStore.fetchEntries().count, 2)
+    }
+
+    // AC2: Replay of same request ID through ViewModel after lost acknowledgement deduplicates to single entry
+    @MainActor
+    func testAC2_ViewModelReplayWithSameRequestIdDeduplicatesInStoreAndMemory() throws {
+        let clock = try fixedClock()
+        let storeURL = tempDir.appendingPathComponent("personal-vm-replay.sqlite")
+        let sqliteStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let flakyAckStore = ControllableTimelineStore(underlying: sqliteStore, failAfterFirstSaveCommit: true)
+        let vm = TimelineViewModel(store: flakyAckStore)
+
+        let originalRequestId = vm.currentRequestId
+        vm.draftText = "地铁换乘提醒"
+
+        let firstAttempt = vm.submitDraft()
+        XCTAssertNil(firstAttempt)
+        XCTAssertEqual(vm.currentRequestId, originalRequestId)
+        XCTAssertEqual(vm.draftText, "地铁换乘提醒")
+
+        let replayAttempt = vm.submitDraft()
+        XCTAssertNotNil(replayAttempt)
+        XCTAssertTrue(replayAttempt?.wasDeduplicated == true)
+        XCTAssertEqual(vm.entries.count, 1)
+        XCTAssertEqual(try sqliteStore.fetchEntries().count, 1)
     }
 
     // AC2: Whitespace-only input cannot submit and creates zero entries
@@ -165,10 +263,17 @@ final class PersonalOfflineCaptureTests: XCTestCase {
         XCTAssertEqual(vm.draftText, originalText, "Draft must remain untouched on disk write failure")
         XCTAssertEqual(vm.currentRequestId, requestIdBeforeFailure, "Request ID must not rotate after failed save")
         XCTAssertNotNil(vm.saveErrorMessage)
+        XCTAssertTrue(vm.canRetry)
         XCTAssertEqual(try store.fetchEntries().count, 0)
 
-        // Fault cleared (one-shot consumed); retry persists exactly once
-        let retryReceipt = vm.retrySubmit()
+        // Clearing draft disables retry so user cannot trigger empty retry
+        vm.draftText = "   "
+        XCTAssertFalse(vm.canRetry)
+        vm.draftText = originalText
+        XCTAssertTrue(vm.canRetry)
+
+        // Fault cleared (one-shot consumed); retry via single submitDraft() path persists exactly once
+        let retryReceipt = vm.submitDraft()
         XCTAssertNotNil(retryReceipt)
         XCTAssertEqual(retryReceipt?.entry.receiptStatus, .savedLocally)
         XCTAssertNil(vm.saveErrorMessage)
@@ -181,6 +286,75 @@ final class PersonalOfflineCaptureTests: XCTestCase {
         let restored = try restartedStore.fetchEntries()
         XCTAssertEqual(restored.count, 1)
         XCTAssertEqual(restored.first?.rawText, originalText)
+    }
+
+    // Storage read failure exposes explicit error rather than silent empty list and preserves draft
+    @MainActor
+    func testStorageLoadFailureExposesErrorInsteadOfSilentEmptyListAndRecoversOnRetry() throws {
+        let clock = try fixedClock()
+        let storeURL = tempDir.appendingPathComponent("personal-load-failure.sqlite")
+        let sqliteStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        _ = try sqliteStore.saveCapture(rawText: "已有的一条记录", requestId: "req-existing-001")
+
+        let controlledStore = ControllableTimelineStore(underlying: sqliteStore, shouldFailFetch: true)
+        let vm = TimelineViewModel(store: controlledStore)
+        vm.draftText = "未保存草稿"
+
+        XCTAssertFalse(vm.loadEntries())
+        XCTAssertNotNil(vm.storageErrorMessage, "Storage read failure must expose explicit error instead of silent empty list")
+        XCTAssertTrue(vm.entries.isEmpty)
+        XCTAssertEqual(vm.draftText, "未保存草稿", "Draft must be preserved when storage load fails")
+
+        // Retry after read failure resolves
+        controlledStore.setShouldFailFetch(false)
+        XCTAssertTrue(vm.loadEntries())
+        XCTAssertNil(vm.storageErrorMessage)
+        XCTAssertEqual(vm.entries.count, 1)
+        XCTAssertEqual(vm.entries.first?.rawText, "已有的一条记录")
+        XCTAssertEqual(vm.draftText, "未保存草稿")
+    }
+
+    // Primary store open failure does not silently fall back to temp storage; preserves draft and recovers on retry
+    @MainActor
+    func testPrimaryStoreOpenFailureExposesErrorPreservesDraftAndRecoversOnRetry() throws {
+        let clock = try fixedClock()
+        let storeURL = tempDir.appendingPathComponent("personal-open-recovery.sqlite")
+        let shouldFailOpen = ToggleFlag(true)
+
+        let vm = TimelineViewModel {
+            if shouldFailOpen.isEnabled {
+                throw TimelineStoreError.storageUnavailable("Primary container temporarily unavailable")
+            }
+            return try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        }
+
+        XCTAssertFalse(vm.loadEntries())
+        XCTAssertNotNil(vm.storageErrorMessage)
+        XCTAssertTrue(vm.entries.isEmpty)
+
+        // Attempting to save while store is unavailable must not claim savedLocally and must preserve draft & request ID
+        let requestId = vm.currentRequestId
+        vm.draftText = "容器暂不可用时的草稿"
+        XCTAssertNil(vm.submitDraft())
+        XCTAssertNil(vm.lastSavedEntry)
+        XCTAssertEqual(vm.draftText, "容器暂不可用时的草稿")
+        XCTAssertEqual(vm.currentRequestId, requestId)
+        XCTAssertNotNil(vm.saveErrorMessage)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storeURL.path))
+
+        // Recover primary store -> retry load succeeds and subsequent save persists cleanly
+        shouldFailOpen.isEnabled = false
+        XCTAssertTrue(vm.loadEntries())
+        XCTAssertNil(vm.storageErrorMessage)
+        XCTAssertEqual(vm.draftText, "容器暂不可用时的草稿")
+
+        let receipt = vm.submitDraft()
+        XCTAssertEqual(receipt?.entry.receiptStatus, .savedLocally)
+        XCTAssertNil(vm.saveErrorMessage)
+        XCTAssertEqual(vm.entries.count, 1)
+
+        let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        XCTAssertEqual(try restartedStore.fetchEntries().count, 1)
     }
 
     // Free-exploration counterexample: emojis, blank lines, quotes, punctuation, SQL metacharacters, long line
@@ -205,7 +379,6 @@ final class PersonalOfflineCaptureTests: XCTestCase {
         let restored = try XCTUnwrap(restartedStore.fetchEntry(id: receipt.entry.id))
         XCTAssertEqual(restored.rawText, exotic)
         XCTAssertEqual(restored.receiptStatus, .savedLocally)
-        XCTAssertEqual(store.configuredFileProtection, .complete)
         XCTAssertTrue(FileManager.default.fileExists(atPath: storeURL.path))
 
         // On real iOS hardware FileProtectionType is persisted in filesystem xattrs;

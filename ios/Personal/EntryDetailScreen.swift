@@ -21,23 +21,13 @@ struct EntryDetailScreen: View {
 
     private var rawTextCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("原文")
-                        .font(.headline)
-                        .foregroundStyle(.secondary)
-                    ReceiptStatusBadge(status: entry.receiptStatus)
-                        .accessibilityIdentifier("detail.status")
-                }
-            } else {
-                HStack(spacing: 8) {
-                    Text("原文")
-                        .font(.headline)
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 8)
-                    ReceiptStatusBadge(status: entry.receiptStatus)
-                        .accessibilityIdentifier("detail.status")
-                }
+            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 8) {
+                Text("原文")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+            } trailing: {
+                ReceiptStatusBadge(status: entry.receiptStatus)
+                    .accessibilityIdentifier("detail.status")
             }
 
             Text(entry.rawText)
@@ -98,32 +88,18 @@ struct EntryDetailScreen: View {
         )
     }
 
-    @ViewBuilder
     private func metadataRow(title: String, value: String, identifier: String, monospaced: Bool) -> some View {
-        let valueView = Text(value)
-            .font(monospaced ? .subheadline.monospacedDigit() : .subheadline)
-            .foregroundStyle(.primary)
-            .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
-            .accessibilityIdentifier(identifier)
-
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                valueView
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-        } else {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(title)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
-                valueView
-            }
-            .accessibilityElement(children: .combine)
+        AdaptiveRow(horizontalAlignment: .firstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        } trailing: {
+            Text(value)
+                .font(monospaced ? .subheadline.monospacedDigit() : .subheadline)
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+                .accessibilityIdentifier(identifier)
         }
+        .accessibilityElement(children: .combine)
     }
 }

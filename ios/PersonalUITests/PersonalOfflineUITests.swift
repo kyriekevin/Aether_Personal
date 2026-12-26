@@ -20,6 +20,7 @@ final class PersonalOfflineUITests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    @MainActor
     private func makeApp(
         resetStore: Bool = false,
         failNextWrite: Int = 0,
@@ -43,6 +44,7 @@ final class PersonalOfflineUITests: XCTestCase {
         return app
     }
 
+    @MainActor
     private func enterText(_ text: String, into editor: XCUIElement, in app: XCUIApplication) {
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         editor.tap()
@@ -104,9 +106,9 @@ final class PersonalOfflineUITests: XCTestCase {
         XCTAssertTrue(relaunched.staticTexts["detail.receivedAt"].exists)
     }
 
-    // AC2: Blank input rejected; intentional re-entry of same text saves two distinct entries
+    // AC2: Blank input rejected; rapid double-tap on Save creates 1 entry; intentional re-entry creates 2 entries
     @MainActor
-    func testAC2_BlankRejectedAndIntentionalRepeatCreatesTwoEntries() throws {
+    func testAC2_BlankRejectedRapidDoubleTapSingleEntryAndIntentionalRepeatCreatesTwo() throws {
         let app = makeApp(resetStore: true)
         app.launch()
 
@@ -116,7 +118,7 @@ final class PersonalOfflineUITests: XCTestCase {
         enterText("   \n  ", into: editor, in: app)
         XCTAssertFalse(saveButton.isEnabled, "Whitespace-only input must not be submittable")
 
-        // Clear editor and submit first real entry
+        // Clear editor and trigger rapid double-tap on the real Save button
         editor.tap()
         editor.press(forDuration: 0.8)
         if app.menuItems["Select All"].waitForExistence(timeout: 1.5) {
@@ -130,11 +132,12 @@ final class PersonalOfflineUITests: XCTestCase {
 
         enterText("喝了一杯冰美式", into: editor, in: app)
         XCTAssertTrue(saveButton.isEnabled)
-        saveButton.tap()
+        saveButton.doubleTap()
 
         let cards = app.buttons.matching(identifier: "timeline.entry.card")
         XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 5))
-        XCTAssertEqual(cards.count, 1)
+        XCTAssertEqual(cards.count, 1, "Rapid double-tap on Save for the same submission must create only 1 entry")
+        XCTAssertEqual(cards.firstMatch.value as? String, "已存本机")
 
         // Intentionally re-enter the same text and save a second time
         enterText("喝了一杯冰美式", into: editor, in: app)
@@ -166,6 +169,7 @@ final class PersonalOfflineUITests: XCTestCase {
         // Failure banner visible, zero saved cards, draft preserved verbatim
         let retryButton = app.buttons["timeline.error.retryButton"]
         XCTAssertTrue(retryButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(retryButton.isEnabled)
         XCTAssertTrue(app.staticTexts["timeline.error.message"].exists)
         XCTAssertEqual(app.buttons.matching(identifier: "timeline.entry.card").count, 0)
         XCTAssertEqual(editor.value as? String, expectedText)

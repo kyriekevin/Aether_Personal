@@ -85,12 +85,6 @@ public final class WriteFaultInjector: @unchecked Sendable {
         self.remainingFailures = max(0, remainingFailures)
     }
 
-    public func armFailures(_ count: Int) {
-        lock.lock()
-        defer { lock.unlock() }
-        remainingFailures = max(0, count)
-    }
-
     public func consumeFailureIfArmed() -> Bool {
         lock.lock()
         defer { lock.unlock() }

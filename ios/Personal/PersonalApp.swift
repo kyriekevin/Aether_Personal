@@ -1,6 +1,7 @@
 import SwiftUI
 import PersonalCore
 
+#if DEBUG
 private struct FixedLaunchClock: TimelineClock {
     let date: Date
     let timeZone: TimeZone
@@ -8,16 +9,18 @@ private struct FixedLaunchClock: TimelineClock {
     func now() -> Date { date }
     func currentTimeZone() -> TimeZone { timeZone }
 }
+#endif
 
 @main
 struct PersonalApp: App {
     @State private var viewModel: TimelineViewModel
 
     init() {
+        #if DEBUG
         let args = ProcessInfo.processInfo.arguments
-        let storeURL = Self.resolveStoreURL(arguments: args)
+        let storeURLResult = Self.resolveStoreURL(arguments: args)
 
-        if args.contains("--personal-reset-store") {
+        if args.contains("--personal-reset-store"), case .success(let storeURL) = storeURLResult {
             let fm = FileManager.default
             for suffix in ["", "-wal", "-shm"] {
                 let target = storeURL.path + suffix
@@ -30,29 +33,22 @@ struct PersonalApp: App {
         let failCount = Self.intValue(after: "--personal-fail-next-write", in: args) ?? 0
         let faultInjector = WriteFaultInjector(remainingFailures: failCount)
         let clock = Self.resolveClock(arguments: args)
+        #else
+        let storeURLResult = Self.resolvePrimaryStoreURL()
+        let faultInjector = WriteFaultInjector()
+        let clock: any TimelineClock = SystemTimelineClock()
+        #endif
 
-        do {
-            let store = try SQLiteTimelineStore(
+        let vm = TimelineViewModel {
+            let storeURL = try storeURLResult.get()
+            return try SQLiteTimelineStore(
                 storageURL: storeURL,
                 clock: clock,
                 faultInjector: faultInjector
             )
-            let vm = TimelineViewModel(store: store)
-            vm.loadEntries()
-            _viewModel = State(initialValue: vm)
-        } catch {
-            // Fallback to isolated temporary directory if primary container is unavailable
-            let fallbackURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("personal-fallback.sqlite")
-            let fallbackStore = try! SQLiteTimelineStore(
-                storageURL: fallbackURL,
-                clock: clock,
-                faultInjector: faultInjector
-            )
-            let vm = TimelineViewModel(store: fallbackStore)
-            vm.loadEntries()
-            _viewModel = State(initialValue: vm)
         }
+        vm.loadEntries()
+        _viewModel = State(initialValue: vm)
     }
 
     var body: some Scene {
@@ -62,15 +58,25 @@ struct PersonalApp: App {
         }
     }
 
-    private static func resolveStoreURL(arguments: [String]) -> URL {
-        if let customPath = stringValue(after: "--personal-store-path", in: arguments), !customPath.isEmpty {
-            return URL(fileURLWithPath: customPath)
+    private static func resolvePrimaryStoreURL() -> Result<URL, Error> {
+        guard let appSupport = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first else {
+            return .failure(TimelineStoreError.storageUnavailable("Application Support directory unavailable"))
         }
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return appSupport
+        let url = appSupport
             .appendingPathComponent("Personal", isDirectory: true)
             .appendingPathComponent("personal.sqlite")
+        return .success(url)
+    }
+
+    #if DEBUG
+    private static func resolveStoreURL(arguments: [String]) -> Result<URL, Error> {
+        if let customPath = stringValue(after: "--personal-store-path", in: arguments), !customPath.isEmpty {
+            return .success(URL(fileURLWithPath: customPath))
+        }
+        return resolvePrimaryStoreURL()
     }
 
     private static func resolveClock(arguments: [String]) -> any TimelineClock {
@@ -92,4 +98,5 @@ struct PersonalApp: App {
         guard let raw = stringValue(after: flag, in: args) else { return nil }
         return Int(raw)
     }
+    #endif
 }

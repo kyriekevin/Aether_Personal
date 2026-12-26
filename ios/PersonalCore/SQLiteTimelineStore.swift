@@ -5,7 +5,6 @@ private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self
 
 public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     public let storageURL: URL
-    public let configuredFileProtection: FileProtectionType = .complete
     private let clock: any TimelineClock
     private let faultInjector: WriteFaultInjector
     private let lock = NSLock()
@@ -234,33 +233,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         while true {
             let step = sqlite3_step(stmt)
             if step == SQLITE_ROW {
-                guard
-                    let idStr = columnText(stmt, 0), let id = UUID(uuidString: idStr),
-                    let captureIdStr = columnText(stmt, 1), let captureId = UUID(uuidString: captureIdStr),
-                    let requestId = columnText(stmt, 2),
-                    let rawText = columnText(stmt, 3),
-                    let summary = columnText(stmt, 4),
-                    let tzId = columnText(stmt, 6),
-                    let statusRaw = columnText(stmt, 9),
-                    let status = ReceiptStatus(rawValue: statusRaw)
-                else {
-                    continue
-                }
-                let occurredAtMs = sqlite3_column_int64(stmt, 5)
-                let utcOffset = Int(sqlite3_column_int64(stmt, 7))
-                let receivedAtMs = sqlite3_column_int64(stmt, 8)
-                result.append(TimelineEntry(
-                    id: id,
-                    captureId: captureId,
-                    requestId: requestId,
-                    rawText: rawText,
-                    summary: summary,
-                    occurredAt: Date(timeIntervalSince1970: Double(occurredAtMs) / 1000.0),
-                    originalTimeZoneId: tzId,
-                    originalUtcOffsetSeconds: utcOffset,
-                    receivedAt: Date(timeIntervalSince1970: Double(receivedAtMs) / 1000.0),
-                    receiptStatus: status
-                ))
+                result.append(try decodeEntry(from: stmt, startColumn: 0))
             } else if step == SQLITE_DONE {
                 break
             } else {
@@ -294,26 +267,33 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             if step == SQLITE_DONE { return nil }
             throw TimelineStoreError.storageUnavailable(lastErrorMessage())
         }
+        guard let receiptIdStr = columnText(stmt, 0), let receiptId = UUID(uuidString: receiptIdStr) else {
+            throw TimelineStoreError.storageUnavailable("Corrupt receipt row in local archive")
+        }
+        let entry = try decodeEntry(from: stmt, startColumn: 1)
+        return SaveReceipt(receiptId: receiptId, entry: entry, wasDeduplicated: true)
+    }
+
+    private func decodeEntry(from stmt: OpaquePointer, startColumn: Int32) throws -> TimelineEntry {
         guard
-            let receiptIdStr = columnText(stmt, 0), let receiptId = UUID(uuidString: receiptIdStr),
-            let eventIdStr = columnText(stmt, 1), let eventId = UUID(uuidString: eventIdStr),
-            let captureIdStr = columnText(stmt, 2), let captureId = UUID(uuidString: captureIdStr),
-            let reqId = columnText(stmt, 3),
-            let rawText = columnText(stmt, 4),
-            let summary = columnText(stmt, 5),
-            let tzId = columnText(stmt, 7),
-            let statusRaw = columnText(stmt, 10),
+            let idStr = columnText(stmt, startColumn), let id = UUID(uuidString: idStr),
+            let captureIdStr = columnText(stmt, startColumn + 1), let captureId = UUID(uuidString: captureIdStr),
+            let requestId = columnText(stmt, startColumn + 2),
+            let rawText = columnText(stmt, startColumn + 3),
+            let summary = columnText(stmt, startColumn + 4),
+            let tzId = columnText(stmt, startColumn + 6),
+            let statusRaw = columnText(stmt, startColumn + 9),
             let status = ReceiptStatus(rawValue: statusRaw)
         else {
-            return nil
+            throw TimelineStoreError.storageUnavailable("Corrupt timeline entry row in local archive")
         }
-        let occurredAtMs = sqlite3_column_int64(stmt, 6)
-        let utcOffset = Int(sqlite3_column_int64(stmt, 8))
-        let receivedAtMs = sqlite3_column_int64(stmt, 9)
-        let entry = TimelineEntry(
-            id: eventId,
+        let occurredAtMs = sqlite3_column_int64(stmt, startColumn + 5)
+        let utcOffset = Int(sqlite3_column_int64(stmt, startColumn + 7))
+        let receivedAtMs = sqlite3_column_int64(stmt, startColumn + 8)
+        return TimelineEntry(
+            id: id,
             captureId: captureId,
-            requestId: reqId,
+            requestId: requestId,
             rawText: rawText,
             summary: summary,
             occurredAt: Date(timeIntervalSince1970: Double(occurredAtMs) / 1000.0),
@@ -322,7 +302,6 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             receivedAt: Date(timeIntervalSince1970: Double(receivedAtMs) / 1000.0),
             receiptStatus: status
         )
-        return SaveReceipt(receiptId: receiptId, entry: entry, wasDeduplicated: true)
     }
 
     private func queryNextSequence() throws -> Int64 {

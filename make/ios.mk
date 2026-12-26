@@ -4,13 +4,27 @@ IOS_SCHEME := Personal
 IOS_SIM_NAME ?= Personal-PA01-Verify
 IOS_SIM_DEVICE_TYPE ?= com.apple.CoreSimulator.SimDeviceType.iPhone-17e
 IOS_SIM_RUNTIME ?= com.apple.CoreSimulator.SimRuntime.iOS-26-5
-IOS_DERIVED_DATA ?= /private/tmp/personal-pa01-derived-data
+IOS_WORKTREE_HASH := $(shell printf '%s' "$(CURDIR)" | shasum -a 256 | cut -c1-12)
+IOS_DERIVED_DATA ?= /private/tmp/personal-pa01-derived-data-$(IOS_WORKTREE_HASH)
 IOS_BUNDLE_ID := local.personal.app
+IOS_AX5_TEST := PersonalUITests/PersonalOfflineUITests/testAC4_AccessibilityExtraExtraLargeSubmitAndVoiceOverStatus
+
+define FIND_SIM_UDID
+xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(IOS_SIM_NAME)'), ''))"
+endef
+
+define REQUIRE_SIM_UDID
+UDID=$$($(FIND_SIM_UDID)); \
+if [ -z "$$UDID" ]; then \
+	echo "Error: isolated simulator '$(IOS_SIM_NAME)' not found" >&2; \
+	exit 1; \
+fi
+endef
 
 .PHONY: ios-ensure-sim ios-generate ios-build ios-test-unit ios-test-ui ios-perf-release verify-ios ios-demo
 
 ios-ensure-sim:
-	@UDID=$$(xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(IOS_SIM_NAME)'), ''))"); \
+	@UDID=$$($(FIND_SIM_UDID)); \
 	if [ -z "$$UDID" ]; then \
 		UDID=$$(xcrun simctl create "$(IOS_SIM_NAME)" "$(IOS_SIM_DEVICE_TYPE)" "$(IOS_SIM_RUNTIME)"); \
 		echo "Created isolated simulator $(IOS_SIM_NAME) ($$UDID)"; \
@@ -24,7 +38,7 @@ ios-generate:
 	@xcodegen generate --spec $(IOS_DIR)/project.yml --project $(IOS_DIR)
 
 ios-build: ios-generate ios-ensure-sim
-	@UDID=$$(xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(IOS_SIM_NAME)'), ''))"); \
+	@$(REQUIRE_SIM_UDID); \
 	xcodebuild build \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
@@ -34,7 +48,7 @@ ios-build: ios-generate ios-ensure-sim
 		CODE_SIGNING_ALLOWED=NO
 
 ios-test-unit: ios-generate ios-ensure-sim
-	@UDID=$$(xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(IOS_SIM_NAME)'), ''))"); \
+	@$(REQUIRE_SIM_UDID); \
 	xcodebuild test \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
@@ -45,7 +59,7 @@ ios-test-unit: ios-generate ios-ensure-sim
 		CODE_SIGNING_ALLOWED=NO
 
 ios-test-ui: ios-generate ios-ensure-sim
-	@UDID=$$(xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(IOS_SIM_NAME)'), ''))"); \
+	@$(REQUIRE_SIM_UDID); \
 	xcrun simctl ui "$$UDID" content_size large; \
 	xcodebuild test \
 		-project $(IOS_PROJECT) \
@@ -53,9 +67,8 @@ ios-test-ui: ios-generate ios-ensure-sim
 		-configuration Debug \
 		-destination "platform=iOS Simulator,id=$$UDID" \
 		-derivedDataPath "$(IOS_DERIVED_DATA)" \
-		-only-testing:PersonalUITests/PersonalOfflineUITests/testAC1_OfflineMultilineSaveAndKillRestartDetailVerbatim \
-		-only-testing:PersonalUITests/PersonalOfflineUITests/testAC2_BlankRejectedAndIntentionalRepeatCreatesTwoEntries \
-		-only-testing:PersonalUITests/PersonalOfflineUITests/testAC3_DiskWriteFailurePreservesDraftAndRetryPersistsOnce \
+		-only-testing:PersonalUITests \
+		-skip-testing:$(IOS_AX5_TEST) \
 		CODE_SIGNING_ALLOWED=NO && \
 	(xcrun simctl ui "$$UDID" content_size accessibility-extra-extra-large; \
 	xcodebuild test-without-building \
@@ -64,14 +77,14 @@ ios-test-ui: ios-generate ios-ensure-sim
 		-configuration Debug \
 		-destination "platform=iOS Simulator,id=$$UDID" \
 		-derivedDataPath "$(IOS_DERIVED_DATA)" \
-		-only-testing:PersonalUITests/PersonalOfflineUITests/testAC4_AccessibilityExtraExtraLargeSubmitAndVoiceOverStatus \
+		-only-testing:$(IOS_AX5_TEST) \
 		CODE_SIGNING_ALLOWED=NO; \
 	RC=$$?; \
 	xcrun simctl ui "$$UDID" content_size large; \
 	exit $$RC)
 
 ios-perf-release: ios-generate ios-ensure-sim
-	@UDID=$$(xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(IOS_SIM_NAME)'), ''))"); \
+	@$(REQUIRE_SIM_UDID); \
 	xcodebuild test \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
@@ -84,7 +97,7 @@ ios-perf-release: ios-generate ios-ensure-sim
 verify-ios: ios-test-unit ios-test-ui ios-perf-release
 
 ios-demo: ios-build
-	@UDID=$$(xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(IOS_SIM_NAME)'), ''))"); \
+	@$(REQUIRE_SIM_UDID); \
 	APP_PATH="$(IOS_DERIVED_DATA)/Build/Products/Debug-iphonesimulator/Personal.app"; \
 	open -a Simulator --args -CurrentDeviceUDID "$$UDID"; \
 	xcrun simctl install "$$UDID" "$$APP_PATH"; \

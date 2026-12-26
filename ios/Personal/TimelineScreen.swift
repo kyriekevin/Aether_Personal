@@ -13,15 +13,19 @@ struct TimelineScreen: View {
                 LazyVStack(spacing: 12) {
                     composerCard
 
-                    if viewModel.entries.isEmpty {
-                        emptyStateCard
-                    } else {
+                    if let storageError = viewModel.storageErrorMessage {
+                        storageErrorCard(message: storageError)
+                    }
+
+                    if !viewModel.entries.isEmpty {
                         ForEach(viewModel.entries) { entry in
                             NavigationLink(value: entry) {
                                 EntryCardView(entry: entry)
                             }
                             .buttonStyle(.plain)
                         }
+                    } else if viewModel.storageErrorMessage == nil {
+                        emptyStateCard
                     }
                 }
                 .padding(.horizontal, 16)
@@ -75,75 +79,50 @@ struct TimelineScreen: View {
         )
     }
 
-    @ViewBuilder
     private var composerActionRow: some View {
-        let localHint = Label("离线也会立刻存到本机", systemImage: "internaldrive")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-
-        let saveButton = Button {
-            handleSave()
-        } label: {
-            Text("保存")
-                .font(.headline)
-                .frame(minWidth: 84, minHeight: 44)
-                .padding(.horizontal, 12)
-        }
-        .buttonStyle(.borderedProminent)
-        .tint(.indigo)
-        .disabled(!viewModel.canSubmit)
-        .accessibilityIdentifier("timeline.composer.saveButton")
-        .accessibilityLabel("保存")
-        .accessibilityHint(viewModel.canSubmit ? "立即保存到本机" : "输入内容后可保存")
-
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 10) {
-                localHint
-                saveButton
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        AdaptiveRow(horizontalSpacing: 12, verticalSpacing: 10) {
+            Label("离线也会立刻存到本机", systemImage: "internaldrive")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } trailing: {
+            Button {
+                handleSubmit()
+            } label: {
+                Text("保存")
+                    .font(.headline)
+                    .frame(minWidth: 84, minHeight: 44)
+                    .padding(.horizontal, 12)
             }
-        } else {
-            HStack(spacing: 12) {
-                localHint
-                Spacer(minLength: 8)
-                saveButton
-            }
+            .buttonStyle(.borderedProminent)
+            .tint(.indigo)
+            .disabled(!viewModel.canSubmit)
+            .accessibilityIdentifier("timeline.composer.saveButton")
+            .accessibilityLabel("保存")
+            .accessibilityHint(viewModel.canSubmit ? "立即保存到本机" : "输入内容后可保存")
         }
     }
 
     private func errorBanner(message: String) -> some View {
-        let labelView = Label(message, systemImage: "exclamationmark.triangle.fill")
-            .font(.subheadline)
-            .foregroundStyle(.primary)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("timeline.error.message")
-
-        let retryButton = Button {
-            handleRetry()
-        } label: {
-            Text("重试")
-                .font(.subheadline.weight(.semibold))
-                .frame(minWidth: 72, minHeight: 44)
-                .padding(.horizontal, 10)
-        }
-        .buttonStyle(.borderedProminent)
-        .tint(.indigo)
-        .accessibilityIdentifier("timeline.error.retryButton")
-        .accessibilityLabel("重试保存")
-
-        return Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 10) {
-                    labelView
-                    retryButton
-                }
-            } else {
-                HStack(spacing: 12) {
-                    labelView
-                    Spacer(minLength: 8)
-                    retryButton
-                }
+        AdaptiveRow(horizontalSpacing: 12, verticalSpacing: 10) {
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("timeline.error.message")
+        } trailing: {
+            Button {
+                handleSubmit()
+            } label: {
+                Text("重试")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 72, minHeight: 44)
+                    .padding(.horizontal, 10)
             }
+            .buttonStyle(.borderedProminent)
+            .tint(.indigo)
+            .disabled(!viewModel.canRetry)
+            .accessibilityIdentifier("timeline.error.retryButton")
+            .accessibilityLabel("重试保存")
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -157,6 +136,41 @@ struct TimelineScreen: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("timeline.error.banner")
+    }
+
+    private func storageErrorCard(message: String) -> some View {
+        AdaptiveRow(horizontalSpacing: 12, verticalSpacing: 10) {
+            Label(message, systemImage: "externaldrive.badge.exclamationmark")
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("timeline.storageError.message")
+        } trailing: {
+            Button {
+                handleReload()
+            } label: {
+                Text("重试加载")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 84, minHeight: 44)
+                    .padding(.horizontal, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.indigo)
+            .accessibilityIdentifier("timeline.storageError.retryButton")
+            .accessibilityLabel("重试加载本机档案")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.systemOrange).opacity(0.14))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color(.systemOrange).opacity(0.4), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("timeline.storageError.banner")
     }
 
     private var emptyStateCard: some View {
@@ -179,12 +193,14 @@ struct TimelineScreen: View {
         .accessibilityIdentifier("timeline.emptyState")
     }
 
-    private func handleSave() {
-        isComposerFocused = false
-        if let receipt = viewModel.submitDraft() {
+    @MainActor
+    @discardableResult
+    func performSubmitAction() -> SaveReceipt? {
+        let receipt = viewModel.submitDraft()
+        if let receipt {
             UIAccessibility.post(
                 notification: .announcement,
-                argument: "\(receipt.entry.receiptStatus.displayTitle)"
+                argument: receipt.entry.receiptStatus.displayTitle
             )
         } else if let err = viewModel.saveErrorMessage {
             UIAccessibility.post(
@@ -192,20 +208,20 @@ struct TimelineScreen: View {
                 argument: "\(err)，可点重试"
             )
         }
+        return receipt
     }
 
-    private func handleRetry() {
+    private func handleSubmit() {
         isComposerFocused = false
-        if let receipt = viewModel.retrySubmit() {
-            UIAccessibility.post(
-                notification: .announcement,
-                argument: "\(receipt.entry.receiptStatus.displayTitle)"
-            )
-        } else if let err = viewModel.saveErrorMessage {
-            UIAccessibility.post(
-                notification: .announcement,
-                argument: "\(err)，可点重试"
-            )
+        _ = performSubmitAction()
+    }
+
+    private func handleReload() {
+        let loaded = viewModel.loadEntries()
+        if loaded {
+            UIAccessibility.post(notification: .announcement, argument: "本机档案已重新加载")
+        } else if let err = viewModel.storageErrorMessage {
+            UIAccessibility.post(notification: .announcement, argument: err)
         }
     }
 }
@@ -217,22 +233,13 @@ struct EntryCardView: View {
     var body: some View {
         let timeText = TimelineDateFormatter.formatOccurred(entry)
         VStack(alignment: .leading, spacing: 10) {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(timeText)
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    ReceiptStatusBadge(status: entry.receiptStatus)
-                }
-            } else {
-                HStack(alignment: .center, spacing: 8) {
-                    Text(timeText)
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 8)
-                    ReceiptStatusBadge(status: entry.receiptStatus)
-                }
+            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
+                Text(timeText)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } trailing: {
+                ReceiptStatusBadge(status: entry.receiptStatus)
             }
 
             Text(entry.summary)
@@ -273,7 +280,12 @@ struct ReceiptStatusBadge: View {
     }
 }
 
+@MainActor
 enum TimelineDateFormatter {
+    private static let gregorianCalendar = Calendar(identifier: .gregorian)
+    private static let zhLocale = Locale(identifier: "zh_Hans_CN")
+    private static var formatterCache: [String: DateFormatter] = [:]
+
     static func formatOccurred(_ entry: TimelineEntry) -> String {
         format(date: entry.occurredAt, timeZoneId: entry.originalTimeZoneId, utcOffsetSeconds: entry.originalUtcOffsetSeconds)
     }
@@ -292,11 +304,19 @@ enum TimelineDateFormatter {
     }
 
     private static func format(date: Date, timeZoneId: String, utcOffsetSeconds: Int) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "zh_Hans_CN")
-        formatter.timeZone = TimeZone(identifier: timeZoneId) ?? TimeZone(secondsFromGMT: utcOffsetSeconds) ?? .current
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        let key = "\(timeZoneId)|\(utcOffsetSeconds)"
+        let formatter: DateFormatter
+        if let cached = formatterCache[key] {
+            formatter = cached
+        } else {
+            let created = DateFormatter()
+            created.calendar = gregorianCalendar
+            created.locale = zhLocale
+            created.timeZone = TimeZone(identifier: timeZoneId) ?? TimeZone(secondsFromGMT: utcOffsetSeconds) ?? .current
+            created.dateFormat = "yyyy-MM-dd HH:mm"
+            formatterCache[key] = created
+            formatter = created
+        }
         return formatter.string(from: date)
     }
 }
