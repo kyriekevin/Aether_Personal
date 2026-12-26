@@ -259,6 +259,9 @@ def main() -> int:
             rc, out, err = run_cli(args.bridge_bin, cli_args, home_dir, ddir)
             assert rc == expected_rc, f"{label}: expected rc {expected_rc}, got {rc}\nstdout={out}\nstderr={err}"
             assert "无关分类绝密标题" not in out and "DO_NOT_LEAK" not in out, f"{label}: leaked unrelated category!"
+            if "--format" in cli_args and cli_args[cli_args.index("--format") + 1] == "json" and rc == 0:
+                parsed = json.loads(out)
+                assert "mcp_audit" not in parsed, f"{label}: main JSON output must not contain mcp_audit"
             transcript.append({
                 "case": label,
                 "command": ["pa-bridge"] + [a.replace(str(root), "<ISOLATED_TMP>") for a in cli_args],

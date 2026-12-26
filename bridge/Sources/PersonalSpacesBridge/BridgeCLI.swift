@@ -11,13 +11,7 @@ public struct BridgeCLI {
            !envBin.isEmpty {
             return envBin
         }
-        if let pw = getpwuid(getuid()), let homeCStr = pw.pointee.pw_dir {
-            let realHome = String(cString: homeCStr)
-            return URL(fileURLWithPath: realHome)
-                .appendingPathComponent(".persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64")
-                .path
-        }
-        return FileManager.default.homeDirectoryForCurrentUser
+        return URL(fileURLWithPath: SpacesMCPClient.realUserHomeDirectory())
             .appendingPathComponent(".persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64")
             .path
     }()
@@ -41,7 +35,7 @@ public struct BridgeCLI {
             let wrapped = BridgeError(
                 code: .backendError,
                 message: "未预期错误",
-                detail: error.localizedDescription
+                detail: SpacesMCPClient.redactPaths(error.localizedDescription)
             )
             emitError(wrapped, format: format)
             return wrapped.code.exitCode
@@ -97,7 +91,14 @@ public struct BridgeCLI {
                 allows.append(try SpaceCategoryPair.parse(raw))
             case "--allow-fields":
                 let raw = try nextValue(arg)
-                allowFields = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                let parsed = raw.split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                if allowFields == nil {
+                    allowFields = parsed
+                } else {
+                    allowFields?.append(contentsOf: parsed)
+                }
             case "--page-size":
                 let raw = try nextValue(arg)
                 guard let parsed = Int(raw) else {
@@ -136,7 +137,7 @@ public struct BridgeCLI {
             throw BridgeError(code: .invalidArguments, message: "必须显式提供隔离数据目录 --data <dir>")
         }
 
-        let observedAt = ReaderService.makeObservedAt(overrideClock: clockOverride)
+        let observedAt = try ReaderService.makeObservedAt(overrideClock: clockOverride)
         let client = try SpacesMCPClient(binaryPath: spacesBin, dataDirectory: dataDir)
         defer {
             if let auditLogPath {
@@ -147,6 +148,7 @@ public struct BridgeCLI {
 
         try client.handshake()
 
+        let output: String
         switch subcommand {
         case "categories":
             let result = try ReaderService.listCategories(
@@ -154,11 +156,7 @@ public struct BridgeCLI {
                 allowedPairs: allows,
                 observedAt: observedAt
             )
-            let output = try renderCategories(result, format: format)
-            if let outPath {
-                try writeAtomically(output, to: outPath)
-            }
-            writeStdout(output)
+            output = try renderCategories(result, format: format)
 
         case "preview":
             guard let spaceId, let categoryKey else {
@@ -174,11 +172,7 @@ public struct BridgeCLI {
                 requestedPage: requestedPage,
                 observedAt: observedAt
             )
-            let output = try renderPreview(result, format: format)
-            if let outPath {
-                try writeAtomically(output, to: outPath)
-            }
-            writeStdout(output)
+            output = try renderPreview(result, format: format)
 
         case "lookup":
             guard let spaceId, let categoryKey, let entityId else {
@@ -193,15 +187,13 @@ public struct BridgeCLI {
                 allowedFields: allowFields,
                 observedAt: observedAt
             )
-            let output = try renderLookup(result, format: format)
-            if let outPath {
-                try writeAtomically(output, to: outPath)
-            }
-            writeStdout(output)
+            output = try renderLookup(result, format: format)
 
         default:
             throw BridgeError(code: .invalidArguments, message: "未知子命令：\(subcommand)\n\n" + usageText())
         }
+
+        try emitOutput(output, outPath: outPath)
     }
 
     // MARK: - Rendering
@@ -237,16 +229,27 @@ public struct BridgeCLI {
             return try renderJSON(result.toJSONObject())
         }
         var lines: [String] = []
-        lines.append("【分类只读预览】\(result.spaceName) / \(result.categoryName)（非事务快照，已通过 \(result.verificationRounds) 轮完整复扫一致校验）")
-        lines.append("总数：\(result.total) | 页长：\(result.pageSize) | 分页数：\(result.pagesFetched) | 观测时刻：\(result.observedAt)")
-        lines.append("内容指纹：\(result.contentFingerprint)")
-        lines.append("许可填写项：\(result.permittedFields.joined(separator: ", "))")
-        lines.append("")
-        if result.entities.isEmpty {
-            lines.append("（该分类当前无条目）")
+        let pageSummary: String
+        if let page = result.page {
+            pageSummary = "第 \(page) / \(result.totalPages) 页"
         } else {
+            pageSummary = "全部（共 \(result.totalPages) 页）"
+        }
+        lines.append("【分类只读预览】\(result.spaceName) / \(result.categoryName)（非事务快照，已通过 \(result.verificationRounds) 轮完整复扫一致校验）")
+        lines.append("总数：\(result.total) | \(pageSummary) | 页长：\(result.pageSize) | 分页数：\(result.pagesFetched) | 观测时刻：\(result.observedAt)")
+        lines.append("内容指纹：\(result.contentFingerprint)")
+        lines.append("许可填写项：\(result.permittedFields.isEmpty ? "（无）" : result.permittedFields.joined(separator: ", "))")
+        lines.append("")
+        if result.total == 0 {
+            lines.append("（该分类当前无条目）")
+        } else if result.entities.isEmpty {
+            let requested = result.page ?? 1
+            lines.append("（页码越界：请求第 \(requested) 页，当前共 \(result.totalPages) 页 / \(result.total) 条）")
+        } else {
+            let baseOffset = ((result.page ?? 1) - 1) * result.pageSize
             for (idx, e) in result.entities.enumerated() {
-                lines.append("[\(idx + 1)] 标题：\(e.title) | ID：\(e.id) | 状态：\(e.status) (\(e.phase))")
+                let globalIndex = baseOffset + idx + 1
+                lines.append("[\(globalIndex)] 标题：\(e.title) | ID：\(e.id) | 状态：\(e.status) (\(e.phase))")
                 let sortedKeys = e.values.keys.sorted()
                 if !sortedKeys.isEmpty {
                     let vals = sortedKeys.map { "\($0)=\(e.values[$0]?.displayString ?? "")" }.joined(separator: ", ")
@@ -309,29 +312,27 @@ public struct BridgeCLI {
         writeStderr("[\(error.code.rawValue)] \(error.message)\n")
     }
 
+    private static func emitOutput(_ output: String, outPath: String?) throws {
+        if let outPath {
+            try writeAtomically(output, to: outPath)
+        }
+        writeStdout(output)
+    }
+
     private static func writeAtomically(_ content: String, to path: String) throws {
         let dest = URL(fileURLWithPath: path)
         let parent = dest.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-        let tmp = parent.appendingPathComponent(".pa-bridge-tmp-\(UUID().uuidString)")
-        try Data(content.utf8).write(to: tmp, options: .atomic)
-        if FileManager.default.fileExists(atPath: dest.path) {
-            _ = try FileManager.default.replaceItemAt(dest, withItemAt: tmp)
-        } else {
-            try FileManager.default.moveItem(at: tmp, to: dest)
-        }
+        try Data(content.utf8).write(to: dest, options: .atomic)
     }
 
     private static func writeAuditLog(_ entries: [AuditEntry], to path: String) throws {
-        let dest = URL(fileURLWithPath: path)
-        let parent = dest.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         var lines: [String] = []
         for entry in entries {
             let data = try JSONSerialization.data(withJSONObject: entry.toJSONObject(), options: [.sortedKeys])
             lines.append(String(decoding: data, as: UTF8.self))
         }
-        try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: dest, options: .atomic)
+        try writeAtomically(lines.joined(separator: "\n") + "\n", to: path)
     }
 
     private static func writeStdout(_ s: String) {

@@ -1,11 +1,15 @@
 import Foundation
 import CryptoKit
+import PersonalSpacesBridge
 import XCTest
 
 final class BridgeCLITests: XCTestCase {
-    private static let defaultSpacesBinary = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64")
-        .path
+    private static let defaultSpacesBinary = BridgeCLI.defaultSpacesBinaryPath
+
+    private struct MissingBridgeBinaryError: Error, CustomStringConvertible {
+        let path: String
+        var description: String { "pa-bridge binary not found at \(path)" }
+    }
 
     private func bridgeBinaryURL() throws -> URL {
         // Locate compiled pa-bridge executable next to the test bundle
@@ -15,7 +19,8 @@ final class BridgeCLITests: XCTestCase {
         if FileManager.default.isExecutableFile(atPath: direct.path) {
             return direct
         }
-        throw XCTSkip("pa-bridge binary not found at \(direct.path)")
+        XCTFail("pa-bridge binary not found at \(direct.path); run `swift build` before `swift test`")
+        throw MissingBridgeBinaryError(path: direct.path)
     }
 
     private struct CLIResult {
@@ -176,6 +181,7 @@ final class BridgeCLITests: XCTestCase {
         XCTAssertEqual(previewJSON["pages_fetched"] as? Int, 2)
         XCTAssertNotNil(previewJSON["content_fingerprint"] as? String)
         XCTAssertNotNil(previewJSON["observed_at"] as? String)
+        XCTAssertNil(previewJSON["mcp_audit"], "Main JSON output must not expose mcp_audit diagnostic field")
 
         let entities = try XCTUnwrap(previewJSON["entities"] as? [[String: Any]])
         XCTAssertEqual(entities.count, 2, "Expected both same-title records across 2 pages of size 1")
@@ -200,6 +206,7 @@ final class BridgeCLITests: XCTestCase {
         let e2JSON = try XCTUnwrap(
             try JSONSerialization.jsonObject(with: Data(lookupE2.stdout.utf8)) as? [String: Any]
         )
+        XCTAssertNil(e2JSON["mcp_audit"], "Lookup JSON output must not expose mcp_audit")
         let e2Entity = try XCTUnwrap(e2JSON["entity"] as? [String: Any])
         XCTAssertEqual(e2Entity["id"] as? String, "e2")
         XCTAssertEqual((e2Entity["values"] as? [String: Any])?["amount"] as? Int, 286)
@@ -254,6 +261,7 @@ final class BridgeCLITests: XCTestCase {
         let catsJSON = try XCTUnwrap(
             try JSONSerialization.jsonObject(with: Data(cats.stdout.utf8)) as? [String: Any]
         )
+        XCTAssertNil(catsJSON["mcp_audit"], "Categories JSON output must not expose mcp_audit")
         let catList = try XCTUnwrap(catsJSON["categories"] as? [[String: Any]])
         XCTAssertEqual(catList.count, 1)
         XCTAssertEqual(catList[0]["category_key"] as? String, "expense")
@@ -315,7 +323,7 @@ final class BridgeCLITests: XCTestCase {
             elif method == "tools/list":
                 res = {"tools": [
                     {"name": "schema", "annotations": {"readOnlyHint": True}},
-                    {"name": "query", "annotations": {"readOnlyHint": True}},
+                    {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}},
                 ]}
             elif method == "tools/call":
                 name = msg["params"]["name"]
@@ -406,7 +414,7 @@ final class BridgeCLITests: XCTestCase {
             elif method == "tools/list":
                 res = {"tools": [
                     {"name": "schema", "annotations": {"readOnlyHint": True}},
-                    {"name": "query", "annotations": {"readOnlyHint": True}},
+                    {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}},
                 ]}
             elif method == "tools/call":
                 name = msg["params"]["name"]
@@ -486,7 +494,7 @@ final class BridgeCLITests: XCTestCase {
             if method == "initialize":
                 res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "spaces", "version": "0.8.0"}}
             elif method == "tools/list":
-                res = {"tools": [{"name": "query", "annotations": {"readOnlyHint": True}}]}
+                res = {"tools": [{"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}}]}
             else:
                 res = {"isError": True, "content": [{"type": "text", "text": "unexpected"}]}
             sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
@@ -526,10 +534,10 @@ final class BridgeCLITests: XCTestCase {
             elif method == "tools/list":
                 res = {"tools": [
                     {"name": "schema", "annotations": {"readOnlyHint": True}},
-                    {"name": "query", "annotations": {"readOnlyHint": True}},
+                    {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}},
                 ]}
             elif method == "tools/call":
-                res = {"isError": True, "content": [{"type": "text", "text": "schema permission denied: 无 schema 权限"}]}
+                res = {"isError": True, "content": [{"type": "text", "text": "schema permission denied"}]}
             else:
                 res = {}
             sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
@@ -799,7 +807,7 @@ final class BridgeCLITests: XCTestCase {
             XCTAssertFalse(auditText.contains(forbidden), "Audit log must never contain write tool \(forbidden)")
         }
 
-        // Human-readable text UI format works and shows Chinese snapshot & provenance markers
+        // Human-readable text UI format works and shows Chinese snapshot, page info, global index & provenance markers
         let textRes = try runBridge(
             args: [
                 "preview",
@@ -816,6 +824,8 @@ final class BridgeCLITests: XCTestCase {
         )
         XCTAssertEqual(textRes.exitCode, 0)
         XCTAssertTrue(textRes.stdout.contains("非事务快照"))
+        XCTAssertTrue(textRes.stdout.contains("第 2 / 3 页"))
+        XCTAssertTrue(textRes.stdout.contains("[2] 标题："))
         XCTAssertTrue(textRes.stdout.contains("出处："))
         XCTAssertFalse(textRes.stdout.contains("另一个空间的隐私标题"))
 
@@ -859,7 +869,7 @@ final class BridgeCLITests: XCTestCase {
         XCTAssertTrue(trackRes.stdout.contains("invalid_arguments"))
 
         // 3. Rejects real ~/.persona/extensions/data path without touching it
-        let realPersonaData = FileManager.default.homeDirectoryForCurrentUser
+        let realPersonaData = URL(fileURLWithPath: SpacesMCPClient.realUserHomeDirectory())
             .appendingPathComponent(".persona/extensions/data/spaces").path
         let realPathRes = try runBridge(
             args: [
@@ -872,5 +882,518 @@ final class BridgeCLITests: XCTestCase {
         )
         XCTAssertEqual(realPathRes.exitCode, 2)
         XCTAssertTrue(realPathRes.stdout.contains("forbidden_persona_path"))
+    }
+
+    // MARK: - Review Fixes Verification Tests
+
+    func testFix1_allowFieldsEmptyReturnsZeroCustomFieldsAndRepeatedFlagsMerge() throws {
+        let dataDir = try makeTempDir(prefix: "fix1-allowfields-data")
+        let homeDir = try makeTempDir(prefix: "fix1-allowfields-home")
+        let outFile = homeDir.appendingPathComponent("empty-fields-out.json")
+
+        let fixture: [String: Any] = [
+            "format": 1,
+            "seq": 5,
+            "spaces": [[
+                "id": "s1",
+                "name": "账本",
+                "types": [[
+                    "key": "expense",
+                    "name": "支出",
+                    "props": [
+                        ["key": "amount", "name": "金额", "kind": "number"],
+                        ["key": "note", "name": "备注", "kind": "text"]
+                    ],
+                    "flow": [
+                        ["name": "待核", "phase": "todo"],
+                        ["name": "已核", "phase": "done"]
+                    ]
+                ]],
+                "entities": [[
+                    "id": "e1",
+                    "type": "expense",
+                    "title": "咖啡",
+                    "status": "已核",
+                    "values": ["amount": 32, "note": "不应泄漏的备注"],
+                    "created": "2026-12-26T04:34:00Z",
+                    "updated": "2026-12-26T04:34:00Z"
+                ]]
+            ]]
+        ]
+        _ = try writeFixture(fixture, to: dataDir)
+
+        // 1a. Explicit empty --allow-fields "" must allow 0 custom fields (NEVER fail-open!)
+        let emptyRes = try runBridge(
+            args: [
+                "preview",
+                "--data", dataDir.path,
+                "--spaces-bin", Self.defaultSpacesBinary,
+                "--space", "s1",
+                "--category", "expense",
+                "--allow", "s1:expense",
+                "--allow-fields", "",
+                "--out", outFile.path,
+                "--format", "json"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(emptyRes.exitCode, 0, "empty allow-fields failed: \(emptyRes.stderr)")
+        XCTAssertFalse(emptyRes.stdout.contains("不应泄漏的备注"))
+        let emptyJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(emptyRes.stdout.utf8)) as? [String: Any])
+        XCTAssertNil(emptyJSON["mcp_audit"], "Main JSON must not contain mcp_audit")
+        let permitted = try XCTUnwrap(emptyJSON["permitted_fields"] as? [String])
+        XCTAssertEqual(permitted, [])
+        let entities = try XCTUnwrap(emptyJSON["entities"] as? [[String: Any]])
+        XCTAssertEqual(entities.count, 1)
+        let vals = try XCTUnwrap(entities[0]["values"] as? [String: Any])
+        XCTAssertTrue(vals.isEmpty, "values must be {} when --allow-fields \"\" is passed, got \(vals)")
+
+        // Verify --out file also omits mcp_audit and has empty values
+        let outData = try Data(contentsOf: outFile)
+        let outJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: outData) as? [String: Any])
+        XCTAssertNil(outJSON["mcp_audit"], "--out package must not contain mcp_audit")
+
+        // 1b. Explicit whitespace/comma --allow-fields " , " must also allow 0 custom fields
+        let commaRes = try runBridge(
+            args: [
+                "lookup",
+                "--data", dataDir.path,
+                "--spaces-bin", Self.defaultSpacesBinary,
+                "--space", "s1",
+                "--category", "expense",
+                "--id", "e1",
+                "--allow", "s1:expense",
+                "--allow-fields", " , ",
+                "--format", "json"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(commaRes.exitCode, 0)
+        let commaJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(commaRes.stdout.utf8)) as? [String: Any])
+        XCTAssertEqual(commaJSON["permitted_fields"] as? [String], [])
+        let lookupVals = try XCTUnwrap((commaJSON["entity"] as? [String: Any])?["values"] as? [String: Any])
+        XCTAssertTrue(lookupVals.isEmpty)
+
+        // 1c. Repeated --allow-fields flags append & merge cleanly (matching --allow)
+        let mergedRes = try runBridge(
+            args: [
+                "preview",
+                "--data", dataDir.path,
+                "--spaces-bin", Self.defaultSpacesBinary,
+                "--space", "s1",
+                "--category", "expense",
+                "--allow", "s1:expense",
+                "--allow-fields", "amount",
+                "--allow-fields", "note,amount",
+                "--format", "json"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(mergedRes.exitCode, 0)
+        let mergedJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(mergedRes.stdout.utf8)) as? [String: Any])
+        XCTAssertEqual(mergedJSON["permitted_fields"] as? [String], ["amount", "note"])
+        let mergedEntities = try XCTUnwrap(mergedJSON["entities"] as? [[String: Any]])
+        let mergedVals = try XCTUnwrap(mergedEntities[0]["values"] as? [String: Any])
+        XCTAssertEqual(mergedVals["amount"] as? Int, 32)
+        XCTAssertEqual(mergedVals["note"] as? String, "不应泄漏的备注")
+    }
+
+    func testFix2_symlinkBypassBlockedAndRealAndIsolatedHomeRedacted() throws {
+        let tmpRoot = try makeTempDir(prefix: "fix2-sec")
+        let homeDir = try makeTempDir(prefix: "fix2-home")
+
+        // Synthetic /.persona/ directory inside temp (NEVER touches real ~/.persona!)
+        let fakePersonaSpacesDir = tmpRoot.appendingPathComponent(".persona/extensions/data/spaces", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakePersonaSpacesDir, withIntermediateDirectories: true)
+        let (fakePersonaFile, _) = try writeFixture(["format": 1, "seq": 0, "spaces": []], to: fakePersonaSpacesDir)
+
+        // 2a. Directory symlink -> synthetic /.persona/... must be rejected
+        let symlinkDir = tmpRoot.appendingPathComponent("innocent-dir-link")
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: fakePersonaSpacesDir)
+        let dirLinkRes = try runBridge(
+            args: ["categories", "--data", symlinkDir.path, "--allow", "s1:expense", "--format", "json"],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(dirLinkRes.exitCode, 2)
+        XCTAssertTrue(dirLinkRes.stdout.contains("forbidden_persona_path"))
+
+        // 2b. Clean directory whose internal spaces.json is a symlink -> synthetic /.persona/.../spaces.json must be rejected
+        let cleanDirWithFileLink = tmpRoot.appendingPathComponent("clean-dir-file-link", isDirectory: true)
+        try FileManager.default.createDirectory(at: cleanDirWithFileLink, withIntermediateDirectories: true)
+        let fileSymlink = cleanDirWithFileLink.appendingPathComponent("spaces.json")
+        try FileManager.default.createSymbolicLink(at: fileSymlink, withDestinationURL: fakePersonaFile)
+        let fileLinkRes = try runBridge(
+            args: ["categories", "--data", cleanDirWithFileLink.path, "--allow", "s1:expense", "--format", "json"],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(fileLinkRes.exitCode, 2)
+        XCTAssertTrue(fileLinkRes.stdout.contains("forbidden_persona_path"))
+
+        // 2c. Redaction of real OS home directory & isolated $HOME in binaryPath error detail
+        let realHome = SpacesMCPClient.realUserHomeDirectory()
+        let missingUnderRealHome = URL(fileURLWithPath: realHome).appendingPathComponent("nonexistent-pa-spaces-bin").path
+        let safeDataDir = try makeTempDir(prefix: "fix2-safe-data")
+        let binErrReal = try runBridge(
+            args: [
+                "categories",
+                "--data", safeDataDir.path,
+                "--spaces-bin", missingUnderRealHome,
+                "--allow", "s1:expense",
+                "--format", "json"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(binErrReal.exitCode, 17)
+        XCTAssertFalse(binErrReal.stdout.contains(realHome), "Real user home leaked in binaryPath detail: \(binErrReal.stdout)")
+        XCTAssertTrue(binErrReal.stdout.contains("<HOME>"))
+
+        let missingUnderIsolatedHome = homeDir.appendingPathComponent("missing-bin").path
+        let binErrIso = try runBridge(
+            args: [
+                "categories",
+                "--data", safeDataDir.path,
+                "--spaces-bin", missingUnderIsolatedHome,
+                "--allow", "s1:expense",
+                "--format", "json"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(binErrIso.exitCode, 17)
+        XCTAssertFalse(binErrIso.stdout.contains(homeDir.path), "Isolated $HOME leaked in binaryPath detail: \(binErrIso.stdout)")
+        XCTAssertTrue(binErrIso.stdout.contains("<HOME>"))
+    }
+
+    func testFix3_ac2_intraScanBetweenPagesReplacement_sameTotalAcrossTwoRounds_returnsUnstableAndNoOutput() throws {
+        let dataDir = try makeTempDir(prefix: "fix3-intrascan-data")
+        let homeDir = try makeTempDir(prefix: "fix3-intrascan-home")
+        let binDir = try makeTempDir(prefix: "fix3-intrascan-bin")
+        let outFile = homeDir.appendingPathComponent("intrascan-out.json")
+
+        // True intra-scan mutation BETWEEN offset=0 and offset=1 with identical total=2:
+        // At offset=0 the store has [e2, e3], returning e2.
+        // Before offset=1, e3 is replaced by an earlier-sorted e1 ([e1, e2], still total=2),
+        // so offset=1 returns e2 again (page-boundary shift / duplicate ID across pages).
+        // Occurs in both Round 1 and Round 2 -> must abort with snapshot_unstable (14) and never write --out.
+        let stubScript = """
+        #!/usr/bin/python3
+        import json, sys
+
+        e1 = {"id": "e1", "type": "expense", "title": "早饭", "status": "已核", "phase": "done", "values": {"amount": 50}, "created": "2026-12-26T04:00:00Z", "updated": "2026-12-26T04:00:00Z"}
+        e2 = {"id": "e2", "type": "expense", "title": "午饭", "status": "已核", "phase": "done", "values": {"amount": 286}, "created": "2026-12-26T04:34:00Z", "updated": "2026-12-26T04:34:00Z"}
+        e3 = {"id": "e3", "type": "expense", "title": "午饭", "status": "已核", "phase": "done", "values": {"amount": 120}, "created": "2026-12-26T04:35:00Z", "updated": "2026-12-26T04:35:00Z"}
+
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            msg = json.loads(line)
+            if "id" not in msg:
+                continue
+            mid = msg["id"]
+            method = msg["method"]
+            if method == "initialize":
+                res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "spaces", "version": "0.8.0"}}
+            elif method == "tools/list":
+                res = {"tools": [
+                    {"name": "schema", "annotations": {"readOnlyHint": True}},
+                    {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}},
+                ]}
+            elif method == "tools/call":
+                name = msg["params"]["name"]
+                args = msg["params"].get("arguments", {})
+                if name == "schema":
+                    sc = {"id": "s1", "name": "Demo", "types": [{"key": "expense", "name": "支出", "count": 2, "props": [{"key": "amount", "name": "金额", "kind": "number"}], "flow": [{"name": "待核", "phase": "todo"}, {"name": "已核", "phase": "done"}]}]}
+                    res = {"isError": False, "content": [{"type": "text", "text": json.dumps(sc)}], "structuredContent": sc}
+                elif name == "query":
+                    offset = args.get("offset", 0)
+                    limit = args.get("limit", 1)
+                    # Mutate store between page 0 and page 1 while keeping total == 2
+                    snap = [e2, e3] if offset == 0 else [e1, e2]
+                    page = snap[offset:offset + limit]
+                    sc = {"total": 2, "groups": [{"key": "", "name": "", "count": 2}], "entities": page}
+                    res = {"isError": False, "content": [{"type": "text", "text": json.dumps(sc)}], "structuredContent": sc}
+                else:
+                    res = {"isError": True, "content": [{"type": "text", "text": "disallowed"}]}
+            else:
+                res = {}
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
+            sys.stdout.flush()
+        """
+        let stubBin = try makeExecutableScript(in: binDir, name: "spaces-intrascan-stub", body: stubScript)
+
+        let res = try runBridge(
+            args: [
+                "preview",
+                "--data", dataDir.path,
+                "--spaces-bin", stubBin.path,
+                "--space", "s1",
+                "--category", "expense",
+                "--allow", "s1:expense",
+                "--page-size", "1",
+                "--out", outFile.path,
+                "--format", "json"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(res.exitCode, 14, "Expected snapshot_unstable (14) on intra-scan mutation, got \(res.exitCode): \(res.stdout)")
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(res.stdout.utf8)) as? [String: Any])
+        XCTAssertEqual((json["error"] as? [String: Any])?["code"] as? String, "snapshot_unstable")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outFile.path), "--out file must not be written when intra-scan unstable")
+    }
+
+    func testFix4_versionAndQueryCapabilityNegotiation() throws {
+        let dataDir = try makeTempDir(prefix: "fix4-ver-data")
+        let homeDir = try makeTempDir(prefix: "fix4-ver-home")
+        let binDir = try makeTempDir(prefix: "fix4-ver-bin")
+
+        func makeHandshakeStub(name: String, version: String, queryProps: String) throws -> URL {
+            let script = """
+            #!/usr/bin/python3
+            import json, sys
+            for line in sys.stdin:
+                line = line.strip()
+                if not line: continue
+                msg = json.loads(line)
+                if "id" not in msg: continue
+                mid, method = msg["id"], msg["method"]
+                if method == "initialize":
+                    res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "spaces", "version": \(version)}}
+                elif method == "tools/list":
+                    res = {"tools": [
+                        {"name": "schema", "annotations": {"readOnlyHint": True}},
+                        {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": \(queryProps)}},
+                    ]}
+                else:
+                    res = {}
+                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
+                sys.stdout.flush()
+            """
+            return try makeExecutableScript(in: binDir, name: name, body: script)
+        }
+
+        let fullProps = #"{"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}"#
+
+        // 4a. Empty version must be rejected (exit 15)
+        let emptyVerStub = try makeHandshakeStub(name: "stub-empty-ver", version: "\"\"", queryProps: fullProps)
+        let resEmpty = try runBridge(
+            args: ["categories", "--data", dataDir.path, "--spaces-bin", emptyVerStub.path, "--allow", "s1:expense", "--format", "json"],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(resEmpty.exitCode, 15, "Empty server version must fail with incompatible_version (15)")
+
+        // 4b. Unverified 0.9.0 version must be rejected (exit 15)
+        let v09Stub = try makeHandshakeStub(name: "stub-09-ver", version: "\"0.9.0\"", queryProps: fullProps)
+        let res09 = try runBridge(
+            args: ["categories", "--data", dataDir.path, "--spaces-bin", v09Stub.path, "--allow", "s1:expense", "--format", "json"],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(res09.exitCode, 15, "Unverified 0.9.0 server version must fail with incompatible_version (15)")
+
+        // 4c. query tool missing required offset/sort properties must be rejected (exit 15)
+        let missingPropsStub = try makeHandshakeStub(
+            name: "stub-missing-props",
+            version: "\"0.8.0\"",
+            queryProps: #"{"space": {}, "type": {}, "id": {}, "limit": {}}"#
+        )
+        let resMissingProps = try runBridge(
+            args: ["categories", "--data", dataDir.path, "--spaces-bin", missingPropsStub.path, "--allow", "s1:expense", "--format", "json"],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(resMissingProps.exitCode, 15, "Missing query pagination/sort params must fail with incompatible_version (15)")
+        XCTAssertTrue(resMissingProps.stdout.contains("offset"))
+        XCTAssertTrue(resMissingProps.stdout.contains("sort"))
+    }
+
+    func testFix5_errorClassification_fetchEntityByIdCases_andHeavyStderrDrain() throws {
+        let dataDir = try makeTempDir(prefix: "fix5-err-data")
+        let homeDir = try makeTempDir(prefix: "fix5-err-home")
+        let binDir = try makeTempDir(prefix: "fix5-err-bin")
+
+        let stubScript = """
+        #!/usr/bin/python3
+        import json, sys
+
+        # Emit >128 KB to stderr on startup to prove async readabilityHandler drains stderr without pipe deadlock
+        sys.stderr.write("diagnostic-noise-" * 8192 + "\\n")
+        sys.stderr.flush()
+
+        for line in sys.stdin:
+            line = line.strip()
+            if not line: continue
+            msg = json.loads(line)
+            if "id" not in msg: continue
+            mid, method = msg["id"], msg["method"]
+            if method == "initialize":
+                res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "spaces", "version": "0.8.0"}}
+            elif method == "tools/list":
+                res = {"tools": [
+                    {"name": "schema", "annotations": {"readOnlyHint": True}},
+                    {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}},
+                ]}
+            elif method == "tools/call":
+                name = msg["params"]["name"]
+                args = msg["params"].get("arguments", {})
+                if name == "schema":
+                    sc = {"id": "s1", "name": "Demo", "types": [{"key": "expense", "name": "支出", "count": 1, "props": [], "flow": [{"name": "待核", "phase": "todo"}, {"name": "已核", "phase": "done"}]}]}
+                    res = {"isError": False, "content": [{"type": "text", "text": json.dumps(sc)}], "structuredContent": sc}
+                elif name == "query":
+                    eid = args.get("id", "")
+                    if eid == "missing_phase_title":
+                        res = {"isError": True, "content": [{"type": "text", "text": "没有记录：找不到包含「阶段」字样的条目"}]}
+                    elif eid == "empty_list":
+                        sc = {"total": 0, "entities": []}
+                        res = {"isError": False, "content": [{"type": "text", "text": json.dumps(sc)}], "structuredContent": sc}
+                    elif eid == "malformed_resp":
+                        sc = {"unexpected": True}
+                        res = {"isError": False, "content": [{"type": "text", "text": json.dumps(sc)}], "structuredContent": sc}
+                    elif eid == "duplicate_id":
+                        sc = {"total": 2, "entities": [
+                            {"id": "duplicate_id", "type": "expense", "title": "A", "status": "已核", "phase": "done", "values": {}},
+                            {"id": "duplicate_id", "type": "expense", "title": "B", "status": "已核", "phase": "done", "values": {}}
+                        ]}
+                        res = {"isError": False, "content": [{"type": "text", "text": json.dumps(sc)}], "structuredContent": sc}
+                    else:
+                        sc = {"total": 0, "entities": []}
+                        res = {"isError": False, "content": [{"type": "text", "text": json.dumps(sc)}], "structuredContent": sc}
+                else:
+                    res = {}
+            else:
+                res = {}
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
+            sys.stdout.flush()
+        """
+        let stubBin = try makeExecutableScript(in: binDir, name: "spaces-err-stub", body: stubScript)
+
+        // 5a. Not-found message containing "阶段" must classify as not_found (16), NOT invalid_schema (10)
+        let nfPhase = try runBridge(
+            args: ["lookup", "--data", dataDir.path, "--spaces-bin", stubBin.path, "--space", "s1", "--category", "expense", "--id", "missing_phase_title", "--allow", "s1:expense", "--format", "json"],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(nfPhase.exitCode, 16, "Not-found containing 阶段 must be not_found (16), got \(nfPhase.exitCode): \(nfPhase.stdout)")
+
+        // 5b. Empty entities array -> not_found (16)
+        let nfEmpty = try runBridge(
+            args: ["lookup", "--data", dataDir.path, "--spaces-bin", stubBin.path, "--space", "s1", "--category", "expense", "--id", "empty_list", "--allow", "s1:expense", "--format", "json"],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(nfEmpty.exitCode, 16)
+
+        // 5c. Malformed query response -> backend_error (17)
+        let badStruct = try runBridge(
+            args: ["lookup", "--data", dataDir.path, "--spaces-bin", stubBin.path, "--space", "s1", "--category", "expense", "--id", "malformed_resp", "--allow", "s1:expense", "--format", "json"],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(badStruct.exitCode, 17, "Malformed lookup response must be backend_error (17), got \(badStruct.exitCode): \(badStruct.stdout)")
+
+        // 5d. >1 entities for single ID -> snapshot_unstable (14)
+        let dupId = try runBridge(
+            args: ["lookup", "--data", dataDir.path, "--spaces-bin", stubBin.path, "--space", "s1", "--category", "expense", "--id", "duplicate_id", "--allow", "s1:expense", "--format", "json"],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(dupId.exitCode, 14, "Duplicate ID results must be snapshot_unstable (14), got \(dupId.exitCode): \(dupId.stdout)")
+    }
+
+    func testFix6_textPaginationOutOfRange_emptyCategory_andInvalidClock() throws {
+        let dataDir = try makeTempDir(prefix: "fix6-page-data")
+        let homeDir = try makeTempDir(prefix: "fix6-page-home")
+
+        let fixture: [String: Any] = [
+            "format": 1,
+            "seq": 3,
+            "spaces": [[
+                "id": "s1",
+                "name": "分页测试",
+                "types": [
+                    [
+                        "key": "expense",
+                        "name": "支出",
+                        "props": [],
+                        "flow": [["name": "待核", "phase": "todo"], ["name": "已核", "phase": "done"]]
+                    ],
+                    [
+                        "key": "empty_cat",
+                        "name": "空分类",
+                        "props": [],
+                        "flow": [["name": "待核", "phase": "todo"], ["name": "已核", "phase": "done"]]
+                    ]
+                ],
+                "entities": [
+                    ["id": "e1", "type": "expense", "title": "第一条", "status": "已核", "values": [:] as [String: Any], "created": "2026-12-26T04:01:00Z", "updated": "2026-12-26T04:01:00Z"],
+                    ["id": "e2", "type": "expense", "title": "第二条", "status": "已核", "values": [:] as [String: Any], "created": "2026-12-26T04:02:00Z", "updated": "2026-12-26T04:02:00Z"],
+                    ["id": "e3", "type": "expense", "title": "第三条", "status": "已核", "values": [:] as [String: Any], "created": "2026-12-26T04:03:00Z", "updated": "2026-12-26T04:03:00Z"]
+                ]
+            ]]
+        ]
+        _ = try writeFixture(fixture, to: dataDir)
+
+        // 6a. Page 2 of 2 with page-size 2 -> global index starts at [3] and header shows 第 2 / 2 页
+        let page2 = try runBridge(
+            args: [
+                "preview",
+                "--data", dataDir.path,
+                "--spaces-bin", Self.defaultSpacesBinary,
+                "--space", "s1",
+                "--category", "expense",
+                "--allow", "s1:expense",
+                "--page-size", "2",
+                "--page", "2",
+                "--format", "text"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(page2.exitCode, 0)
+        XCTAssertTrue(page2.stdout.contains("第 2 / 2 页"))
+        XCTAssertTrue(page2.stdout.contains("[3] 标题：第三条"))
+
+        // 6b. Out-of-range page (page 5 on 2-page category) shows explicit out-of-range message, NOT empty-category message
+        let outOfRange = try runBridge(
+            args: [
+                "preview",
+                "--data", dataDir.path,
+                "--spaces-bin", Self.defaultSpacesBinary,
+                "--space", "s1",
+                "--category", "expense",
+                "--allow", "s1:expense",
+                "--page-size", "2",
+                "--page", "5",
+                "--format", "text"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(outOfRange.exitCode, 0)
+        XCTAssertTrue(outOfRange.stdout.contains("第 5 / 2 页"))
+        XCTAssertTrue(outOfRange.stdout.contains("页码越界"))
+        XCTAssertFalse(outOfRange.stdout.contains("该分类当前无条目"))
+
+        // 6c. Truly empty category (total == 0) shows empty-category message
+        let emptyCat = try runBridge(
+            args: [
+                "preview",
+                "--data", dataDir.path,
+                "--spaces-bin", Self.defaultSpacesBinary,
+                "--space", "s1",
+                "--category", "empty_cat",
+                "--allow", "s1:empty_cat",
+                "--format", "text"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(emptyCat.exitCode, 0)
+        XCTAssertTrue(emptyCat.stdout.contains("（该分类当前无条目）"))
+
+        // 6d. Invalid --clock format returns invalid_arguments (exit 2)
+        let badClock = try runBridge(
+            args: [
+                "categories",
+                "--data", dataDir.path,
+                "--spaces-bin", Self.defaultSpacesBinary,
+                "--allow", "s1:expense",
+                "--clock", "not-an-iso8601-date",
+                "--format", "json"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(badClock.exitCode, 2)
+        XCTAssertTrue(badClock.stdout.contains("invalid_arguments"))
     }
 }

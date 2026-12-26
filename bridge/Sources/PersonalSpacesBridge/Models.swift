@@ -292,26 +292,28 @@ public struct AuditEntry: Sendable, Equatable {
     }
 }
 
+public enum SnapshotMode: String, Sendable, Equatable {
+    case nonTransactionalSnapshot = "non_transactional_snapshot"
+}
+
 public struct CategoriesResult: Sendable {
-    public let snapshotMode: String
+    public let snapshotMode: SnapshotMode
     public let sourceInstance: String
     public let observedAt: String
     public let categories: [CategoryInfo]
-    public let auditLog: [AuditEntry]
 
     public func toJSONObject() -> [String: Any] {
         [
-            "snapshot_mode": snapshotMode,
+            "snapshot_mode": snapshotMode.rawValue,
             "source_instance": sourceInstance,
             "observed_at": observedAt,
-            "categories": categories.map { $0.toJSONObject() },
-            "mcp_audit": auditLog.map { $0.toJSONObject() }
+            "categories": categories.map { $0.toJSONObject() }
         ]
     }
 }
 
 public struct PreviewResult: Sendable {
-    public let snapshotMode: String
+    public let snapshotMode: SnapshotMode
     public let sourceInstance: String
     public let spaceId: String
     public let spaceName: String
@@ -327,11 +329,10 @@ public struct PreviewResult: Sendable {
     public let contentFingerprint: String
     public let observedAt: String
     public let entities: [EntityRecord]
-    public let auditLog: [AuditEntry]
 
     public func toJSONObject() -> [String: Any] {
         var out: [String: Any] = [
-            "snapshot_mode": snapshotMode,
+            "snapshot_mode": snapshotMode.rawValue,
             "source_instance": sourceInstance,
             "space_id": spaceId,
             "space_name": spaceName,
@@ -345,8 +346,7 @@ public struct PreviewResult: Sendable {
             "verification_rounds": verificationRounds,
             "content_fingerprint": contentFingerprint,
             "observed_at": observedAt,
-            "entities": entities.map { $0.toJSONObject() },
-            "mcp_audit": auditLog.map { $0.toJSONObject() }
+            "entities": entities.map { $0.toJSONObject() }
         ]
         if let page { out["page"] = page }
         return out
@@ -354,7 +354,7 @@ public struct PreviewResult: Sendable {
 }
 
 public struct LookupResult: Sendable {
-    public let snapshotMode: String
+    public let snapshotMode: SnapshotMode
     public let sourceInstance: String
     public let spaceId: String
     public let spaceName: String
@@ -364,11 +364,10 @@ public struct LookupResult: Sendable {
     public let verificationRounds: Int
     public let observedAt: String
     public let entity: EntityRecord
-    public let auditLog: [AuditEntry]
 
     public func toJSONObject() -> [String: Any] {
         [
-            "snapshot_mode": snapshotMode,
+            "snapshot_mode": snapshotMode.rawValue,
             "source_instance": sourceInstance,
             "space_id": spaceId,
             "space_name": spaceName,
@@ -377,8 +376,7 @@ public struct LookupResult: Sendable {
             "permitted_fields": permittedFields,
             "verification_rounds": verificationRounds,
             "observed_at": observedAt,
-            "entity": entity.toJSONObject(),
-            "mcp_audit": auditLog.map { $0.toJSONObject() }
+            "entity": entity.toJSONObject()
         ]
     }
 }

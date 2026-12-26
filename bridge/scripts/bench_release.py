@@ -29,7 +29,7 @@ def sha256_file(path: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def run_two_queries(bridge_bin: str, spaces_bin: str, data_dir: pathlib.Path, home_dir: pathlib.Path):
+def run_two_queries(bridge_bin: str, spaces_bin: str, data_dir: pathlib.Path, home_dir: pathlib.Path, timeout_sec: float = 30.0):
     env = {
         "HOME": str(home_dir),
         "TMPDIR": str(home_dir),
@@ -58,23 +58,39 @@ def run_two_queries(bridge_bin: str, spaces_bin: str, data_dir: pathlib.Path, ho
     ]
 
     t0 = time.perf_counter()
-    p1 = subprocess.run(cmd1, capture_output=True, text=True, env=env, cwd=str(home_dir), timeout=30)
+    timed_out = False
+    p1 = None
+    p2 = None
+
+    try:
+        p1 = subprocess.run(cmd1, capture_output=True, text=True, env=env, cwd=str(home_dir), timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        timed_out = True
     t1 = time.perf_counter()
-    p2 = subprocess.run(cmd2, capture_output=True, text=True, env=env, cwd=str(home_dir), timeout=30)
+
+    if not timed_out:
+        try:
+            p2 = subprocess.run(cmd2, capture_output=True, text=True, env=env, cwd=str(home_dir), timeout=timeout_sec)
+        except subprocess.TimeoutExpired:
+            timed_out = True
     t2 = time.perf_counter()
 
-    ok = (p1.returncode == 0 and p2.returncode == 0)
+    ok = (not timed_out and p1 is not None and p2 is not None and p1.returncode == 0 and p2.returncode == 0)
     if ok:
-        j1 = json.loads(p1.stdout)
-        j2 = json.loads(p2.stdout)
-        ok = (j1.get("total") == 2 and len(j1.get("entities", [])) == 2 and j2.get("entity", {}).get("id") == "e3")
+        try:
+            j1 = json.loads(p1.stdout)
+            j2 = json.loads(p2.stdout)
+            ok = (j1.get("total") == 2 and len(j1.get("entities", [])) == 2 and j2.get("entity", {}).get("id") == "e3")
+        except (ValueError, TypeError, AttributeError):
+            ok = False
 
     return {
         "preview_ms": round((t1 - t0) * 1000.0, 3),
         "lookup_ms": round((t2 - t1) * 1000.0, 3),
         "total_ms": round((t2 - t0) * 1000.0, 3),
-        "preview_exit": p1.returncode,
-        "lookup_exit": p2.returncode,
+        "preview_exit": p1.returncode if p1 is not None else -1,
+        "lookup_exit": p2.returncode if p2 is not None else -1,
+        "timed_out": timed_out,
         "ok": ok,
     }
 
@@ -227,7 +243,7 @@ def main() -> int:
         f"min={result['min_ms']} ms, p50={p50_ms} ms, P95(29th)={p95_ms} ms, max={result['max_ms']} ms "
         f"(budget <= {args.budget_ms} ms)"
     )
-    if not result["within_budget"]:
+    if failures > 0 or p95_ms > args.budget_ms:
         print("FAIL: Exceeded budget or had failures!")
         return 1
     print("PASS AC5 Release P95 within budget.")

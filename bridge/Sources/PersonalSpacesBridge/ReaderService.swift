@@ -1,12 +1,18 @@
 import Foundation
 
 public struct ReaderService {
-    public static let snapshotModeLabel = "non_transactional_snapshot"
+    public static let snapshotMode: SnapshotMode = .nonTransactionalSnapshot
 
     private struct SpaceSchemaDetail {
         let id: String
         let name: String
         let categories: [CategoryInfo]
+    }
+
+    private struct ResolvedCategoryContext {
+        let spaceDetail: SpaceSchemaDetail
+        let categoryInfo: CategoryInfo
+        let permittedFields: [String]
     }
 
     private struct RawEntity: Equatable {
@@ -19,21 +25,7 @@ public struct ReaderService {
         let created: String?
         let updated: String?
 
-        func contentFingerprint() -> String {
-            let payload: [String: JSONValue] = [
-                "id": .string(id),
-                "type": .string(type),
-                "title": .string(title),
-                "status": .string(status),
-                "phase": .string(phase),
-                "values": .object(values),
-                "created": created.map(JSONValue.string) ?? .null,
-                "updated": updated.map(JSONValue.string) ?? .null
-            ]
-            return sha256Hex(JSONValue.object(payload).canonicalJSONString())
-        }
-
-        func canonicalForAggregate() -> JSONValue {
+        func canonicalJSONValue() -> JSONValue {
             .object([
                 "id": .string(id),
                 "type": .string(type),
@@ -45,6 +37,10 @@ public struct ReaderService {
                 "updated": updated.map(JSONValue.string) ?? .null
             ])
         }
+
+        func contentFingerprint() -> String {
+            sha256Hex(canonicalJSONValue().canonicalJSONString())
+        }
     }
 
     private struct ScanSnapshot {
@@ -54,14 +50,33 @@ public struct ReaderService {
         let fingerprint: String
     }
 
-    public static func makeObservedAt(overrideClock: String?) -> String {
-        if let overrideClock, !overrideClock.isEmpty {
-            return overrideClock
+    public static func makeObservedAt(overrideClock: String?) throws -> String {
+        if let overrideClock {
+            let trimmed = overrideClock.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, isValidISO8601Timestamp(trimmed) else {
+                throw BridgeError(
+                    code: .invalidArguments,
+                    message: "--clock 必须是有效的 ISO-8601 时间戳（例如 2026-12-26T04:34:00Z）",
+                    detail: overrideClock
+                )
+            }
+            return trimmed
         }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         return formatter.string(from: Date())
+    }
+
+    private static func isValidISO8601Timestamp(_ value: String) -> Bool {
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        if standard.date(from: value) != nil {
+            return true
+        }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: value) != nil
     }
 
     public static func sourceInstanceLabel(client: SpacesMCPClient) -> String {
@@ -108,11 +123,10 @@ public struct ReaderService {
         }
 
         return CategoriesResult(
-            snapshotMode: snapshotModeLabel,
+            snapshotMode: snapshotMode,
             sourceInstance: sourceInstanceLabel(client: client),
             observedAt: observedAt,
-            categories: visibleCategories,
-            auditLog: client.auditLog
+            categories: visibleCategories
         )
     }
 
@@ -135,33 +149,13 @@ public struct ReaderService {
             throw BridgeError(code: .invalidArguments, message: "--page 必须大于等于 1")
         }
 
-        let targetPair = SpaceCategoryPair(spaceId: spaceId, categoryKey: categoryKey)
-        guard allowedPairs.contains(targetPair) else {
-            throw BridgeError(
-                code: .accessDenied,
-                message: "拒绝访问未授权分类 \(spaceId):\(categoryKey)（请通过 --allow 显式授权）"
-            )
-        }
-
-        let rootSpaces = try fetchRootSpaces(client: client)
-        guard !rootSpaces.isEmpty else {
-            throw BridgeError(code: .emptyStore, message: "空库：当前隔离数据源中没有任何空间")
-        }
-
-        guard let spaceDetail = try fetchSpaceSchema(
+        let context = try resolveAuthorizedCategory(
             client: client,
             spaceId: spaceId,
-            rootSpaces: rootSpaces
-        ) else {
-            throw BridgeError(code: .notFound, message: "未找到空间「\(spaceId)」")
-        }
-
-        guard let categoryInfo = spaceDetail.categories.first(where: { $0.categoryKey == categoryKey }) else {
-            throw BridgeError(code: .notFound, message: "空间「\(spaceId)」中不存在分类「\(categoryKey)」")
-        }
-
-        let schemaPropKeys = categoryInfo.props.map(\.key)
-        let permittedFields = resolvePermittedFields(schemaPropKeys: schemaPropKeys, requested: allowedFields)
+            categoryKey: categoryKey,
+            allowedPairs: allowedPairs,
+            allowedFields: allowedFields
+        )
 
         // Round 1 + at most 1 retry round (max 2 consecutive rounds)
         var verifiedSnapshot: ScanSnapshot?
@@ -169,22 +163,24 @@ public struct ReaderService {
 
         for round in 1...2 {
             roundsUsed = round
-            let first = try scanAllPages(
+            guard let first = try scanAllPages(
                 client: client,
                 spaceId: spaceId,
                 categoryKey: categoryKey,
                 pageSize: pageSize
-            )
-            let second = try scanAllPages(
+            ) else {
+                continue
+            }
+            guard let second = try scanAllPages(
                 client: client,
                 spaceId: spaceId,
                 categoryKey: categoryKey,
                 pageSize: pageSize
-            )
-            if let s1 = first, let s2 = second,
-               s1.total == s2.total,
-               s1.fingerprint == s2.fingerprint {
-                verifiedSnapshot = s2
+            ) else {
+                continue
+            }
+            if first.total == second.total && first.fingerprint == second.fingerprint {
+                verifiedSnapshot = second
                 break
             }
         }
@@ -203,7 +199,7 @@ public struct ReaderService {
                 sourceInstance: sourceInstance,
                 spaceId: spaceId,
                 categoryKey: categoryKey,
-                permittedFields: permittedFields,
+                permittedFields: context.permittedFields,
                 observedAt: observedAt
             )
         }
@@ -223,13 +219,13 @@ public struct ReaderService {
         }
 
         return PreviewResult(
-            snapshotMode: snapshotModeLabel,
+            snapshotMode: snapshotMode,
             sourceInstance: sourceInstance,
-            spaceId: spaceDetail.id,
-            spaceName: spaceDetail.name,
-            categoryKey: categoryInfo.categoryKey,
-            categoryName: categoryInfo.categoryName,
-            permittedFields: permittedFields,
+            spaceId: context.spaceDetail.id,
+            spaceName: context.spaceDetail.name,
+            categoryKey: context.categoryInfo.categoryKey,
+            categoryName: context.categoryInfo.categoryName,
+            permittedFields: context.permittedFields,
             total: snapshot.total,
             pageSize: pageSize,
             pagesFetched: snapshot.pagesFetched,
@@ -238,8 +234,7 @@ public struct ReaderService {
             verificationRounds: roundsUsed,
             contentFingerprint: snapshot.fingerprint,
             observedAt: observedAt,
-            entities: visibleEntities,
-            auditLog: client.auditLog
+            entities: visibleEntities
         )
     }
 
@@ -258,33 +253,13 @@ public struct ReaderService {
             throw BridgeError(code: .invalidArguments, message: "必须提供条目 ID (--id)")
         }
 
-        let targetPair = SpaceCategoryPair(spaceId: spaceId, categoryKey: categoryKey)
-        guard allowedPairs.contains(targetPair) else {
-            throw BridgeError(
-                code: .accessDenied,
-                message: "拒绝访问未授权分类 \(spaceId):\(categoryKey)（请通过 --allow 显式授权）"
-            )
-        }
-
-        let rootSpaces = try fetchRootSpaces(client: client)
-        guard !rootSpaces.isEmpty else {
-            throw BridgeError(code: .emptyStore, message: "空库：当前隔离数据源中没有任何空间")
-        }
-
-        guard let spaceDetail = try fetchSpaceSchema(
+        let context = try resolveAuthorizedCategory(
             client: client,
             spaceId: spaceId,
-            rootSpaces: rootSpaces
-        ) else {
-            throw BridgeError(code: .notFound, message: "未找到空间「\(spaceId)」")
-        }
-
-        guard let categoryInfo = spaceDetail.categories.first(where: { $0.categoryKey == categoryKey }) else {
-            throw BridgeError(code: .notFound, message: "空间「\(spaceId)」中不存在分类「\(categoryKey)」")
-        }
-
-        let schemaPropKeys = categoryInfo.props.map(\.key)
-        let permittedFields = resolvePermittedFields(schemaPropKeys: schemaPropKeys, requested: allowedFields)
+            categoryKey: categoryKey,
+            allowedPairs: allowedPairs,
+            allowedFields: allowedFields
+        )
 
         var verifiedRaw: RawEntity?
         var roundsUsed = 0
@@ -312,26 +287,66 @@ public struct ReaderService {
             sourceInstance: sourceInstance,
             spaceId: spaceId,
             categoryKey: categoryKey,
-            permittedFields: permittedFields,
+            permittedFields: context.permittedFields,
             observedAt: observedAt
         )
 
         return LookupResult(
-            snapshotMode: snapshotModeLabel,
+            snapshotMode: snapshotMode,
             sourceInstance: sourceInstance,
-            spaceId: spaceDetail.id,
-            spaceName: spaceDetail.name,
-            categoryKey: categoryInfo.categoryKey,
-            categoryName: categoryInfo.categoryName,
-            permittedFields: permittedFields,
+            spaceId: context.spaceDetail.id,
+            spaceName: context.spaceDetail.name,
+            categoryKey: context.categoryInfo.categoryKey,
+            categoryName: context.categoryInfo.categoryName,
+            permittedFields: context.permittedFields,
             verificationRounds: roundsUsed,
             observedAt: observedAt,
-            entity: entity,
-            auditLog: client.auditLog
+            entity: entity
         )
     }
 
     // MARK: - Internal Helpers
+
+    private static func resolveAuthorizedCategory(
+        client: SpacesMCPClient,
+        spaceId: String,
+        categoryKey: String,
+        allowedPairs: [SpaceCategoryPair],
+        allowedFields: [String]?
+    ) throws -> ResolvedCategoryContext {
+        let targetPair = SpaceCategoryPair(spaceId: spaceId, categoryKey: categoryKey)
+        guard allowedPairs.contains(targetPair) else {
+            throw BridgeError(
+                code: .accessDenied,
+                message: "拒绝访问未授权分类 \(spaceId):\(categoryKey)（请通过 --allow 显式授权）"
+            )
+        }
+
+        let rootSpaces = try fetchRootSpaces(client: client)
+        guard !rootSpaces.isEmpty else {
+            throw BridgeError(code: .emptyStore, message: "空库：当前隔离数据源中没有任何空间")
+        }
+
+        guard let spaceDetail = try fetchSpaceSchema(
+            client: client,
+            spaceId: spaceId,
+            rootSpaces: rootSpaces
+        ) else {
+            throw BridgeError(code: .notFound, message: "未找到空间「\(spaceId)」")
+        }
+
+        guard let categoryInfo = spaceDetail.categories.first(where: { $0.categoryKey == categoryKey }) else {
+            throw BridgeError(code: .notFound, message: "空间「\(spaceId)」中不存在分类「\(categoryKey)」")
+        }
+
+        let schemaPropKeys = categoryInfo.props.map(\.key)
+        let permittedFields = resolvePermittedFields(schemaPropKeys: schemaPropKeys, requested: allowedFields)
+        return ResolvedCategoryContext(
+            spaceDetail: spaceDetail,
+            categoryInfo: categoryInfo,
+            permittedFields: permittedFields
+        )
+    }
 
     private enum RootSpaceEntry {
         case summary(id: String, name: String)
@@ -527,7 +542,7 @@ public struct ReaderService {
         let sortedForHash = collected.sorted { $0.id < $1.id }
         let aggregatePayload: JSONValue = .object([
             "total": .int(Int64(finalTotal)),
-            "entities": .array(sortedForHash.map { $0.canonicalForAggregate() })
+            "entities": .array(sortedForHash.map { $0.canonicalJSONValue() })
         ])
         let fingerprint = sha256Hex(aggregatePayload.canonicalJSONString())
 
@@ -553,10 +568,26 @@ public struct ReaderService {
             ]
         )
         guard let obj = resp.structuredContent?.objectValue,
-              let entitiesArr = obj["entities"]?.arrayValue,
-              let first = entitiesArr.first,
-              let raw = parseRawEntity(first) else {
+              let entitiesArr = obj["entities"]?.arrayValue else {
+            throw BridgeError(
+                code: .backendError,
+                message: "按 ID 查询响应结构异常（缺少 entities 数组）"
+            )
+        }
+        if entitiesArr.isEmpty {
             throw BridgeError(code: .notFound, message: "未找到条目「\(entityId)」")
+        }
+        if entitiesArr.count > 1 {
+            throw BridgeError(
+                code: .snapshotUnstable,
+                message: "按 ID 查询返回多条冲突记录（共 \(entitiesArr.count) 条），身份冲突且已中止"
+            )
+        }
+        guard let raw = parseRawEntity(entitiesArr[0]) else {
+            throw BridgeError(
+                code: .backendError,
+                message: "按 ID 查询返回的条目结构异常（缺少必需字段）"
+            )
         }
 
         // Strict identity & category isolation check: NEVER leak an entity from another category!
@@ -600,11 +631,17 @@ public struct ReaderService {
     }
 
     private static func resolvePermittedFields(schemaPropKeys: [String], requested: [String]?) -> [String] {
-        guard let requested, !requested.isEmpty else {
+        // Explicit --allow-fields (even empty []) never fails open to all schema properties
+        guard let requested else {
             return schemaPropKeys
         }
         let schemaSet = Set(schemaPropKeys)
-        return requested.filter { schemaSet.contains($0) }
+        var seen: Set<String> = []
+        var result: [String] = []
+        for key in requested where schemaSet.contains(key) && seen.insert(key).inserted {
+            result.append(key)
+        }
+        return result
     }
 
     private static func projectEntity(

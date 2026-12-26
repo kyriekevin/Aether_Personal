@@ -12,41 +12,75 @@ public struct MCPToolCallResult: Sendable {
     public let structuredContent: JSONValue?
 }
 
+private final class StderrBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    private let maxBytes = 64 * 1024
+
+    func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if data.count < maxBytes {
+            let remaining = maxBytes - data.count
+            data.append(chunk.prefix(remaining))
+        }
+    }
+
+    func snapshotString() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
 /// Strictly read-only MCP stdio client for an isolated Spaces binary.
 /// Never reads spaces.json directly and structurally enforces an allowlist of {"schema", "query"}.
 public final class SpacesMCPClient {
     public static let readOnlyAllowedTools: Set<String> = ["schema", "query"]
+    public static let requiredQueryParameters: Set<String> = ["space", "type", "id", "limit", "offset", "sort"]
+    public static let supportedVersionPrefix = "0.8."
 
     private let process: Process
     private let stdinHandle: FileHandle
     private let stdoutHandle: FileHandle
     private let stderrHandle: FileHandle
+    private let stderrBuffer = StderrBuffer()
     private let tempHomeDir: URL
     private var readBuffer = Data()
     private var nextId: Int = 1
+    private var isClosed = false
 
     public private(set) var serverInfo: MCPServerInfo?
     public private(set) var availableTools: Set<String> = []
     public private(set) var auditLog: [AuditEntry] = []
     public let sourceInstanceId: String
 
-    public static func validateIsolatedDataDirectory(_ rawPath: String) throws -> URL {
-        guard !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw BridgeError(code: .invalidArguments, message: "必须显式提供隔离数据目录 --data <dir>")
+    /// Returns the real OS user home directory via `getpwuid(getuid())`, independent of `$HOME`.
+    public static func realUserHomeDirectory() -> String {
+        if let pw = getpwuid(getuid()), let homeCStr = pw.pointee.pw_dir {
+            let path = String(cString: homeCStr)
+            if !path.isEmpty {
+                return path
+            }
         }
-        let expanded = (rawPath as NSString).expandingTildeInPath
-        let url = URL(fileURLWithPath: expanded).standardizedFileURL
-        let resolved = url.resolvingSymlinksInPath().path
+        return NSHomeDirectory()
+    }
 
-        // Block any real Persona user data directory or tracks directory
-        let realHome = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path
-        let forbiddenPrefixes = [
-            realHome + "/.persona/extensions/data",
-            realHome + "/.persona/tracks",
-            realHome + "/.persona/data"
-        ]
+    private static func checkNotForbiddenPersonaPath(_ path: String) throws {
+        let realHome = URL(fileURLWithPath: realUserHomeDirectory()).resolvingSymlinksInPath().path
+        let envHome = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path
+        var forbiddenPrefixes: [String] = []
+        for home in Set([realHome, envHome]) where !home.isEmpty && home != "/" {
+            forbiddenPrefixes.append(contentsOf: [
+                home + "/.persona",
+                home + "/.persona/extensions/data",
+                home + "/.persona/tracks",
+                home + "/.persona/data"
+            ])
+        }
         for prefix in forbiddenPrefixes {
-            if resolved == prefix || resolved.hasPrefix(prefix + "/") {
+            if path == prefix || path.hasPrefix(prefix + "/") {
                 throw BridgeError(
                     code: .invalidArguments,
                     message: "拒绝读取真实 Persona 数据或 tracks 目录；只允许显式隔离的数据目录",
@@ -54,13 +88,65 @@ public final class SpacesMCPClient {
                 )
             }
         }
-        if resolved.contains("/.persona/") || resolved.hasSuffix("/.persona") {
+        if path.contains("/.persona/") || path.hasSuffix("/.persona") {
             throw BridgeError(
                 code: .invalidArguments,
                 message: "拒绝读取真实 Persona 数据或 tracks 目录；只允许显式隔离的数据目录",
                 detail: "forbidden_persona_path"
             )
         }
+    }
+
+    private static func validatePathAndSymlinkChain(_ rawPath: String) throws {
+        let standardized = URL(fileURLWithPath: rawPath).standardizedFileURL
+        try checkNotForbiddenPersonaPath(standardized.path)
+        try checkNotForbiddenPersonaPath(standardized.resolvingSymlinksInPath().path)
+
+        // Walk explicit symlink hops so even broken/multi-hop symlinks targeting /.persona/ are blocked
+        var currentPath = standardized.path
+        var hops = 0
+        while hops < 32 {
+            var st = stat()
+            guard lstat(currentPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK else {
+                break
+            }
+            guard let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: currentPath) else {
+                break
+            }
+            let nextURL: URL
+            if dest.hasPrefix("/") {
+                nextURL = URL(fileURLWithPath: dest).standardizedFileURL
+            } else {
+                nextURL = URL(fileURLWithPath: currentPath)
+                    .deletingLastPathComponent()
+                    .appendingPathComponent(dest)
+                    .standardizedFileURL
+            }
+            try checkNotForbiddenPersonaPath(nextURL.path)
+            try checkNotForbiddenPersonaPath(nextURL.resolvingSymlinksInPath().path)
+            currentPath = nextURL.path
+            hops += 1
+        }
+    }
+
+    public static func validateIsolatedDataDirectory(_ rawPath: String) throws -> URL {
+        guard !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw BridgeError(code: .invalidArguments, message: "必须显式提供隔离数据目录 --data <dir>")
+        }
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded).standardizedFileURL
+
+        // Validate the --data directory itself and any symlinks leading to it
+        try validatePathAndSymlinkChain(url.path)
+
+        // Also validate <data>/spaces.json if it exists or is a symlink (including dangling symlinks)
+        let resolvedDirURL = url.resolvingSymlinksInPath()
+        let spacesFilePath = resolvedDirURL.appendingPathComponent("spaces.json").path
+        var st = stat()
+        if lstat(spacesFilePath, &st) == 0 {
+            try validatePathAndSymlinkChain(spacesFilePath)
+        }
+
         return url
     }
 
@@ -71,7 +157,7 @@ public final class SpacesMCPClient {
             throw BridgeError(
                 code: .backendError,
                 message: "找不到可执行的 Spaces 程序",
-                detail: binaryPath
+                detail: Self.redactPaths(binaryPath)
             )
         }
 
@@ -107,24 +193,41 @@ public final class SpacesMCPClient {
         self.stdoutHandle = outPipe.fileHandleForReading
         self.stderrHandle = errPipe.fileHandleForReading
 
+        // Drain stderr asynchronously so child stderr output can never block the pipe buffer
+        let buffer = self.stderrBuffer
+        self.stderrHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            } else {
+                buffer.append(chunk)
+            }
+        }
+
         do {
             try proc.run()
         } catch {
+            self.stderrHandle.readabilityHandler = nil
             try? FileManager.default.removeItem(at: isolatedHome)
             throw BridgeError(
                 code: .backendError,
                 message: "无法启动 Spaces 只读进程",
-                detail: error.localizedDescription
+                detail: Self.redactPaths(error.localizedDescription)
             )
         }
     }
 
     public func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        stderrHandle.readabilityHandler = nil
         try? stdinHandle.close()
         if process.isRunning {
             process.terminate()
         }
         process.waitUntilExit()
+        try? stdoutHandle.close()
+        try? stderrHandle.close()
         try? FileManager.default.removeItem(at: tempHomeDir)
     }
 
@@ -159,18 +262,17 @@ public final class SpacesMCPClient {
         let serverName = infoObj["name"]?.stringValue ?? ""
         let serverVersion = infoObj["version"]?.stringValue ?? ""
 
-        // Version & server compatibility check
+        // Version & server compatibility check: strictly require verified 0.8.x Spaces server
         if serverName != "spaces" {
             throw BridgeError(
                 code: .incompatibleVersion,
                 message: "不兼容的 MCP 服务：期望 spaces，实际为 \(serverName.isEmpty ? "未知" : serverName)"
             )
         }
-        let supportedMajorPrefixes = ["0.8.", "0.9.", "1."]
-        if !serverVersion.isEmpty && !supportedMajorPrefixes.contains(where: { serverVersion.hasPrefix($0) }) {
+        if serverVersion.isEmpty || !serverVersion.hasPrefix(Self.supportedVersionPrefix) {
             throw BridgeError(
                 code: .incompatibleVersion,
-                message: "不兼容的 Spaces 版本：\(serverVersion)（本读桥需要 0.8.x 或兼容版本）"
+                message: "不兼容的 Spaces 版本：\(serverVersion.isEmpty ? "（未提供版本号）" : serverVersion)（本读桥仅兼容已验证的 0.8.x 版本）"
             )
         }
 
@@ -191,12 +293,18 @@ public final class SpacesMCPClient {
 
         var discovered: Set<String> = []
         var readOnlyStatus: [String: Bool] = [:]
+        var queryParamKeys: Set<String> = []
         for item in toolsArray {
             if let obj = item.objectValue, let name = obj["name"]?.stringValue {
                 discovered.insert(name)
                 if let ann = obj["annotations"]?.objectValue,
                    let ro = ann["readOnlyHint"]?.boolValue {
                     readOnlyStatus[name] = ro
+                }
+                if name == "query",
+                   let inputSchema = obj["inputSchema"]?.objectValue,
+                   let props = inputSchema["properties"]?.objectValue {
+                    queryParamKeys = Set(props.keys)
                 }
             }
         }
@@ -218,6 +326,13 @@ public final class SpacesMCPClient {
             throw BridgeError(
                 code: .incompatibleVersion,
                 message: "Spaces MCP 的 schema/query 工具未声明只读属性，拒绝继续"
+            )
+        }
+        let missingQueryParams = Self.requiredQueryParameters.subtracting(queryParamKeys).sorted()
+        if !missingQueryParams.isEmpty {
+            throw BridgeError(
+                code: .incompatibleVersion,
+                message: "Spaces MCP 的 query 工具缺少必需的分页/排序/回查参数（\(missingQueryParams.joined(separator: ", "))），不兼容当前读桥"
             )
         }
     }
@@ -306,12 +421,16 @@ public final class SpacesMCPClient {
         }
 
         // 2. Schema unavailable / permission denied on schema capability
+        let hasPermissionDenial = lower.contains("denied")
+            || lower.contains("forbidden")
+            || lower.contains("unauthorized")
+            || lower.contains("permission")
         if toolName == "schema" && (
             lower.contains("schema unavailable")
             || lower.contains("schema disabled")
             || lower.contains("missing schema")
+            || (lower.contains("schema") && hasPermissionDenial)
             || text.contains("缺少 schema")
-            || text.contains("无 schema 权限")
         ) {
             return BridgeError(
                 code: .schemaUnavailable,
@@ -335,20 +454,7 @@ public final class SpacesMCPClient {
             )
         }
 
-        // 4. Invalid schema (e.g. 1-phase flow rejected by Spaces)
-        if text.contains("没有通过检查")
-            || text.contains("流程需要")
-            || text.contains("阶段")
-            || lower.contains("invalid schema")
-            || lower.contains("validation failed") {
-            return BridgeError(
-                code: .invalidSchema,
-                message: "空间结构校验失败（例如流程少于 2 个阶段，已被 Spaces 拒绝读取）",
-                detail: Self.redactPaths(text)
-            )
-        }
-
-        // 5. Not found
+        // 4. Not found (checked before invalidSchema to avoid misclassifying entity titles)
         if text.contains("没有记录")
             || text.contains("没有空间")
             || text.contains("没有类型")
@@ -360,6 +466,27 @@ public final class SpacesMCPClient {
             )
         }
 
+        // 5. Invalid schema (e.g. 1-phase flow rejected by Spaces)
+        let isFlowPhaseValidationError = text.contains("阶段") && (
+            text.contains("流程")
+            || text.contains("状态")
+            || text.contains("2")
+            || text.contains("8")
+            || lower.contains("flow")
+            || lower.contains("phase")
+        )
+        if text.contains("没有通过检查")
+            || text.contains("流程需要")
+            || isFlowPhaseValidationError
+            || lower.contains("invalid schema")
+            || lower.contains("validation failed") {
+            return BridgeError(
+                code: .invalidSchema,
+                message: "空间结构校验失败（例如流程少于 2 个阶段，已被 Spaces 拒绝读取）",
+                detail: Self.redactPaths(text)
+            )
+        }
+
         return BridgeError(
             code: .backendError,
             message: "Spaces MCP 调用失败",
@@ -367,10 +494,27 @@ public final class SpacesMCPClient {
         )
     }
 
-    private static func redactPaths(_ text: String) -> String {
-        // Keep diagnostic informative while stripping any user home directory path
-        let home = NSHomeDirectory()
-        return text.replacingOccurrences(of: home, with: "<HOME>")
+    public static func redactPaths(_ text: String) -> String {
+        // Strip both real OS home directory and isolated $HOME (raw and symlink-resolved)
+        var candidates: Set<String> = []
+        let rawHomes = [
+            realUserHomeDirectory(),
+            NSHomeDirectory(),
+            ProcessInfo.processInfo.environment["HOME"] ?? ""
+        ]
+        for home in rawHomes where !home.isEmpty && home != "/" {
+            let trimmed = home.hasSuffix("/") ? String(home.dropLast()) : home
+            candidates.insert(trimmed)
+            let resolved = URL(fileURLWithPath: trimmed).resolvingSymlinksInPath().path
+            if !resolved.isEmpty && resolved != "/" {
+                candidates.insert(resolved)
+            }
+        }
+        var output = text
+        for path in candidates.sorted(by: { $0.count > $1.count }) {
+            output = output.replacingOccurrences(of: path, with: "<HOME>")
+        }
+        return output
     }
 
     private func sendNotification(method: String, params: [String: JSONValue]?) throws {
@@ -419,8 +563,7 @@ public final class SpacesMCPClient {
 
         while true {
             guard let responseLine = readLine() else {
-                let errData = stderrHandle.availableData
-                let errText = String(decoding: errData, as: UTF8.self)
+                let errText = stderrBuffer.snapshotString()
                 throw BridgeError(
                     code: .backendError,
                     message: "Spaces MCP 进程意外关闭，未返回响应",
@@ -450,7 +593,7 @@ public final class SpacesMCPClient {
             throw BridgeError(
                 code: .backendError,
                 message: "向 Spaces MCP 写入请求失败",
-                detail: error.localizedDescription
+                detail: Self.redactPaths(error.localizedDescription)
             )
         }
     }
