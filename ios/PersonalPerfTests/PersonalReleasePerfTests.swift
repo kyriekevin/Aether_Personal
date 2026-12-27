@@ -2,6 +2,7 @@ import XCTest
 import SwiftUI
 import UIKit
 import QuartzCore
+import CryptoKit
 import PersonalCore
 @testable import Personal
 
@@ -215,6 +216,227 @@ final class PersonalReleasePerfTests: XCTestCase {
         XCTAssertEqual(failureCount, 0, "Zero saves may fail during benchmark")
         XCTAssertLessThanOrEqual(p95Ms, 200.0, "P95 save-to-durable-receipt latency must be <= 200 ms (actual: \(p95Ms) ms)")
         #endif
+    }
+
+    // AC5 (PA-03): Release build, real mounted SpacesScreen in UIWindow + UIHostingController,
+    // 500-record synthetic package, 5 warmups + 30 measured runs, 29th sorted sample = P95 <= 1500 ms.
+    @MainActor
+    func testAC5_PA03_ReleaseConfirmToBrowsableP95With500SyntheticRecords() throws {
+        #if DEBUG
+        XCTFail("PA-03 AC5 benchmark must run in Release configuration")
+        #else
+        let tz = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        var comps = DateComponents()
+        comps.calendar = Calendar(identifier: .gregorian)
+        comps.timeZone = tz
+        comps.year = 2026
+        comps.month = 12
+        comps.day = 26
+        comps.hour = 12
+        comps.minute = 34
+        let baseDate = try XCTUnwrap(comps.date)
+        let clock = PerfFixedClock(base: baseDate, timeZone: tz)
+
+        let entryCount = 500
+        let warmupCount = 5
+        let measuredCount = 30
+        let packageData = try Self.makeSyntheticPackageData(entryCount: entryCount)
+        let sourceId = "spaces-mcp/0.8.0/perf|s1"
+        let storeURL = tempDir.appendingPathComponent("personal-pa03-perf-500.sqlite")
+        var warmupMs: [Double] = []
+        var measuredMs: [Double] = []
+        var failureCount = 0
+        var windowSizeText = "0x0"
+
+        do {
+            let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+            let viewModel = SpacesViewModel(store: store, clock: clock)
+            XCTAssertTrue(viewModel.loadSources())
+
+            let screen = SpacesScreen(viewModel: viewModel)
+            let rootView = NavigationStack { screen }
+            let hostingController = UIHostingController(rootView: rootView)
+            let window: UIWindow
+            if let activeScene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive })
+                ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                window = UIWindow(windowScene: activeScene)
+            } else {
+                window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+            }
+            window.rootViewController = hostingController
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+                CATransaction.flush()
+            }
+
+            hostingController.view.setNeedsLayout()
+            window.layoutIfNeeded()
+            CATransaction.flush()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            window.layoutIfNeeded()
+            CATransaction.flush()
+
+            XCTAssertGreaterThan(hostingController.view.bounds.width, 0)
+            XCTAssertGreaterThan(hostingController.view.bounds.height, 0)
+            windowSizeText = "\(Int(hostingController.view.bounds.width))x\(Int(hostingController.view.bounds.height))"
+
+            let continuousClock = ContinuousClock()
+            var hasImported = false
+
+            func runIteration() -> Double {
+                viewModel.beginImport()
+                viewModel.handlePickedData(packageData)
+                window.layoutIfNeeded()
+                CATransaction.flush()
+                RunLoop.main.run(until: Date())
+
+                let start = continuousClock.now
+                let outcome = screen.performConfirmAction()
+                RunLoop.main.run(until: Date())
+                hostingController.view.setNeedsLayout()
+                window.layoutIfNeeded()
+                CATransaction.flush()
+                RunLoop.main.run(until: Date())
+                let elapsed = start.duration(to: continuousClock.now)
+                let ms = Self.milliseconds(from: elapsed)
+
+                let browsable = viewModel.preview == nil
+                    && viewModel.sources.count == 1
+                    && viewModel.sources.first?.entryCount == entryCount
+                    && viewModel.activeSource?.id == sourceId
+                    && viewModel.navigationTarget?.id == sourceId
+                    && viewModel.activeEntries.count == entryCount
+                    && viewModel.activeEntries.first?.id == "p1"
+                    && viewModel.activeEntries.last?.id == "p500"
+                    && outcome == .imported(sourceId: sourceId, entryCount: entryCount, replacedExisting: hasImported)
+                hasImported = true
+                if !browsable {
+                    failureCount += 1
+                }
+                return ms
+            }
+
+            for _ in 1...warmupCount {
+                warmupMs.append(runIteration())
+            }
+            for _ in 1...measuredCount {
+                measuredMs.append(runIteration())
+            }
+        }
+
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        let sorted = measuredMs.sorted()
+        let p95Ms = sorted[28]
+        let minMs = sorted.first ?? -1
+        let medianMs = (sorted[14] + sorted[15]) / 2.0
+        let maxMs = sorted.last ?? -1
+
+        let warmupList = warmupMs.map { String(format: "%.3f", $0) }.joined(separator: ", ")
+        let rawList = measuredMs.map { String(format: "%.3f", $0) }.joined(separator: ", ")
+        let sortedList = sorted.map { String(format: "%.3f", $0) }.joined(separator: ", ")
+
+        print("""
+        PA03_PERF_REPORT_BEGIN
+        build_config=Release
+        mounted_ui=SpacesScreen+NavigationStack+SourceDetailScreen(UIWindow+UIHostingController)
+        window_size=\(windowSizeText)
+        selected_records=\(entryCount)
+        warmup_count=\(warmupCount)
+        measured_count=\(measuredCount)
+        failures=\(failureCount)
+        min_ms=\(String(format: "%.3f", minMs))
+        median_ms=\(String(format: "%.3f", medianMs))
+        p95_rank29_ms=\(String(format: "%.3f", p95Ms))
+        max_ms=\(String(format: "%.3f", maxMs))
+        warmup_ms=[\(warmupList)]
+        raw_samples_ms=[\(rawList)]
+        sorted_samples_ms=[\(sortedList)]
+        PA03_PERF_REPORT_END
+        """)
+
+        do {
+            let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+            XCTAssertEqual(try restartedStore.fetchSources().count, 1)
+            XCTAssertEqual(try restartedStore.fetchEntries(sourceId: "spaces-mcp/0.8.0/perf|s1").count, entryCount)
+        }
+        XCTAssertEqual(failureCount, 0, "Zero confirm-to-browsable runs may fail during benchmark")
+        XCTAssertLessThanOrEqual(p95Ms, 1500.0, "P95 confirm-to-browsable latency must be <= 1500 ms (actual: \(p95Ms) ms)")
+        #endif
+    }
+
+    private static func makeSyntheticPackageData(entryCount: Int) throws -> Data {
+        let sourceInstance = "spaces-mcp/0.8.0/perf"
+        let spaceId = "s1"
+        let observedAt = "2026-12-26T04:34:00Z"
+        let created = "2026-12-26T04:00:00Z"
+
+        struct TempEntry {
+            let id: String
+            let title: String
+            let amount: Int
+            let note: String
+            let fingerprint: String
+            let canonical: String
+        }
+
+        var entries: [TempEntry] = []
+        entries.reserveCapacity(entryCount)
+        for index in 1...entryCount {
+            let id = "p\(index)"
+            let title = "合成记录 #\(index)"
+            let note = "第 \(index) 条合成记录"
+            let fingerprint = String(format: "%064x", index)
+            let canonical = "{\"category_key\":\"expense\",\"created\":\"\(created)\",\"fingerprint\":\"\(fingerprint)\",\"id\":\"\(id)\",\"phase\":\"done\",\"space_id\":\"\(spaceId)\",\"status\":\"已核\",\"title\":\"\(title)\",\"updated\":\"\(created)\",\"values\":{\"amount\":\(index),\"note\":\"\(note)\"}}"
+            entries.append(TempEntry(id: id, title: title, amount: index, note: note, fingerprint: fingerprint, canonical: canonical))
+        }
+
+        let sortedCanonical = entries.sorted { $0.id < $1.id }.map(\.canonical).joined(separator: ",")
+        let payload = "{\"entries\":[\(sortedCanonical)],\"entry_count\":\(entryCount),\"observed_at\":\"\(observedAt)\",\"source_instance\":\"\(sourceInstance)\",\"space_id\":\"\(spaceId)\"}"
+        let digest = SHA256.hash(data: Data(payload.utf8))
+        let contentFingerprint = digest.map { String(format: "%02x", $0) }.joined()
+
+        let packageObject: [String: Any] = [
+            "package_version": 1,
+            "kind": "personal.readonly-space-package",
+            "source_instance": sourceInstance,
+            "space": ["id": spaceId, "name": "合成账本"],
+            "observed_at": observedAt,
+            "scope": [
+                "complete": true,
+                "categories": [
+                    [
+                        "space_id": spaceId,
+                        "category_key": "expense",
+                        "category_name": "支出",
+                        "kind": "business",
+                        "fields": ["amount", "note"]
+                    ]
+                ]
+            ],
+            "entry_count": entryCount,
+            "content_fingerprint": contentFingerprint,
+            "entries": entries.map { entry in
+                [
+                    "id": entry.id,
+                    "space_id": spaceId,
+                    "category_key": "expense",
+                    "title": entry.title,
+                    "status": "已核",
+                    "phase": "done",
+                    "values": ["amount": entry.amount, "note": entry.note],
+                    "created": created,
+                    "updated": created,
+                    "fingerprint": entry.fingerprint,
+                    "observed_at": observedAt
+                ] as [String: Any]
+            }
+        ]
+        return try JSONSerialization.data(withJSONObject: packageObject, options: [])
     }
 
     private static func milliseconds(from duration: Duration) -> Double {

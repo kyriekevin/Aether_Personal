@@ -50,6 +50,8 @@ ios-build: ios-generate ios-ensure-sim
 
 ios-test-unit: ios-generate ios-ensure-sim
 	@$(REQUIRE_SIM_UDID); \
+	xcrun simctl uninstall "$$UDID" "$(IOS_BUNDLE_ID).uitests.xctrunner" 2>/dev/null || true; \
+	xcrun simctl uninstall "$$UDID" "$(IOS_BUNDLE_ID)" 2>/dev/null || true; \
 	xcodebuild test \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
@@ -59,10 +61,12 @@ ios-test-unit: ios-generate ios-ensure-sim
 		-only-testing:PersonalTests \
 		CODE_SIGNING_ALLOWED=NO
 
-ios-test-ui: ios-generate ios-ensure-sim
+ios-test-ui: ios-generate ios-ensure-sim package-generate
 	@$(REQUIRE_SIM_UDID); \
 	xcrun simctl ui "$$UDID" content_size large; \
-	xcodebuild test \
+	xcrun simctl uninstall "$$UDID" "$(IOS_BUNDLE_ID).uitests.xctrunner" 2>/dev/null || true; \
+	xcrun simctl uninstall "$$UDID" "$(IOS_BUNDLE_ID)" 2>/dev/null || true; \
+	TEST_RUNNER_PA03_PACKAGE_DIR="$(PACKAGE_OUT)" xcodebuild test \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
 		-configuration Debug \
@@ -72,7 +76,7 @@ ios-test-ui: ios-generate ios-ensure-sim
 		-skip-testing:$(IOS_AX5_TEST) \
 		CODE_SIGNING_ALLOWED=NO && \
 	(xcrun simctl ui "$$UDID" content_size accessibility-extra-extra-large; \
-	xcodebuild test-without-building \
+	TEST_RUNNER_PA03_PACKAGE_DIR="$(PACKAGE_OUT)" xcodebuild test-without-building \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
 		-configuration Debug \

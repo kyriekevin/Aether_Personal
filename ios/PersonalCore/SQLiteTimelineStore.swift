@@ -92,6 +92,43 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             CREATE INDEX IF NOT EXISTS idx_events_order ON events(occurred_at_ms DESC, seq DESC);
             CREATE INDEX IF NOT EXISTS idx_events_seq ON events(seq DESC);
             CREATE INDEX IF NOT EXISTS idx_captures_request_id ON captures(request_id);
+            CREATE TABLE IF NOT EXISTS space_sources (
+                id TEXT PRIMARY KEY NOT NULL,
+                source_instance TEXT NOT NULL,
+                space_id TEXT NOT NULL,
+                space_name TEXT NOT NULL,
+                observed_at_text TEXT NOT NULL,
+                observed_at_ms INTEGER NOT NULL,
+                scope_id TEXT NOT NULL,
+                categories_json TEXT NOT NULL,
+                content_fingerprint TEXT NOT NULL,
+                entry_count INTEGER NOT NULL,
+                is_stale INTEGER NOT NULL DEFAULT 0,
+                stale_reason TEXT,
+                imported_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS space_entries (
+                source_id TEXT NOT NULL,
+                entry_id TEXT NOT NULL,
+                category_key TEXT NOT NULL,
+                category_name TEXT NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL,
+                phase TEXT NOT NULL,
+                values_json TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                observed_at_text TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                PRIMARY KEY (source_id, entry_id)
+            );
+            CREATE TABLE IF NOT EXISTS space_search_index (
+                source_id TEXT NOT NULL,
+                entry_id TEXT NOT NULL,
+                haystack TEXT NOT NULL,
+                PRIMARY KEY (source_id, entry_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_space_entries_source ON space_entries(source_id, seq);
+            CREATE INDEX IF NOT EXISTS idx_space_search_source ON space_search_index(source_id);
         """)
     }
 
@@ -363,5 +400,353 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
         let endIdx = joined.index(joined.startIndex, offsetBy: 60)
         return String(joined[..<endIdx]) + "…"
+    }
+}
+
+extension SQLiteTimelineStore: PersonalStore {
+    public func applyPackage(_ package: SpacePackage) throws -> SpaceImportOutcome {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let nowMs = Int64((clock.now().timeIntervalSince1970 * 1000.0).rounded())
+        let observedAtMs = Int64((package.observedAtDate.timeIntervalSince1970 * 1000.0).rounded())
+        let categoriesJSON = String(decoding: try JSONEncoder().encode(package.categories), as: UTF8.self)
+
+        var categoryNames: [String: String] = [:]
+        for category in package.categories {
+            categoryNames[category.categoryKey] = category.categoryName
+        }
+
+        let replacedExisting: Bool
+        if let existing = try querySourceObservedAt(id: package.sourceId) {
+            if observedAtMs < existing.observedAtMs {
+                return .rejectedOlderVersion(sourceId: package.sourceId, existingObservedAt: existing.observedAtText)
+            }
+            replacedExisting = true
+        } else {
+            replacedExisting = false
+        }
+
+        try exec("BEGIN IMMEDIATE TRANSACTION;")
+        do {
+            try runStatement("DELETE FROM space_search_index WHERE source_id = ?;") { stmt in
+                sqlite3_bind_text(stmt, 1, package.sourceId, -1, sqliteTransient)
+            }
+            try runStatement("DELETE FROM space_entries WHERE source_id = ?;") { stmt in
+                sqlite3_bind_text(stmt, 1, package.sourceId, -1, sqliteTransient)
+            }
+            try runStatement("DELETE FROM space_sources WHERE id = ?;") { stmt in
+                sqlite3_bind_text(stmt, 1, package.sourceId, -1, sqliteTransient)
+            }
+            try runStatement(
+                """
+                INSERT INTO space_sources (id, source_instance, space_id, space_name, observed_at_text, observed_at_ms, scope_id, categories_json, content_fingerprint, entry_count, is_stale, stale_reason, imported_at_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?);
+                """,
+                bind: { stmt in
+                    sqlite3_bind_text(stmt, 1, package.sourceId, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 2, package.sourceInstance, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 3, package.spaceId, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 4, package.spaceName, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 5, package.observedAt, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 6, observedAtMs)
+                    sqlite3_bind_text(stmt, 7, package.scopeId, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 8, categoriesJSON, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 9, package.contentFingerprint, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 10, Int64(package.entries.count))
+                    sqlite3_bind_int64(stmt, 11, nowMs)
+                }
+            )
+
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            for (index, entry) in package.entries.enumerated() {
+                let valuesData = try encoder.encode(entry.values)
+                let valuesJSON = String(decoding: valuesData, as: UTF8.self)
+                let categoryName = categoryNames[entry.categoryKey] ?? entry.categoryKey
+                try runStatement(
+                    """
+                    INSERT INTO space_entries (source_id, entry_id, category_key, category_name, title, status, phase, values_json, fingerprint, observed_at_text, seq)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    bind: { stmt in
+                        sqlite3_bind_text(stmt, 1, package.sourceId, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 2, entry.id, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 3, entry.categoryKey, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 4, categoryName, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 5, entry.title, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 6, entry.status, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 7, entry.phase, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 8, valuesJSON, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 9, entry.fingerprint, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 10, entry.observedAt, -1, sqliteTransient)
+                        sqlite3_bind_int64(stmt, 11, Int64(index))
+                    }
+                )
+                let haystack = Self.makeSearchHaystack(entry: entry)
+                try runStatement(
+                    "INSERT INTO space_search_index (source_id, entry_id, haystack) VALUES (?, ?, ?);",
+                    bind: { stmt in
+                        sqlite3_bind_text(stmt, 1, package.sourceId, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 2, entry.id, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 3, haystack, -1, sqliteTransient)
+                    }
+                )
+            }
+            try exec("COMMIT TRANSACTION;")
+        } catch {
+            try? exec("ROLLBACK TRANSACTION;")
+            if let spaceError = error as? SpaceStoreError {
+                throw spaceError
+            }
+            throw SpaceStoreError.storageFailed(lastErrorMessage())
+        }
+        applyFileProtection()
+        return .imported(sourceId: package.sourceId, entryCount: package.entries.count, replacedExisting: replacedExisting)
+    }
+
+    private func querySourceObservedAt(id: String) throws -> (observedAtMs: Int64, observedAtText: String)? {
+        guard let db else { throw SpaceStoreError.storageFailed("Database closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT observed_at_ms, observed_at_text FROM space_sources WHERE id = ? LIMIT 1;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw SpaceStoreError.storageFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+        let step = sqlite3_step(stmt)
+        if step == SQLITE_ROW {
+            return (sqlite3_column_int64(stmt, 0), columnText(stmt, 1) ?? "")
+        }
+        if step == SQLITE_DONE {
+            return nil
+        }
+        throw SpaceStoreError.storageFailed(lastErrorMessage())
+    }
+
+    public func fetchSources() throws -> [ImportedSpaceSource] {
+        lock.lock()
+        defer { lock.unlock() }
+        return try querySources(whereClause: "ORDER BY imported_at_ms ASC, id ASC", bind: nil)
+    }
+
+    public func fetchSource(id: String) throws -> ImportedSpaceSource? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try querySources(whereClause: "WHERE id = ?", bind: { stmt in
+            sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+        }).first
+    }
+
+    public func fetchEntries(sourceId: String) throws -> [StoredSpaceEntry] {
+        lock.lock()
+        defer { lock.unlock() }
+        return try querySpaceEntries(sourceId: sourceId)
+    }
+
+    public func markSourceStale(id: String, reason: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try runStatement("UPDATE space_sources SET is_stale = 1, stale_reason = ? WHERE id = ?;") { stmt in
+            sqlite3_bind_text(stmt, 1, reason, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 2, id, -1, sqliteTransient)
+        }
+        applyFileProtection()
+    }
+
+    public func revokeSource(id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try exec("BEGIN IMMEDIATE TRANSACTION;")
+        do {
+            try runStatement("DELETE FROM space_search_index WHERE source_id = ?;") { stmt in
+                sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+            }
+            try runStatement("DELETE FROM space_entries WHERE source_id = ?;") { stmt in
+                sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+            }
+            try runStatement("DELETE FROM space_sources WHERE id = ?;") { stmt in
+                sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+            }
+            try exec("COMMIT TRANSACTION;")
+        } catch {
+            try? exec("ROLLBACK TRANSACTION;")
+            throw SpaceStoreError.storageFailed(lastErrorMessage())
+        }
+        applyFileProtection()
+    }
+
+    public func searchSourceEntries(query: String) throws -> [SpaceSearchHit] {
+        let lowered = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lowered.isEmpty else { return [] }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { throw SpaceStoreError.storageFailed("Database closed") }
+        let sql = """
+            SELECT e.source_id, e.entry_id, e.category_key, e.category_name, e.title, e.status, e.phase,
+                   e.values_json, e.fingerprint, e.observed_at_text, s.source_instance, s.space_id, i.haystack
+            FROM space_search_index i
+            JOIN space_entries e ON e.source_id = i.source_id AND e.entry_id = i.entry_id
+            JOIN space_sources s ON s.id = e.source_id
+            ORDER BY e.source_id ASC, e.seq ASC;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw SpaceStoreError.storageFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        var hits: [SpaceSearchHit] = []
+        while true {
+            let step = sqlite3_step(stmt)
+            if step == SQLITE_ROW {
+                let haystack = columnText(stmt, 12) ?? ""
+                guard haystack.contains(lowered) else { continue }
+                let entry = try decodeSpaceEntry(from: stmt, sourceInstanceColumn: 10, spaceIdColumn: 11)
+                let sourceId = columnText(stmt, 0) ?? entry.sourceId
+                hits.append(.sourceEntry(sourceId: sourceId, entry: entry))
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw SpaceStoreError.storageFailed(lastErrorMessage())
+            }
+        }
+        return hits
+    }
+
+    private func querySources(whereClause: String, bind: ((OpaquePointer) -> Void)?) throws -> [ImportedSpaceSource] {
+        guard let db else { throw SpaceStoreError.storageFailed("Database closed") }
+        let sql = """
+            SELECT id, source_instance, space_id, space_name, observed_at_text, observed_at_ms,
+                   categories_json, content_fingerprint, entry_count, is_stale, stale_reason, imported_at_ms
+            FROM space_sources
+            \(whereClause);
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw SpaceStoreError.storageFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        bind?(stmt)
+
+        var sources: [ImportedSpaceSource] = []
+        while true {
+            let step = sqlite3_step(stmt)
+            if step == SQLITE_ROW {
+                guard let id = columnText(stmt, 0),
+                      let sourceInstance = columnText(stmt, 1),
+                      let spaceId = columnText(stmt, 2),
+                      let spaceName = columnText(stmt, 3),
+                      let observedAtText = columnText(stmt, 4),
+                      let categoriesJSON = columnText(stmt, 6),
+                      let contentFingerprint = columnText(stmt, 7) else {
+                    throw SpaceStoreError.storageFailed("Corrupt space source row in local archive")
+                }
+                let observedAtMs = sqlite3_column_int64(stmt, 5)
+                let categoriesData = Data(categoriesJSON.utf8)
+                guard let categories = try? JSONDecoder().decode([SpacePackageCategory].self, from: categoriesData) else {
+                    throw SpaceStoreError.storageFailed("Corrupt space categories in local archive")
+                }
+                let entryCount = Int(sqlite3_column_int64(stmt, 8))
+                let isStale = sqlite3_column_int64(stmt, 9) != 0
+                let staleReason = columnText(stmt, 10)
+                let importedAtMs = sqlite3_column_int64(stmt, 11)
+                sources.append(ImportedSpaceSource(
+                    id: id,
+                    sourceInstance: sourceInstance,
+                    spaceId: spaceId,
+                    spaceName: spaceName,
+                    observedAt: observedAtText,
+                    observedAtDate: Date(timeIntervalSince1970: Double(observedAtMs) / 1000.0),
+                    categories: categories,
+                    contentFingerprint: contentFingerprint,
+                    entryCount: entryCount,
+                    isStale: isStale,
+                    staleReason: staleReason,
+                    importedAt: Date(timeIntervalSince1970: Double(importedAtMs) / 1000.0)
+                ))
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw SpaceStoreError.storageFailed(lastErrorMessage())
+            }
+        }
+        return sources
+    }
+
+    private func querySpaceEntries(sourceId: String) throws -> [StoredSpaceEntry] {
+        guard let db else { throw SpaceStoreError.storageFailed("Database closed") }
+        let sql = """
+            SELECT e.source_id, e.entry_id, e.category_key, e.category_name, e.title, e.status, e.phase,
+                   e.values_json, e.fingerprint, e.observed_at_text, s.source_instance, s.space_id
+            FROM space_entries e
+            JOIN space_sources s ON s.id = e.source_id
+            WHERE e.source_id = ?
+            ORDER BY e.seq ASC;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw SpaceStoreError.storageFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, sourceId, -1, sqliteTransient)
+
+        var entries: [StoredSpaceEntry] = []
+        while true {
+            let step = sqlite3_step(stmt)
+            if step == SQLITE_ROW {
+                entries.append(try decodeSpaceEntry(from: stmt, sourceInstanceColumn: 10, spaceIdColumn: 11))
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw SpaceStoreError.storageFailed(lastErrorMessage())
+            }
+        }
+        return entries
+    }
+
+    private func decodeSpaceEntry(from stmt: OpaquePointer, sourceInstanceColumn: Int32, spaceIdColumn: Int32) throws -> StoredSpaceEntry {
+        guard let id = columnText(stmt, 1),
+              let categoryKey = columnText(stmt, 2),
+              let categoryName = columnText(stmt, 3),
+              let title = columnText(stmt, 4),
+              let status = columnText(stmt, 5),
+              let phase = columnText(stmt, 6),
+              let valuesJSON = columnText(stmt, 7),
+              let fingerprint = columnText(stmt, 8),
+              let observedAtText = columnText(stmt, 9),
+              let sourceInstance = columnText(stmt, sourceInstanceColumn),
+              let spaceId = columnText(stmt, spaceIdColumn) else {
+            throw SpaceStoreError.storageFailed("Corrupt space entry row in local archive")
+        }
+        let valuesData = Data(valuesJSON.utf8)
+        guard let values = try? JSONDecoder().decode([String: PackageValue].self, from: valuesData) else {
+            throw SpaceStoreError.storageFailed("Corrupt space entry values in local archive")
+        }
+        return StoredSpaceEntry(
+            id: id,
+            categoryKey: categoryKey,
+            categoryName: categoryName,
+            title: title,
+            status: status,
+            phase: phase,
+            values: values,
+            provenance: SpaceProvenance(
+                sourceInstance: sourceInstance,
+                spaceId: spaceId,
+                categoryKey: categoryKey,
+                entryId: id,
+                fingerprint: fingerprint,
+                observedAt: observedAtText
+            )
+        )
+    }
+
+    private static func makeSearchHaystack(entry: SpacePackageEntry) -> String {
+        var parts: [String] = [entry.title, entry.status]
+        for key in entry.values.keys.sorted() {
+            parts.append(key)
+            parts.append(entry.values[key]?.displayString ?? "")
+        }
+        return parts.joined(separator: " ").lowercased()
     }
 }

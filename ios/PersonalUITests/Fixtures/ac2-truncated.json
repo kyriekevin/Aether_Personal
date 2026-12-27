@@ -1,0 +1,45 @@
+{
+  "package_version": 1,
+  "kind": "personal.readonly-space-package",
+  "source_instance": "spaces-mcp/0.8.0/isolated-36952832efd7",
+  "space": {
+    "id": "s1",
+    "name": "合成账本"
+  },
+  "observed_at": "2026-12-26T06:34:00Z",
+  "scope": {
+    "complete": false,
+    "categories": [
+      {
+        "space_id": "s1",
+        "category_key": "expense",
+        "category_name": "支出",
+        "kind": "business",
+        "fields": [
+          "amount",
+          "note"
+        ]
+      }
+    ]
+  },
+  "entry_count": 2,
+  "content_fingerprint": "c0a1db37f9d14e0117e9a177d890772a49cb42776a295790eac289078a02b3bc",
+  "entries": [
+    {
+      "id": "e2",
+      "space_id": "s1",
+      "category_key": "expense",
+      "title": "午饭",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "amount": 999,
+        "note": "不应出现"
+      },
+      "fingerprint": "8b50073d436cb841b491ab5e508b595fc83f6cdf2120bb7828317fa14a3ea30c",
+      "observed_at": "2026-12-26T06:34:00Z",
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T06:34:00Z"
+    }
+  ]
+}

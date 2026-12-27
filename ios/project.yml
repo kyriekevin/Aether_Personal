@@ -33,6 +33,11 @@ targets:
     dependencies:
       - target: PersonalCore
         embed: true
+    info:
+      path: Personal/Info.plist
+      properties:
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.personal.app
