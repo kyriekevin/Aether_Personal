@@ -54,7 +54,7 @@ ios-build: ios-generate ios-ensure-sim
 		-configuration Debug \
 		-destination "platform=iOS Simulator,id=$$UDID" \
 		-derivedDataPath "$(IOS_DERIVED_DATA)" \
-		CODE_SIGNING_ALLOWED=NO
+		CODE_SIGN_IDENTITY=-
 
 ios-test-unit: ios-generate ios-ensure-sim
 	@$(REQUIRE_SIM_UDID); \
@@ -65,7 +65,7 @@ ios-test-unit: ios-generate ios-ensure-sim
 		-destination "platform=iOS Simulator,id=$$UDID" \
 		-derivedDataPath "$(IOS_DERIVED_DATA)" \
 		-only-testing:PersonalTests \
-		CODE_SIGNING_ALLOWED=NO
+		CODE_SIGN_IDENTITY=-
 
 # Self-contained: UI tests use committed fixtures from ios/TestFixtures unless
 # PA03_PACKAGE_DIR is explicitly supplied (AC4 demo with fresh Mac-generated packages).
@@ -81,7 +81,7 @@ ios-test-ui: ios-generate ios-ensure-sim
 		-only-testing:PersonalUITests \
 		-skip-testing:$(IOS_AX5_TEST) \
 		-skip-testing:$(IOS_PA04_AX_TEST) \
-		CODE_SIGNING_ALLOWED=NO && \
+		CODE_SIGN_IDENTITY=- && \
 	(xcrun simctl ui "$$UDID" content_size accessibility-extra-extra-large; \
 	TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" TEST_RUNNER_PA04_EVIDENCE_DIR="$(PA04_EVIDENCE_DIR)" TEST_RUNNER_PA05_EVIDENCE_DIR="$(PA05_EVIDENCE_DIR)" xcodebuild test-without-building \
 		-project $(IOS_PROJECT) \
@@ -91,7 +91,7 @@ ios-test-ui: ios-generate ios-ensure-sim
 		-derivedDataPath "$(IOS_DERIVED_DATA)" \
 		-only-testing:$(IOS_AX5_TEST) \
 		-only-testing:$(IOS_PA04_AX_TEST) \
-		CODE_SIGNING_ALLOWED=NO; \
+		CODE_SIGN_IDENTITY=-; \
 	RC=$$?; \
 	xcrun simctl ui "$$UDID" content_size large; \
 	exit $$RC)
@@ -105,7 +105,7 @@ ios-perf-release: ios-generate ios-ensure-sim
 		-destination "platform=iOS Simulator,id=$$UDID" \
 		-derivedDataPath "$(IOS_DERIVED_DATA)-release" \
 		-only-testing:PersonalPerfTests \
-		CODE_SIGNING_ALLOWED=NO
+		CODE_SIGN_IDENTITY=-
 
 verify-ios: ios-test-unit ios-test-ui ios-perf-release
 

@@ -10,8 +10,9 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     DEVELOPMENT_TEAM: ""
-    CODE_SIGNING_ALLOWED: NO
-    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGNING_ALLOWED: YES
+    CODE_SIGNING_REQUIRED: YES
+    CODE_SIGN_IDENTITY: "-"
     GENERATE_INFOPLIST_FILE: YES
 targets:
   PersonalCore:
@@ -35,9 +36,12 @@ targets:
     dependencies:
       - target: PersonalCore
         embed: true
+      - target: PersonalShare
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.personal.app
+        CODE_SIGN_ENTITLEMENTS: Personal/Personal.entitlements
         # Info.plist is hand-owned (single source of truth for file-sharing keys and app plist).
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Personal/Info.plist
@@ -46,6 +50,26 @@ targets:
       configs:
         Release:
           ENABLE_TESTABILITY: YES
+  PersonalShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: PersonalShare
+        excludes:
+          - Info.plist
+          - PersonalShare.entitlements
+    dependencies:
+      - target: PersonalCore
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.personal.app.share
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: PersonalShare/Info.plist
+        CODE_SIGN_ENTITLEMENTS: PersonalShare/PersonalShare.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
   PersonalTests:
     type: bundle.unit-test
     platform: iOS
@@ -95,6 +119,7 @@ schemes:
       targets:
         PersonalCore: all
         Personal: all
+        PersonalShare: all
         PersonalTests: [test]
         PersonalPerfTests: [test]
         PersonalUITests: [test]
