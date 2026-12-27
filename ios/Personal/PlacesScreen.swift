@@ -33,8 +33,8 @@ struct PlacesScreen: View {
         .onAppear { _ = viewModel.loadPlaces() }
     }
 
-    /// Public UI-level entry used by the Release performance benchmark to trigger a real city
-    /// filter against the mounted view's view model and store.
+    /// Public UI-level city filter action shared by the city filter chips and the Release
+    /// performance benchmark.
     @discardableResult
     func performFilterByCity(_ city: String?) -> Bool {
         viewModel.applyFilter(city: city)
@@ -47,38 +47,6 @@ struct PlacesScreen: View {
                     .font(.headline)
                     .foregroundStyle(.secondary)
             } trailing: {
-                if !viewModel.searchText.isEmpty || viewModel.selectedCity != nil || viewModel.selectedStatus != .all {
-                    Button {
-                        viewModel.searchText = ""
-                        viewModel.selectedCity = nil
-                        viewModel.selectedStatus = .all
-                    } label: {
-                        Text("重置筛选")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(minWidth: 44, minHeight: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.indigo)
-                    .accessibilityIdentifier("places.filter.reset")
-                    .accessibilityLabel("重置筛选")
-                }
-            }
-
-            HStack(spacing: 8) {
-                TextField("按地点名、城市或摘录搜索", text: $viewModel.searchText)
-                    .font(.body)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .frame(minHeight: 44)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color(.tertiarySystemGroupedBackground))
-                    )
-                    .accessibilityIdentifier("places.searchField")
-                    .accessibilityLabel("搜索地点")
-
                 if !viewModel.searchText.isEmpty {
                     Button {
                         viewModel.searchText = ""
@@ -94,10 +62,40 @@ struct PlacesScreen: View {
                 }
             }
 
+            TextField("按地点名、城市或摘录搜索", text: $viewModel.searchText)
+                .font(.body)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(minHeight: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(.tertiarySystemGroupedBackground))
+                )
+                .accessibilityIdentifier("places.searchField")
+                .accessibilityLabel("搜索地点")
+
             VStack(alignment: .leading, spacing: 6) {
-                Text("按城市筛选")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
+                    Text("按城市筛选")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                } trailing: {
+                    if viewModel.hasActiveFilters {
+                        Button {
+                            _ = viewModel.resetFilters()
+                        } label: {
+                            Text("重置筛选")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.indigo)
+                        .accessibilityIdentifier("places.filter.reset")
+                        .accessibilityLabel("重置筛选")
+                    }
+                }
 
                 chipContainer {
                     filterChip(
@@ -106,7 +104,7 @@ struct PlacesScreen: View {
                         isSelected: viewModel.selectedCity == nil,
                         identifier: "places.filter.city.all"
                     ) {
-                        viewModel.selectedCity = nil
+                        _ = performFilterByCity(nil)
                     }
 
                     ForEach(viewModel.availableCities, id: \.self) { city in
@@ -116,7 +114,7 @@ struct PlacesScreen: View {
                             isSelected: viewModel.selectedCity == city,
                             identifier: "places.filter.city.\(city)"
                         ) {
-                            viewModel.selectedCity = city
+                            _ = performFilterByCity(city)
                         }
                     }
                 }
@@ -140,13 +138,38 @@ struct PlacesScreen: View {
                     }
                 }
             }
+
+            if !viewModel.availableYears.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("按到访年份筛选")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    chipContainer {
+                        filterChip(
+                            title: "全部年份",
+                            systemImage: "calendar",
+                            isSelected: viewModel.selectedYear == nil,
+                            identifier: "places.filter.year.all"
+                        ) {
+                            viewModel.selectedYear = nil
+                        }
+
+                        ForEach(viewModel.availableYears, id: \.self) { year in
+                            filterChip(
+                                title: "\(year)年",
+                                systemImage: "calendar.badge.checkmark",
+                                isSelected: viewModel.selectedYear == year,
+                                identifier: "places.filter.year.\(year)"
+                            ) {
+                                viewModel.selectedYear = year
+                            }
+                        }
+                    }
+                }
+            }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
     }
 
     @ViewBuilder
@@ -234,6 +257,14 @@ struct PlacesScreen: View {
                     .foregroundStyle(stats.byYear.isEmpty ? Color.secondary : Color.primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("places.stats.byYear")
+
+                if !stats.byCityAndYear.isEmpty {
+                    Text(cityAndYearStatsSummaryText(stats))
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("places.stats.byCityAndYear")
+                }
             }
 
             Text("仅统计主动确认已到访的地点；取消计划与想去清单不计入到访统计。")
@@ -241,12 +272,7 @@ struct PlacesScreen: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
     }
 
     private func cityStatsSummaryText(_ stats: PlaceVisitStats) -> String {
@@ -263,6 +289,13 @@ struct PlacesScreen: View {
         }
         let items = stats.byYear.map { "\($0.year)年 \($0.count) 处" }.joined(separator: " · ")
         return "按年份：\(items)"
+    }
+
+    private func cityAndYearStatsSummaryText(_ stats: PlaceVisitStats) -> String {
+        let items = stats.byCityAndYear
+            .map { "\($0.year)年 · \($0.city) \($0.count) 处" }
+            .joined(separator: "；")
+        return "按城市×年份：\(items)"
     }
 
     private var resultsHeader: some View {
@@ -295,12 +328,7 @@ struct PlacesScreen: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("places.emptyState")
     }
@@ -309,17 +337,12 @@ struct PlacesScreen: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("没有匹配的地点", systemImage: "magnifyingglass")
                 .font(.headline)
-            Text("可以切换城市或状态筛选，或清除搜索关键词查看全部地点。")
+            Text("可以切换城市、状态或年份筛选，或清除搜索关键词查看全部地点。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("places.noResults")
     }
@@ -343,15 +366,7 @@ private struct PlaceRowCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("places.row.name")
                 } trailing: {
-                    Label(place.city, systemImage: "mappin.and.ellipse")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.indigo)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(Color.indigo.opacity(0.12))
-                        )
+                    PlaceCityBadge(city: place.city)
                         .accessibilityIdentifier("places.row.city")
                 }
 
@@ -382,12 +397,7 @@ private struct PlaceRowCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
+            .placeSectionCard(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -395,6 +405,23 @@ private struct PlaceRowCard: View {
         .accessibilityLabel("\(place.name)，\(place.city)，\(place.status.displayTitle)")
         .accessibilityValue(place.firstVisitedDayText.map { "首次到访 \($0)" } ?? place.sourceExcerptDisplayText)
         .accessibilityHint("轻点查看地点详情与来源摘录")
+    }
+}
+
+struct PlaceCityBadge: View {
+    let city: String
+    var font: Font = .caption.weight(.semibold)
+
+    var body: some View {
+        Label(city, systemImage: "mappin.and.ellipse")
+            .font(font)
+            .foregroundStyle(.indigo)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.indigo.opacity(0.12))
+            )
     }
 }
 
@@ -421,6 +448,17 @@ struct PlaceStatusBadge: View {
             .background(
                 Capsule(style: .continuous)
                     .fill(foregroundColor.opacity(0.14))
+            )
+    }
+}
+
+extension View {
+    func placeSectionCard(minHeight: CGFloat? = nil) -> some View {
+        padding(16)
+            .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
             )
     }
 }

@@ -123,23 +123,29 @@ final class PlacesUITests: XCTestCase {
     }
 
     @MainActor
-    private func waitForPlaceRows(_ app: XCUIApplication, count: Int, timeout: TimeInterval = 5) {
-        let rows = app.buttons.matching(identifier: "places.row")
+    private func waitForPlaceCount(_ app: XCUIApplication, expected: Int, timeout: TimeInterval = 5) {
+        let countText = app.staticTexts["places.count"]
+        let target = "\(expected) 处"
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if rows.count == count { return }
+            if countText.exists && countText.label == target { return }
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
-        XCTAssertEqual(rows.count, count)
+        XCTAssertTrue(countText.exists, "places.count must exist")
+        XCTAssertEqual(countText.label, target)
     }
 
     // AC4 full end-to-end flow:
+    // 0) Open PlacesScreen on clean archive -> verify & capture empty state.
     // 1) Two saved links -> tag same name "蓝瓶咖啡" in "上海" and "东京".
     // 2) Filter by each city -> 1 distinct row each.
     // 3) Cancel plan on Tokyo -> visited stays 0, SavedLink untouched.
-    // 4) Confirm visit on Shanghai (explicit date 2026-12-26) -> visited=1, city/year stats update.
+    // 4) Confirm visit on Shanghai (explicit date 2026-12-26) -> cancel button hidden, visited=1,
+    //    city/year & city×year stats update + year filter chip works.
     // 5) Inspect excerpt & original URL + mark link unavailable -> excerpt & URL remain readable offline.
-    // 6) Cold restart -> readback intact -> undo visit -> stats roll back to 0.
+    // 6) Cold restart -> both SavedLinks & Places + Stats survive.
+    // 7) Delete Tokyo SavedLink via confirmation dialog -> linked Tokyo Place & excerpt remain intact.
+    // 8) Undo visit on Shanghai -> stats roll back to 0.
     @MainActor
     func testAC4_SameNameTwoCitiesCancelConfirmStatsExcerptUndoAndColdRestart() throws {
         let shanghaiURL = "https://unreachable.invalid/shanghai/blue-bottle?branch=yutong"
@@ -165,6 +171,20 @@ final class PlacesUITests: XCTestCase {
         let app = makeApp(resetStore: true)
         app.launch()
         openSavedLinks(in: app)
+
+        // Step 0: Open PlacesScreen first on clean archive to verify & capture empty state
+        let initialOpenPlaces = app.buttons["savedLinks.openPlaces"]
+        assertTouchTarget(initialOpenPlaces, named: "savedLinks.openPlaces")
+        initialOpenPlaces.tap()
+        XCTAssertTrue(app.navigationBars["地点清单"].waitForExistence(timeout: 5))
+        let emptyState = app.otherElements["places.emptyState"].exists
+            ? app.otherElements["places.emptyState"]
+            : app.staticTexts["places.emptyState"]
+        XCTAssertTrue(emptyState.waitForExistence(timeout: 5), "Clean archive must show places.emptyState")
+        XCTAssertEqual(staticTextLabel("places.stats.total", in: app), "已到访 0 处")
+        saveScreenshot("ac4_00_empty_state")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["收藏"].waitForExistence(timeout: 5))
 
         let linkRows = app.buttons.matching(identifier: "savedLinks.row")
         XCTAssertTrue(linkRows.firstMatch.waitForExistence(timeout: 5))
@@ -193,7 +213,7 @@ final class PlacesUITests: XCTestCase {
         assertTouchTarget(openPlacesBtn, named: "savedLinks.openPlaces")
         openPlacesBtn.tap()
         XCTAssertTrue(app.navigationBars["地点清单"].waitForExistence(timeout: 5))
-        waitForPlaceRows(app, count: 2)
+        waitForPlaceCount(app, expected: 2)
         XCTAssertEqual(staticTextLabel("places.stats.total", in: app), "已到访 0 处")
         saveScreenshot("ac4_03_places_list_two_cities")
 
@@ -203,8 +223,7 @@ final class PlacesUITests: XCTestCase {
         shanghaiChip.tap()
         XCTAssertTrue(shanghaiChip.isSelected, "Selected city chip must expose .isSelected trait")
         XCTAssertEqual(shanghaiChip.value as? String, "已选")
-        waitForPlaceRows(app, count: 1)
-        XCTAssertEqual(staticTextLabel("places.count", in: app), "1 处")
+        waitForPlaceCount(app, expected: 1)
         saveScreenshot("ac4_04_filter_shanghai")
 
         // Filter by 东京 -> 1 place
@@ -212,11 +231,12 @@ final class PlacesUITests: XCTestCase {
         XCTAssertTrue(tokyoChip.waitForExistence(timeout: 5))
         tokyoChip.tap()
         XCTAssertTrue(tokyoChip.isSelected)
-        waitForPlaceRows(app, count: 1)
-        XCTAssertEqual(staticTextLabel("places.count", in: app), "1 处")
+        waitForPlaceCount(app, expected: 1)
 
         // Open 东京 place -> cancel plan -> visited remains 0
-        app.buttons.matching(identifier: "places.row").firstMatch.tap()
+        let tokyoRow = app.buttons.matching(identifier: "places.row").firstMatch
+        scrollToElement(tokyoRow, in: app, maxSwipes: 8)
+        tokyoRow.tap()
         XCTAssertTrue(app.staticTexts["place.detail.name"].waitForExistence(timeout: 5))
         let cancelBtn = app.buttons["place.detail.cancelPlanButton"]
         scrollToElement(cancelBtn, in: app, maxSwipes: 10)
@@ -236,8 +256,10 @@ final class PlacesUITests: XCTestCase {
 
         // Filter by 上海 -> open detail -> confirm visited + mark broken link -> verify offline excerpt
         shanghaiChip.tap()
-        waitForPlaceRows(app, count: 1)
-        app.buttons.matching(identifier: "places.row").firstMatch.tap()
+        waitForPlaceCount(app, expected: 1)
+        let shanghaiRow = app.buttons.matching(identifier: "places.row").firstMatch
+        scrollToElement(shanghaiRow, in: app, maxSwipes: 8)
+        shanghaiRow.tap()
 
         let confirmBtn = app.buttons["place.detail.confirmVisitedButton"]
         scrollToElement(confirmBtn, in: app, maxSwipes: 10)
@@ -247,6 +269,10 @@ final class PlacesUITests: XCTestCase {
         scrollToElement(app.staticTexts["place.detail.firstVisitedDay"], in: app, direction: .down, maxSwipes: 8)
         XCTAssertEqual(staticTextLabel("place.detail.status", in: app), "已到访")
         XCTAssertEqual(staticTextLabel("place.detail.firstVisitedDay", in: app), "首次到访：2026-12-26")
+        XCTAssertFalse(
+            app.buttons["place.detail.cancelPlanButton"].exists,
+            "Visited place must show 撤销到访 rather than 取消计划"
+        )
 
         // Mark original link unavailable -> excerpt & original URL stay fully readable offline
         let markUnavailableBtn = app.buttons["place.detail.toggleLinkUnavailableButton"]
@@ -264,13 +290,22 @@ final class PlacesUITests: XCTestCase {
         assertTouchTarget(openLinkBtn, named: "place.detail.openLinkButton")
         saveScreenshot("ac4_06_shanghai_visited_broken_link_excerpt")
 
-        // Go back to PlacesScreen -> verify city & year stats updated
+        // Go back to PlacesScreen -> verify city, year, and city×year stats updated + year filter works
         app.navigationBars.buttons.element(boundBy: 0).tap()
         scrollToElement(allCitiesChip, in: app, direction: .down, maxSwipes: 8)
         allCitiesChip.tap()
         XCTAssertEqual(staticTextLabel("places.stats.total", in: app), "已到访 1 处")
         XCTAssertEqual(staticTextLabel("places.stats.byCity", in: app), "按城市：上海 1 处")
         XCTAssertEqual(staticTextLabel("places.stats.byYear", in: app), "按年份：2026年 1 处")
+        XCTAssertEqual(staticTextLabel("places.stats.byCityAndYear", in: app), "按城市×年份：2026年 · 上海 1 处")
+
+        let year2026Chip = app.buttons["places.filter.year.2026"]
+        XCTAssertTrue(year2026Chip.waitForExistence(timeout: 5))
+        year2026Chip.tap()
+        XCTAssertTrue(year2026Chip.isSelected)
+        waitForPlaceCount(app, expected: 1)
+        app.buttons["places.filter.year.all"].tap()
+        waitForPlaceCount(app, expected: 2)
         saveScreenshot("ac4_07_stats_after_confirm")
 
         // Cold restart: verify SavedLinks (both intact) and Places + Stats survive
@@ -278,21 +313,61 @@ final class PlacesUITests: XCTestCase {
         let relaunched = makeApp(resetStore: false)
         relaunched.launch()
         openSavedLinks(in: relaunched)
-        XCTAssertEqual(relaunched.buttons.matching(identifier: "savedLinks.row").count, 2, "Canceling a place plan must never delete its saved link")
+        let relaunchedLinks = relaunched.buttons.matching(identifier: "savedLinks.row")
+        XCTAssertEqual(relaunchedLinks.count, 2, "Canceling a place plan must never delete its saved link")
 
+        // Delete 东京 saved link via confirmation dialog -> verify linked 东京 Place & excerpt survive!
+        relaunchedLinks.element(boundBy: 0).tap()
+        XCTAssertTrue(relaunched.staticTexts["savedLink.url"].waitForExistence(timeout: 5))
+        XCTAssertEqual(relaunched.staticTexts["savedLink.url"].label, tokyoURL)
+        let deleteLinkBtn = relaunched.buttons["savedLink.deleteButton"]
+        scrollToElement(deleteLinkBtn, in: relaunched, maxSwipes: 14)
+        assertTouchTarget(deleteLinkBtn, named: "savedLink.deleteButton")
+        deleteLinkBtn.tap()
+
+        let confirmDeleteBtn = relaunched.buttons["savedLink.confirmDeleteButton"].firstMatch
+        XCTAssertTrue(confirmDeleteBtn.waitForExistence(timeout: 5), "Confirmation dialog must appear before deleting link")
+        XCTAssertTrue(
+            relaunched.staticTexts["删除收藏后，已关联的地点与到访记录仍会保留，用户摘录不会丢失"].exists,
+            "Confirmation dialog must clearly state place & excerpt independence"
+        )
+        confirmDeleteBtn.tap()
+
+        XCTAssertTrue(relaunched.navigationBars["收藏"].waitForExistence(timeout: 5))
+        XCTAssertEqual(relaunched.buttons.matching(identifier: "savedLinks.row").count, 1)
+
+        // Open PlacesScreen -> both places still exist; 东京 place keeps excerpt & URL offline
         let relaunchedOpenPlaces = relaunched.buttons["savedLinks.openPlaces"]
+        scrollToElement(relaunchedOpenPlaces, in: relaunched, direction: .down, maxSwipes: 6)
         XCTAssertTrue(relaunchedOpenPlaces.waitForExistence(timeout: 5))
         relaunchedOpenPlaces.tap()
         XCTAssertTrue(relaunched.navigationBars["地点清单"].waitForExistence(timeout: 5))
-        waitForPlaceRows(relaunched, count: 2)
+        waitForPlaceCount(relaunched, expected: 2)
         XCTAssertEqual(staticTextLabel("places.stats.total", in: relaunched), "已到访 1 处")
         XCTAssertEqual(staticTextLabel("places.stats.byCity", in: relaunched), "按城市：上海 1 处")
         XCTAssertEqual(staticTextLabel("places.stats.byYear", in: relaunched), "按年份：2026年 1 处")
 
+        relaunched.buttons["places.filter.city.东京"].tap()
+        waitForPlaceCount(relaunched, expected: 1)
+        let relaunchedTokyoRow = relaunched.buttons.matching(identifier: "places.row").firstMatch
+        scrollToElement(relaunchedTokyoRow, in: relaunched, maxSwipes: 8)
+        relaunchedTokyoRow.tap()
+        let deletedLinkNotice = relaunched.staticTexts["place.detail.linkUnavailableNotice"]
+        scrollToElement(deletedLinkNotice, in: relaunched, maxSwipes: 12)
+        XCTAssertTrue(deletedLinkNotice.waitForExistence(timeout: 5))
+        XCTAssertEqual(staticTextLabel("place.detail.excerpt", in: relaunched), tokyoExcerpt)
+        XCTAssertEqual(staticTextLabel("place.detail.sourceUrl", in: relaunched), tokyoURL)
+        saveScreenshot("ac4_08_deleted_link_place_survives")
+        relaunched.navigationBars.buttons.element(boundBy: 0).tap()
+
         // Open 上海 place -> undo visit -> stats roll back to 0!
-        relaunched.buttons["places.filter.city.上海"].tap()
-        waitForPlaceRows(relaunched, count: 1)
-        relaunched.buttons.matching(identifier: "places.row").firstMatch.tap()
+        let relaunchedShanghaiChip = relaunched.buttons["places.filter.city.上海"]
+        scrollToElement(relaunchedShanghaiChip, in: relaunched, direction: .down, maxSwipes: 8)
+        relaunchedShanghaiChip.tap()
+        waitForPlaceCount(relaunched, expected: 1)
+        let relaunchedShanghaiRow = relaunched.buttons.matching(identifier: "places.row").firstMatch
+        scrollToElement(relaunchedShanghaiRow, in: relaunched, maxSwipes: 8)
+        relaunchedShanghaiRow.tap()
         XCTAssertTrue(relaunched.staticTexts["place.detail.firstVisitedDay"].waitForExistence(timeout: 5))
         XCTAssertEqual(staticTextLabel("place.detail.firstVisitedDay", in: relaunched), "首次到访：2026-12-26")
 
@@ -308,7 +383,7 @@ final class PlacesUITests: XCTestCase {
         XCTAssertEqual(staticTextLabel("places.stats.total", in: relaunched), "已到访 0 处")
         XCTAssertEqual(staticTextLabel("places.stats.byCity", in: relaunched), "按城市：暂无已到访记录")
         XCTAssertEqual(staticTextLabel("places.stats.byYear", in: relaunched), "按年份：暂无已到访记录")
-        saveScreenshot("ac4_08_stats_rolled_back_after_undo")
+        saveScreenshot("ac4_09_stats_rolled_back_after_undo")
     }
 
     // AX Large Text Light Mode

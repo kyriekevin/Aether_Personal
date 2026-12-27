@@ -43,29 +43,11 @@ public enum PlaceFilterStatus: String, CaseIterable, Sendable, Equatable, Hashab
     public var id: String { rawValue }
 
     public var displayTitle: String {
-        switch self {
-        case .all:
-            return "全部"
-        case .wantToGo:
-            return "想去"
-        case .visited:
-            return "已到访"
-        case .canceled:
-            return "已取消"
-        }
+        visitStatus?.displayTitle ?? "全部"
     }
 
     public var systemImage: String {
-        switch self {
-        case .all:
-            return "line.3.horizontal.decrease.circle"
-        case .wantToGo:
-            return "bookmark.fill"
-        case .visited:
-            return "checkmark.circle.fill"
-        case .canceled:
-            return "xmark.circle.fill"
-        }
+        visitStatus?.systemImage ?? "line.3.horizontal.decrease.circle"
     }
 
     public var visitStatus: PlaceVisitStatus? {
@@ -80,18 +62,39 @@ public enum PlaceFilterStatus: String, CaseIterable, Sendable, Equatable, Hashab
             return .canceled
         }
     }
+}
 
-    public func matches(_ status: PlaceVisitStatus) -> Bool {
-        switch self {
-        case .all:
-            return true
-        case .wantToGo:
-            return status == .wantToGo
-        case .visited:
-            return status == .visited
-        case .canceled:
-            return status == .canceled
-        }
+public struct PlaceSourceSnapshot: Sendable, Equatable, Hashable {
+    public let savedLinkId: UUID?
+    public let title: String
+    public let url: String
+    public let excerpt: String
+    public let linkMarkedUnavailable: Bool
+
+    public static let empty = PlaceSourceSnapshot()
+
+    public init(
+        savedLinkId: UUID? = nil,
+        title: String = "",
+        url: String = "",
+        excerpt: String = "",
+        linkMarkedUnavailable: Bool = false
+    ) {
+        self.savedLinkId = savedLinkId
+        self.title = title
+        self.url = url
+        self.excerpt = excerpt
+        self.linkMarkedUnavailable = linkMarkedUnavailable
+    }
+
+    public init(from link: SavedLink, linkMarkedUnavailable: Bool = false) {
+        self.init(
+            savedLinkId: link.id,
+            title: link.sourceDisplayText,
+            url: link.url,
+            excerpt: link.excerpts.map(\.text).joined(separator: "\n\n"),
+            linkMarkedUnavailable: linkMarkedUnavailable
+        )
     }
 }
 
@@ -101,11 +104,7 @@ public struct Place: Identifiable, Sendable, Equatable, Hashable {
     public let city: String
     public let status: PlaceVisitStatus
     public let firstVisitedDay: EventCalendarDay?
-    public let savedLinkId: UUID?
-    public let sourceTitle: String
-    public let sourceUrl: String
-    public let sourceExcerpt: String
-    public let linkMarkedUnavailable: Bool
+    public let source: PlaceSourceSnapshot
     public let revision: Int
     public let createdAt: Date
     public let updatedAt: Date
@@ -116,11 +115,7 @@ public struct Place: Identifiable, Sendable, Equatable, Hashable {
         city: String,
         status: PlaceVisitStatus,
         firstVisitedDay: EventCalendarDay?,
-        savedLinkId: UUID?,
-        sourceTitle: String,
-        sourceUrl: String,
-        sourceExcerpt: String,
-        linkMarkedUnavailable: Bool,
+        source: PlaceSourceSnapshot,
         revision: Int,
         createdAt: Date,
         updatedAt: Date
@@ -130,15 +125,17 @@ public struct Place: Identifiable, Sendable, Equatable, Hashable {
         self.city = city
         self.status = status
         self.firstVisitedDay = firstVisitedDay
-        self.savedLinkId = savedLinkId
-        self.sourceTitle = sourceTitle
-        self.sourceUrl = sourceUrl
-        self.sourceExcerpt = sourceExcerpt
-        self.linkMarkedUnavailable = linkMarkedUnavailable
+        self.source = source
         self.revision = revision
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
+
+    public var savedLinkId: UUID? { source.savedLinkId }
+    public var sourceTitle: String { source.title }
+    public var sourceUrl: String { source.url }
+    public var sourceExcerpt: String { source.excerpt }
+    public var linkMarkedUnavailable: Bool { source.linkMarkedUnavailable }
 
     public var hasSourceExcerpt: Bool {
         !sourceExcerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -279,11 +276,7 @@ public protocol PlaceStore: Sendable {
     func createPlace(
         name: String,
         city: String,
-        savedLinkId: UUID?,
-        sourceTitle: String,
-        sourceUrl: String,
-        sourceExcerpt: String,
-        linkMarkedUnavailable: Bool
+        source: PlaceSourceSnapshot
     ) throws -> Place
     func updatePlaceDetails(id: UUID, name: String, city: String) throws -> Place
     func confirmPlaceVisited(id: UUID, visitedDay: EventCalendarDay?) throws -> Place
@@ -292,9 +285,7 @@ public protocol PlaceStore: Sendable {
     func restorePlaceToWantToGo(id: UUID) throws -> Place
     func setPlaceLinkUnavailable(id: UUID, unavailable: Bool) throws -> Place
     func fetchPlaces() throws -> [Place]
-    func fetchPlace(id: UUID) throws -> Place?
-    func fetchPlaces(savedLinkId: UUID) throws -> [Place]
-    func filterPlaces(city: String?, status: PlaceFilterStatus, query: String) throws -> [Place]
+    func filterPlaces(city: String?, status: PlaceFilterStatus, year: Int?, query: String) throws -> [Place]
 }
 
 public extension PlaceStore {
@@ -304,15 +295,14 @@ public extension PlaceStore {
         from link: SavedLink,
         linkMarkedUnavailable: Bool = false
     ) throws -> Place {
-        let excerptSnapshot = link.excerpts.map(\.text).joined(separator: "\n\n")
-        return try createPlace(
+        try createPlace(
             name: name,
             city: city,
-            savedLinkId: link.id,
-            sourceTitle: link.sourceDisplayText,
-            sourceUrl: link.url,
-            sourceExcerpt: excerptSnapshot,
-            linkMarkedUnavailable: linkMarkedUnavailable
+            source: PlaceSourceSnapshot(from: link, linkMarkedUnavailable: linkMarkedUnavailable)
         )
+    }
+
+    func filterPlaces(city: String?, status: PlaceFilterStatus, query: String) throws -> [Place] {
+        try filterPlaces(city: city, status: status, year: nil, query: query)
     }
 }

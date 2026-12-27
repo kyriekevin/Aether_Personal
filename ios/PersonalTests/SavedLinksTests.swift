@@ -42,6 +42,10 @@ private final class FlakySavedLinksStore: SavedLinksStore, @unchecked Sendable {
     func searchSavedLinks(query: String) throws -> [SavedLink] {
         try underlying.searchSavedLinks(query: query)
     }
+
+    func deleteSavedLink(id: UUID) throws {
+        try underlying.deleteSavedLink(id: id)
+    }
 }
 
 final class SavedLinksTests: XCTestCase {

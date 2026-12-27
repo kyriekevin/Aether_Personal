@@ -68,11 +68,12 @@ final class PlacesPerfTests: XCTestCase {
                 let created = try seedStore.createPlace(
                     name: "蓝瓶咖啡 #\(i + 1)",
                     city: city,
-                    savedLinkId: nil,
-                    sourceTitle: "\(city)探店笔记",
-                    sourceUrl: "https://example.local/\(city)/place-\(i + 1)",
-                    sourceExcerpt: "\(city)合成摘录 #\(i + 1)：手冲咖啡与安静座位",
-                    linkMarkedUnavailable: i % 11 == 0
+                    source: PlaceSourceSnapshot(
+                        title: "\(city)探店笔记",
+                        url: "https://example.local/\(city)/place-\(i + 1)",
+                        excerpt: "\(city)合成摘录 #\(i + 1)：手冲咖啡与安静座位",
+                        linkMarkedUnavailable: i % 11 == 0
+                    )
                 )
                 let bucket = i % 5
                 if bucket == 0 {

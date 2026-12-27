@@ -74,15 +74,7 @@ struct PlaceDetailScreen: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("place.detail.name")
             } trailing: {
-                Label(place.city, systemImage: "mappin.and.ellipse")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.indigo)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color.indigo.opacity(0.12))
-                    )
+                PlaceCityBadge(city: place.city, font: .subheadline.weight(.semibold))
                     .accessibilityIdentifier("place.detail.city")
             }
 
@@ -103,12 +95,7 @@ struct PlaceDetailScreen: View {
                 }
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
     }
 
     private func visitActionsCard(_ place: Place) -> some View {
@@ -144,80 +131,16 @@ struct PlaceDetailScreen: View {
                 .accessibilityIdentifier("place.detail.visitDatePicker")
             }
 
-            if place.status != .visited {
-                Button {
-                    let chosenDay = EventCalendarDay(date: selectedVisitDate, timeZone: viewModel.timeZone)
-                    if let updated = viewModel.confirmVisited(id: place.id, visitedDay: chosenDay) {
-                        feedbackNotice = "已确认到访（首次到访：\(updated.firstVisitedDayText ?? chosenDay.isoString)）"
-                    }
-                } label: {
-                    Label("确认已到访", systemImage: "checkmark.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .padding(.horizontal, 12)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.indigo)
-                .accessibilityIdentifier("place.detail.confirmVisitedButton")
-            } else {
-                Button {
-                    let chosenDay = EventCalendarDay(date: selectedVisitDate, timeZone: viewModel.timeZone)
-                    if let updated = viewModel.confirmVisited(id: place.id, visitedDay: chosenDay) {
-                        feedbackNotice = "已更新首次到访日期为 \(updated.firstVisitedDayText ?? chosenDay.isoString)"
-                    }
-                } label: {
-                    Label("更新首次到访日期", systemImage: "calendar.badge.checkmark")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .padding(.horizontal, 12)
-                }
-                .buttonStyle(.bordered)
-                .tint(.indigo)
-                .accessibilityIdentifier("place.detail.updateVisitDateButton")
-
-                Button {
-                    if viewModel.undoVisit(id: place.id) != nil {
-                        feedbackNotice = "已撤销到访，到访统计已回退"
-                    }
-                } label: {
-                    Label("撤销到访", systemImage: "arrow.uturn.backward.circle")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .padding(.horizontal, 12)
-                }
-                .buttonStyle(.bordered)
-                .tint(.indigo)
-                .accessibilityIdentifier("place.detail.undoVisitButton")
-            }
-
-            if place.status != .canceled {
-                Button {
-                    if viewModel.cancelPlan(id: place.id) != nil {
-                        feedbackNotice = "已取消计划，不计入到访，原收藏链接不受影响"
-                    }
-                } label: {
-                    Label("取消计划", systemImage: "xmark.circle")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .padding(.horizontal, 12)
-                }
-                .buttonStyle(.bordered)
-                .tint(.secondary)
-                .accessibilityIdentifier("place.detail.cancelPlanButton")
-            } else {
-                Button {
-                    if viewModel.restoreToWantToGo(id: place.id) != nil {
-                        feedbackNotice = "已重新加入想去清单"
-                    }
-                } label: {
-                    Label("重新加入想去", systemImage: "bookmark.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .padding(.horizontal, 12)
-                }
-                .buttonStyle(.bordered)
-                .tint(.indigo)
-                .accessibilityIdentifier("place.detail.restoreWantToGoButton")
+            switch place.status {
+            case .wantToGo:
+                confirmVisitedButton(place)
+                cancelPlanButton(place)
+            case .visited:
+                updateVisitDateButton(place)
+                undoVisitButton(place)
+            case .canceled:
+                confirmVisitedButton(place)
+                restoreWantToGoButton(place)
             }
 
             Text("只有主动点「确认已到访」才会记录到访日期并计入统计；取消计划和删除收藏相互独立。")
@@ -225,12 +148,89 @@ struct PlaceDetailScreen: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
+    }
+
+    private func confirmVisitedButton(_ place: Place) -> some View {
+        Button {
+            let chosenDay = EventCalendarDay(date: selectedVisitDate, timeZone: viewModel.timeZone)
+            if let updated = viewModel.confirmVisited(id: place.id, visitedDay: chosenDay) {
+                feedbackNotice = "已确认到访（首次到访：\(updated.firstVisitedDayText ?? chosenDay.isoString)）"
+            }
+        } label: {
+            Label("确认已到访", systemImage: "checkmark.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, 12)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.indigo)
+        .accessibilityIdentifier("place.detail.confirmVisitedButton")
+    }
+
+    private func updateVisitDateButton(_ place: Place) -> some View {
+        Button {
+            let chosenDay = EventCalendarDay(date: selectedVisitDate, timeZone: viewModel.timeZone)
+            if let updated = viewModel.confirmVisited(id: place.id, visitedDay: chosenDay) {
+                feedbackNotice = "已更新首次到访日期为 \(updated.firstVisitedDayText ?? chosenDay.isoString)"
+            }
+        } label: {
+            Label("更新首次到访日期", systemImage: "calendar.badge.checkmark")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, 12)
+        }
+        .buttonStyle(.bordered)
+        .tint(.indigo)
+        .accessibilityIdentifier("place.detail.updateVisitDateButton")
+    }
+
+    private func undoVisitButton(_ place: Place) -> some View {
+        Button {
+            if viewModel.undoVisit(id: place.id) != nil {
+                feedbackNotice = "已撤销到访，到访统计已回退"
+            }
+        } label: {
+            Label("撤销到访", systemImage: "arrow.uturn.backward.circle")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, 12)
+        }
+        .buttonStyle(.bordered)
+        .tint(.indigo)
+        .accessibilityIdentifier("place.detail.undoVisitButton")
+    }
+
+    private func cancelPlanButton(_ place: Place) -> some View {
+        Button {
+            if viewModel.cancelPlan(id: place.id) != nil {
+                feedbackNotice = "已取消计划，不计入到访，原收藏链接不受影响"
+            }
+        } label: {
+            Label("取消计划", systemImage: "xmark.circle")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, 12)
+        }
+        .buttonStyle(.bordered)
+        .tint(.secondary)
+        .accessibilityIdentifier("place.detail.cancelPlanButton")
+    }
+
+    private func restoreWantToGoButton(_ place: Place) -> some View {
+        Button {
+            if viewModel.restoreToWantToGo(id: place.id) != nil {
+                feedbackNotice = "已重新加入想去清单"
+            }
+        } label: {
+            Label("重新加入想去", systemImage: "bookmark.fill")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, 12)
+        }
+        .buttonStyle(.bordered)
+        .tint(.indigo)
+        .accessibilityIdentifier("place.detail.restoreWantToGoButton")
     }
 
     private func editDetailsCard(_ place: Place) -> some View {
@@ -285,12 +285,7 @@ struct PlaceDetailScreen: View {
             .tint(.indigo)
             .accessibilityIdentifier("place.detail.saveDetailsButton")
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
     }
 
     private func sourceProvenanceCard(_ place: Place) -> some View {
@@ -398,12 +393,7 @@ struct PlaceDetailScreen: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
     }
 
     private func noticeBanner(_ text: String) -> some View {

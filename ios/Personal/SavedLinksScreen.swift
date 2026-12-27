@@ -69,12 +69,7 @@ struct SavedLinksScreen: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
+            .placeSectionCard(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -119,12 +114,7 @@ struct SavedLinksScreen: View {
                 .accessibilityIdentifier("savedLinks.searchField")
                 .accessibilityLabel("搜索收藏")
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
     }
 
     private func noticeCard(_ text: String) -> some View {
@@ -171,12 +161,7 @@ struct SavedLinksScreen: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("savedLinks.emptyState")
     }
@@ -190,12 +175,7 @@ struct SavedLinksScreen: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("savedLinks.noResults")
     }
@@ -249,12 +229,7 @@ private struct SavedLinkRow: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
+            .placeSectionCard(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -270,9 +245,11 @@ struct SavedLinkDetailScreen: View {
     let linkId: UUID
     let placesViewModel: PlacesViewModel?
     @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) private var dismiss
     @State private var placeNameDraft: String = ""
     @State private var placeCityDraft: String = ""
     @State private var placeFeedbackNotice: String?
+    @State private var showingDeleteConfirmation = false
 
     init(
         viewModel: SavedLinksViewModel,
@@ -292,6 +269,9 @@ struct SavedLinkDetailScreen: View {
         ScrollView {
             if let link {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let errorMessage = viewModel.errorMessage {
+                        SharedLinkErrorCard(message: errorMessage, accessibilityIdentifier: "savedLink.error")
+                    }
                     excerptCard(link)
                     originalLinkCard(link)
                     if let placesViewModel {
@@ -299,6 +279,7 @@ struct SavedLinkDetailScreen: View {
                     }
                     metadataCard(link)
                     receiptCard(link)
+                    deleteCard(link)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -314,6 +295,48 @@ struct SavedLinkDetailScreen: View {
         .navigationTitle("收藏详情")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { _ = placesViewModel?.loadPlaces() }
+        .confirmationDialog(
+            "删除这条收藏？",
+            isPresented: $showingDeleteConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("删除收藏", role: .destructive) {
+                if viewModel.deleteLink(id: linkId) {
+                    _ = placesViewModel?.loadPlaces()
+                    dismiss()
+                }
+            }
+            .accessibilityIdentifier("savedLink.confirmDeleteButton")
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除收藏后，已关联的地点与到访记录仍会保留，用户摘录不会丢失")
+        }
+    }
+
+    private func deleteCard(_ link: SavedLink) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("管理收藏")
+                .font(.headline)
+                .foregroundStyle(.secondary)
+
+            Button(role: .destructive) {
+                showingDeleteConfirmation = true
+            } label: {
+                Label("删除收藏", systemImage: "trash")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .padding(.horizontal, 12)
+            }
+            .buttonStyle(.bordered)
+            .tint(.red)
+            .accessibilityIdentifier("savedLink.deleteButton")
+
+            Text("删除收藏后，已关联的地点与到访记录仍会保留，用户摘录不会丢失。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .placeSectionCard()
     }
 
     private func placesTaggingCard(link: SavedLink, placesViewModel: PlacesViewModel) -> some View {
@@ -443,12 +466,7 @@ struct SavedLinkDetailScreen: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
     }
 
     private func excerptCard(_ link: SavedLink) -> some View {
@@ -474,12 +492,7 @@ struct SavedLinkDetailScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("savedLink.excerpt")
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
     }
 
     private func originalLinkCard(_ link: SavedLink) -> some View {
@@ -512,12 +525,7 @@ struct SavedLinkDetailScreen: View {
             .accessibilityLabel("在浏览器打开原始链接")
             .accessibilityHint(link.url)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
     }
 
     private func metadataCard(_ link: SavedLink) -> some View {
@@ -537,12 +545,7 @@ struct SavedLinkDetailScreen: View {
             Divider()
             detailRow(title: "正文状态", value: link.bodyNoticeText, identifier: "savedLink.bodyNotice")
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
     }
 
     private func receiptCard(_ link: SavedLink) -> some View {
@@ -569,12 +572,7 @@ struct SavedLinkDetailScreen: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .placeSectionCard()
     }
 
     private func detailRow(

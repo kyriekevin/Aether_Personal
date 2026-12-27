@@ -8,21 +8,28 @@ import Observation
 public final class PlacesViewModel {
     public var selectedCity: String? = nil {
         didSet {
-            if selectedCity != oldValue {
+            if !suppressFilterRecompute, selectedCity != oldValue {
                 recomputeFilteredPlaces()
             }
         }
     }
     public var selectedStatus: PlaceFilterStatus = .all {
         didSet {
-            if selectedStatus != oldValue {
+            if !suppressFilterRecompute, selectedStatus != oldValue {
+                recomputeFilteredPlaces()
+            }
+        }
+    }
+    public var selectedYear: Int? = nil {
+        didSet {
+            if !suppressFilterRecompute, selectedYear != oldValue {
                 recomputeFilteredPlaces()
             }
         }
     }
     public var searchText: String = "" {
         didSet {
-            if searchText != oldValue {
+            if !suppressFilterRecompute, searchText != oldValue {
                 recomputeFilteredPlaces()
             }
         }
@@ -31,9 +38,11 @@ public final class PlacesViewModel {
     public private(set) var places: [Place] = []
     public private(set) var filteredPlaces: [Place] = []
     public private(set) var availableCities: [String] = []
+    public private(set) var availableYears: [Int] = []
     public private(set) var visitStats: PlaceVisitStats = .empty
     public private(set) var errorMessage: String?
 
+    @ObservationIgnored private var suppressFilterRecompute = false
     private var store: (any PlaceStore)?
     private let storeFactory: (@Sendable () throws -> any PlaceStore)?
     private let clock: any TimelineClock
@@ -44,6 +53,10 @@ public final class PlacesViewModel {
 
     public var timeZone: TimeZone {
         clock.currentTimeZone()
+    }
+
+    public var hasActiveFilters: Bool {
+        !searchText.isEmpty || selectedCity != nil || selectedStatus != .all || selectedYear != nil
     }
 
     private init(
@@ -91,43 +104,25 @@ public final class PlacesViewModel {
         from link: SavedLink,
         linkMarkedUnavailable: Bool = false
     ) -> Place? {
-        guard let activeStore = ensureStore() else { return nil }
-        do {
-            let created = try activeStore.createPlace(
-                name: name,
-                city: city,
-                from: link,
-                linkMarkedUnavailable: linkMarkedUnavailable
-            )
-            errorMessage = nil
-            _ = reload(from: activeStore)
-            return created
-        } catch {
-            errorMessage = Self.userMessage(for: error, fallback: "无法保存地点，请重试")
-            return nil
-        }
+        createPlace(
+            name: name,
+            city: city,
+            source: PlaceSourceSnapshot(from: link, linkMarkedUnavailable: linkMarkedUnavailable)
+        )
     }
 
     @discardableResult
     public func createPlace(
         name: String,
         city: String,
-        savedLinkId: UUID? = nil,
-        sourceTitle: String = "",
-        sourceUrl: String = "",
-        sourceExcerpt: String = "",
-        linkMarkedUnavailable: Bool = false
+        source: PlaceSourceSnapshot = .empty
     ) -> Place? {
         guard let activeStore = ensureStore() else { return nil }
         do {
             let created = try activeStore.createPlace(
                 name: name,
                 city: city,
-                savedLinkId: savedLinkId,
-                sourceTitle: sourceTitle,
-                sourceUrl: sourceUrl,
-                sourceExcerpt: sourceExcerpt,
-                linkMarkedUnavailable: linkMarkedUnavailable
+                source: source
             )
             errorMessage = nil
             _ = reload(from: activeStore)
@@ -226,17 +221,28 @@ public final class PlacesViewModel {
     public func applyFilter(
         city: String?,
         status: PlaceFilterStatus? = nil,
+        year: Int?? = nil,
         query: String? = nil
     ) -> Bool {
         guard let activeStore = ensureStore() else { return false }
+        suppressFilterRecompute = true
         selectedCity = city
         if let status {
             selectedStatus = status
         }
+        if let year {
+            selectedYear = year
+        }
         if let query {
             searchText = query
         }
+        suppressFilterRecompute = false
         return recomputeFilteredPlaces(using: activeStore)
+    }
+
+    @discardableResult
+    public func resetFilters() -> Bool {
+        applyFilter(city: nil, status: .all, year: .some(nil), query: "")
     }
 
     private func ensureStore() -> (any PlaceStore)? {
@@ -261,10 +267,16 @@ public final class PlacesViewModel {
             let loaded = try activeStore.fetchPlaces()
             places = loaded
             availableCities = Array(Set(loaded.map(\.city))).sorted()
+            visitStats = PlaceVisitStats.compute(from: loaded)
+            availableYears = visitStats.byYear.map(\.year)
+            suppressFilterRecompute = true
             if let currentCity = selectedCity, !availableCities.contains(currentCity) {
                 selectedCity = nil
             }
-            visitStats = PlaceVisitStats.compute(from: loaded)
+            if let currentYear = selectedYear, !availableYears.contains(currentYear) {
+                selectedYear = nil
+            }
+            suppressFilterRecompute = false
             return recomputeFilteredPlaces(using: activeStore)
         } catch {
             errorMessage = "无法读取地点清单，请重试"
@@ -286,6 +298,7 @@ public final class PlacesViewModel {
             filteredPlaces = try activeStore.filterPlaces(
                 city: selectedCity,
                 status: selectedStatus,
+                year: selectedYear,
                 query: searchText
             )
             return true

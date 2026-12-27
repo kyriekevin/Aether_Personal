@@ -2515,6 +2515,42 @@ extension SQLiteTimelineStore: PersonalStore {
     }
 }
 
-extension SQLiteTimelineStore: SavedLinksStore {}
+extension SQLiteTimelineStore: SavedLinksStore {
+    /// Deletes a saved link while keeping every tagged `Place` and its offline excerpt/URL snapshot
+    /// completely independent. Linked places are detached from the deleted `saved_link_id` and
+    /// marked `link_marked_unavailable = 1`.
+    public func deleteSavedLink(id: UUID) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try withTransaction {
+            let nowMs = Self.toEpochMs(clock.now())
+            try runStatement(
+                """
+                UPDATE places
+                SET saved_link_id = NULL,
+                    link_marked_unavailable = 1,
+                    revision = revision + 1,
+                    updated_at_ms = ?
+                WHERE saved_link_id = ?;
+                """
+            ) { stmt in
+                sqlite3_bind_int64(stmt, 1, nowMs)
+                sqlite3_bind_text(stmt, 2, id.uuidString, -1, sqliteTransient)
+            }
+            try runStatement("DELETE FROM saved_link_excerpts WHERE link_id = ?;") { stmt in
+                sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
+            }
+            try runStatement("DELETE FROM saved_link_requests WHERE link_id = ?;") { stmt in
+                sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
+            }
+            try runStatement("DELETE FROM saved_links WHERE id = ?;") { stmt in
+                sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
+            }
+            if faultInjector.consumeFailureIfArmed() {
+                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+            }
+        }
+    }
+}
 extension SQLiteTimelineStore: PhotoReviewStore {}
 extension SQLiteTimelineStore: QuickCoffeeStore {}

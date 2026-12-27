@@ -10,6 +10,61 @@ private struct PlacesTestFixedClock: TimelineClock {
     func currentTimeZone() -> TimeZone { timeZone }
 }
 
+private final class CountingPlaceStore: PlaceStore, @unchecked Sendable {
+    private let underlying: any PlaceStore
+    private let lock = NSLock()
+    private(set) var filterCalls: Int = 0
+
+    init(underlying: any PlaceStore) {
+        self.underlying = underlying
+    }
+
+    func resetCounts() {
+        lock.lock()
+        filterCalls = 0
+        lock.unlock()
+    }
+
+    func createPlace(name: String, city: String, source: PlaceSourceSnapshot) throws -> Place {
+        try underlying.createPlace(name: name, city: city, source: source)
+    }
+
+    func updatePlaceDetails(id: UUID, name: String, city: String) throws -> Place {
+        try underlying.updatePlaceDetails(id: id, name: name, city: city)
+    }
+
+    func confirmPlaceVisited(id: UUID, visitedDay: EventCalendarDay?) throws -> Place {
+        try underlying.confirmPlaceVisited(id: id, visitedDay: visitedDay)
+    }
+
+    func undoPlaceVisit(id: UUID) throws -> Place {
+        try underlying.undoPlaceVisit(id: id)
+    }
+
+    func cancelPlacePlan(id: UUID) throws -> Place {
+        try underlying.cancelPlacePlan(id: id)
+    }
+
+    func restorePlaceToWantToGo(id: UUID) throws -> Place {
+        try underlying.restorePlaceToWantToGo(id: id)
+    }
+
+    func setPlaceLinkUnavailable(id: UUID, unavailable: Bool) throws -> Place {
+        try underlying.setPlaceLinkUnavailable(id: id, unavailable: unavailable)
+    }
+
+    func fetchPlaces() throws -> [Place] {
+        try underlying.fetchPlaces()
+    }
+
+    func filterPlaces(city: String?, status: PlaceFilterStatus, year: Int?, query: String) throws -> [Place] {
+        lock.lock()
+        filterCalls += 1
+        lock.unlock()
+        return try underlying.filterPlaces(city: city, status: status, year: year, query: query)
+    }
+}
+
 final class PlacesTests: XCTestCase {
     private var tempDir: URL!
     private var storeURL: URL!
@@ -50,7 +105,7 @@ final class PlacesTests: XCTestCase {
     }
 
     @MainActor
-    private func makeViewModel(store: SQLiteTimelineStore, date: Date? = nil) -> PlacesViewModel {
+    private func makeViewModel(store: any PlaceStore, date: Date? = nil) -> PlacesViewModel {
         let clock = PlacesTestFixedClock(date: date ?? baseDate, timeZone: shanghaiTZ)
         let vm = PlacesViewModel(store: store, clock: clock)
         XCTAssertTrue(vm.loadPlaces())
@@ -159,6 +214,8 @@ final class PlacesTests: XCTestCase {
             source: "咖啡清单"
         )
         let vm = makeViewModel(store: store)
+        let linksVM = SavedLinksViewModel(store: store, queue: nil)
+        XCTAssertTrue(linksVM.loadLinks())
 
         let created = try XCTUnwrap(vm.createPlace(name: "蓝瓶咖啡", city: "上海", from: link))
         XCTAssertEqual(created.status, .wantToGo)
@@ -186,8 +243,8 @@ final class PlacesTests: XCTestCase {
         XCTAssertNil(undone.firstVisitedDay)
         XCTAssertEqual(vm.visitStats.totalVisitedCount, 0)
 
-        // Deleting SavedLink does NOT delete the Place or lose its excerpt / URL snapshot
-        try store.deleteSavedLink(id: link.id)
+        // Deleting SavedLink via SavedLinksViewModel does NOT delete the Place or lose its excerpt / URL snapshot
+        XCTAssertTrue(linksVM.deleteLink(id: link.id))
         XCTAssertNil(try store.fetchSavedLink(id: link.id))
         XCTAssertTrue(vm.loadPlaces())
         let surviving = try XCTUnwrap(vm.place(id: created.id))
@@ -236,12 +293,12 @@ final class PlacesTests: XCTestCase {
 
         let urlOnlyPlace = try XCTUnwrap(restartedVM.createPlace(name: "无摘录小店", city: "大阪", from: urlOnlyLink))
         XCTAssertFalse(urlOnlyPlace.hasSourceExcerpt)
-        XCTAssertEqual(urlOnlyPlace.sourceExcerptDisplayText, SharedLinkPresentation.missingExcerptText)
+        XCTAssertEqual(urlOnlyPlace.sourceExcerptDisplayText, "未提供摘录")
     }
 
     // AC6: Confirming visit records firstVisitedDay and updates city/year stats deterministically;
     // custom user-filled past year date updates that year's stats; canceled plan excluded;
-    // undoing visit rolls back total, city, and year stats cleanly.
+    // year filter slices by visited year; undoing visit rolls back total, city, and year stats cleanly.
     @MainActor
     func testAC6_FirstVisitedDayAndCityYearStatsUpdateAndRollback() throws {
         let store = try makeStore()
@@ -250,35 +307,28 @@ final class PlacesTests: XCTestCase {
         let sh1 = try XCTUnwrap(vm.createPlace(
             name: "蓝瓶咖啡",
             city: "上海",
-            sourceTitle: "笔记",
-            sourceUrl: "https://example.local/sh1",
-            sourceExcerpt: "裕通店"
+            source: PlaceSourceSnapshot(title: "笔记", url: "https://example.local/sh1", excerpt: "裕通店")
         ))
         let sh2 = try XCTUnwrap(vm.createPlace(
             name: "武康大楼",
             city: "上海",
-            sourceTitle: "笔记",
-            sourceUrl: "https://example.local/sh2",
-            sourceExcerpt: "傍晚逆光好看"
+            source: PlaceSourceSnapshot(title: "笔记", url: "https://example.local/sh2", excerpt: "傍晚逆光好看")
         ))
         let tokyo = try XCTUnwrap(vm.createPlace(
             name: "蓝瓶咖啡",
             city: "东京",
-            sourceTitle: "笔记",
-            sourceUrl: "https://example.local/tyo1",
-            sourceExcerpt: "清澄白河"
+            source: PlaceSourceSnapshot(title: "笔记", url: "https://example.local/tyo1", excerpt: "清澄白河")
         ))
         let canceledOsaka = try XCTUnwrap(vm.createPlace(
             name: "黑门市场",
             city: "大阪",
-            sourceTitle: "笔记",
-            sourceUrl: "https://example.local/osa1",
-            sourceExcerpt: "行程变动取消"
+            source: PlaceSourceSnapshot(title: "笔记", url: "https://example.local/osa1", excerpt: "行程变动取消")
         ))
 
         // Cancel Osaka -> must stay excluded from all stats
         _ = try XCTUnwrap(vm.cancelPlan(id: canceledOsaka.id))
         XCTAssertEqual(vm.visitStats, .empty)
+        XCTAssertTrue(vm.availableYears.isEmpty)
 
         // Confirm Shanghai #1 with explicit today date (2026-12-26)
         let vSh1 = try XCTUnwrap(vm.confirmVisited(id: sh1.id, visitedDay: EventCalendarDay(year: 2026, month: 12, day: 26)))
@@ -293,6 +343,7 @@ final class PlacesTests: XCTestCase {
         XCTAssertEqual(vTokyo.firstVisitedDay, EventCalendarDay(year: 2025, month: 4, day: 12))
 
         XCTAssertEqual(vm.visitStats.totalVisitedCount, 3)
+        XCTAssertEqual(vm.availableYears, [2026, 2025])
         XCTAssertEqual(vm.visitStats.byCity, [
             PlaceCityVisitCount(city: "上海", count: 2),
             PlaceCityVisitCount(city: "东京", count: 1)
@@ -306,6 +357,14 @@ final class PlacesTests: XCTestCase {
             PlaceCityYearVisitCount(city: "东京", year: 2025, count: 1)
         ])
 
+        // Year filter slices accurately to visited places of that year
+        vm.selectedYear = 2025
+        XCTAssertEqual(vm.filteredPlaces.map(\.id), [tokyo.id])
+        vm.selectedYear = 2026
+        XCTAssertEqual(Set(vm.filteredPlaces.map(\.id)), Set([sh1.id, sh2.id]))
+        vm.selectedYear = nil
+        XCTAssertEqual(vm.filteredPlaces.count, 4)
+
         // Undo Tokyo visit -> 2025 and 东京 drop out completely
         _ = try XCTUnwrap(vm.undoVisit(id: tokyo.id))
         XCTAssertEqual(vm.visitStats.totalVisitedCount, 2)
@@ -316,6 +375,36 @@ final class PlacesTests: XCTestCase {
         _ = try XCTUnwrap(vm.undoVisit(id: sh1.id))
         _ = try XCTUnwrap(vm.undoVisit(id: sh2.id))
         XCTAssertEqual(vm.visitStats, .empty)
+        XCTAssertTrue(vm.availableYears.isEmpty)
+    }
+
+    // Single-query filter guard: applyFilter, resetFilters, and reload each execute filterPlaces ONCE.
+    @MainActor
+    func testSingleQueryPerLogicalFilterUpdate() throws {
+        let sqlStore = try makeStore()
+        let spy = CountingPlaceStore(underlying: sqlStore)
+        let vm = makeViewModel(store: spy)
+        _ = try XCTUnwrap(vm.createPlace(name: "蓝瓶咖啡", city: "上海"))
+        let tokyo = try XCTUnwrap(vm.createPlace(name: "蓝瓶咖啡", city: "东京"))
+        _ = try XCTUnwrap(vm.confirmVisited(id: tokyo.id, visitedDay: EventCalendarDay(year: 2026, month: 6, day: 1)))
+
+        spy.resetCounts()
+        XCTAssertTrue(vm.applyFilter(city: "东京", status: .visited, year: .some(2026), query: "蓝瓶"))
+        XCTAssertEqual(spy.filterCalls, 1, "applyFilter 必须只触发一次 SQLite 查询")
+        XCTAssertEqual(vm.filteredPlaces.map(\.id), [tokyo.id])
+
+        spy.resetCounts()
+        XCTAssertTrue(vm.resetFilters())
+        XCTAssertEqual(spy.filterCalls, 1, "resetFilters 必须只触发一次 SQLite 查询")
+        XCTAssertEqual(vm.filteredPlaces.count, 2)
+
+        // Reloading when selected city/year disappears must also run filterPlaces only once
+        _ = vm.applyFilter(city: "东京", year: .some(2026))
+        _ = try sqlStore.undoPlaceVisit(id: tokyo.id)
+        spy.resetCounts()
+        XCTAssertTrue(vm.loadPlaces())
+        XCTAssertEqual(spy.filterCalls, 1, "reload 清除失效筛选条件时不得重复查询")
+        XCTAssertNil(vm.selectedYear)
     }
 
     // Free-exploration counterexample: 3 cities across 2 years, edit city & name, status filters,
@@ -328,23 +417,17 @@ final class PlacesTests: XCTestCase {
         let p1 = try XCTUnwrap(vm.createPlace(
             name: "茑屋书店",
             city: "上海",
-            sourceTitle: "设计杂志",
-            sourceUrl: "https://example.local/tsutaya-sh",
-            sourceExcerpt: "上生新所泳池旁老建筑"
+            source: PlaceSourceSnapshot(title: "设计杂志", url: "https://example.local/tsutaya-sh", excerpt: "上生新所泳池旁老建筑")
         ))
         let p2 = try XCTUnwrap(vm.createPlace(
             name: "茑屋书店",
             city: "东京",
-            sourceTitle: "建筑周刊",
-            sourceUrl: "https://example.local/tsutaya-tyo",
-            sourceExcerpt: "代官山三栋连廊"
+            source: PlaceSourceSnapshot(title: "建筑周刊", url: "https://example.local/tsutaya-tyo", excerpt: "代官山三栋连廊")
         ))
         let p3 = try XCTUnwrap(vm.createPlace(
             name: "南禅寺",
             city: "京都",
-            sourceTitle: "关西徒步",
-            sourceUrl: "https://example.local/nanzenji",
-            sourceExcerpt: "红砖水路阁"
+            source: PlaceSourceSnapshot(title: "关西徒步", url: "https://example.local/nanzenji", excerpt: "红砖水路阁")
         ))
 
         _ = try XCTUnwrap(vm.confirmVisited(id: p1.id, visitedDay: EventCalendarDay(year: 2025, month: 11, day: 2)))
@@ -397,11 +480,7 @@ final class PlacesTests: XCTestCase {
         XCTAssertThrowsError(try store.createPlace(
             name: "   ",
             city: "上海",
-            savedLinkId: nil,
-            sourceTitle: "",
-            sourceUrl: "",
-            sourceExcerpt: "",
-            linkMarkedUnavailable: false
+            source: .empty
         )) { error in
             XCTAssertEqual(error as? TimelineStoreError, .invalidPlace("请填写地点名称"))
         }
@@ -409,11 +488,7 @@ final class PlacesTests: XCTestCase {
         XCTAssertThrowsError(try store.createPlace(
             name: "蓝瓶咖啡",
             city: "",
-            savedLinkId: nil,
-            sourceTitle: "",
-            sourceUrl: "",
-            sourceExcerpt: "",
-            linkMarkedUnavailable: false
+            source: .empty
         )) { error in
             XCTAssertEqual(error as? TimelineStoreError, .invalidPlace("请填写所在城市"))
         }
@@ -422,11 +497,7 @@ final class PlacesTests: XCTestCase {
         XCTAssertThrowsError(try faultyStore.createPlace(
             name: "故障测试点",
             city: "上海",
-            savedLinkId: nil,
-            sourceTitle: "",
-            sourceUrl: "",
-            sourceExcerpt: "",
-            linkMarkedUnavailable: false
+            source: .empty
         ))
         XCTAssertTrue(try faultyStore.fetchPlaces().isEmpty, "写入失败必须回滚，不得留下半成品记录")
 
@@ -434,11 +505,7 @@ final class PlacesTests: XCTestCase {
         let recovered = try faultyStore.createPlace(
             name: "恢复成功点",
             city: "上海",
-            savedLinkId: nil,
-            sourceTitle: "",
-            sourceUrl: "",
-            sourceExcerpt: "",
-            linkMarkedUnavailable: false
+            source: .empty
         )
         XCTAssertEqual(try faultyStore.fetchPlaces().map(\.id), [recovered.id])
     }
@@ -485,11 +552,11 @@ final class PlacesTests: XCTestCase {
         let newPlace = try migratedStore.createPlace(
             name: "蓝瓶咖啡",
             city: "上海",
-            savedLinkId: nil,
-            sourceTitle: "迁移验证",
-            sourceUrl: "https://example.local/migrated",
-            sourceExcerpt: "迁移后新建地点",
-            linkMarkedUnavailable: false
+            source: PlaceSourceSnapshot(
+                title: "迁移验证",
+                url: "https://example.local/migrated",
+                excerpt: "迁移后新建地点"
+            )
         )
         XCTAssertEqual(try migratedStore.fetchPlaces().map(\.id), [newPlace.id])
         XCTAssertEqual(try migratedStore.fetchEntries().count, 1)
