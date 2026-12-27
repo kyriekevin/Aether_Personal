@@ -162,6 +162,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createMatterTablesIfNeeded()
         try createSpendTablesIfNeeded()
         try createScreenshotTablesIfNeeded()
+        try createPlaceTablesIfNeeded()
     }
 
     /// Quick coffee tables are additive: archives from earlier tickets gain an empty table on open

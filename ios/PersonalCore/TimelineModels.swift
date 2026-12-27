@@ -433,6 +433,8 @@ public enum TimelineStoreError: Error, Sendable, Equatable {
     case spendLinkConflict(String)
     case invalidScreenshotExtraction(String)
     case screenshotExtractionNotFound
+    case invalidPlace(String)
+    case placeNotFound
 }
 
 public protocol TimelineClock: Sendable {

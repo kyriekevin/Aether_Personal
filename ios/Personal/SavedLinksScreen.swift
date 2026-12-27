@@ -4,11 +4,24 @@ import PersonalCore
 
 struct SavedLinksScreen: View {
     @Bindable var viewModel: SavedLinksViewModel
+    let placesViewModel: PlacesViewModel?
+
+    init(
+        viewModel: SavedLinksViewModel,
+        placesViewModel: PlacesViewModel? = nil
+    ) {
+        self.viewModel = viewModel
+        self.placesViewModel = placesViewModel
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 searchCard
+
+                if let placesViewModel {
+                    placesNavigationCard(placesViewModel)
+                }
 
                 if let notice = viewModel.importNotice {
                     noticeCard(notice)
@@ -32,7 +45,42 @@ struct SavedLinksScreen: View {
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("收藏")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { _ = viewModel.loadLinks() }
+        .onAppear {
+            _ = viewModel.loadLinks()
+            _ = placesViewModel?.loadPlaces()
+        }
+    }
+
+    private func placesNavigationCard(_ placesViewModel: PlacesViewModel) -> some View {
+        NavigationLink {
+            PlacesScreen(viewModel: placesViewModel)
+        } label: {
+            AdaptiveRow(horizontalSpacing: 12, verticalSpacing: 6) {
+                Label("地点清单", systemImage: "mappin.and.ellipse")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+            } trailing: {
+                HStack(spacing: 6) {
+                    Text("已到访 \(placesViewModel.visitStats.totalVisitedCount) / 共 \(placesViewModel.places.count) 处")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.indigo)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("savedLinks.openPlaces")
+        .accessibilityLabel("地点清单")
+        .accessibilityValue("已到访 \(placesViewModel.visitStats.totalVisitedCount) 处，共 \(placesViewModel.places.count) 处")
     }
 
     private var searchCard: some View {
@@ -109,7 +157,7 @@ struct SavedLinksScreen: View {
     private var resultsList: some View {
         LazyVStack(alignment: .leading, spacing: 12) {
             ForEach(viewModel.results) { link in
-                SavedLinkRow(link: link, viewModel: viewModel)
+                SavedLinkRow(link: link, viewModel: viewModel, placesViewModel: placesViewModel)
             }
         }
     }
@@ -156,11 +204,16 @@ struct SavedLinksScreen: View {
 private struct SavedLinkRow: View {
     let link: SavedLink
     let viewModel: SavedLinksViewModel
+    let placesViewModel: PlacesViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         NavigationLink {
-            SavedLinkDetailScreen(viewModel: viewModel, linkId: link.id)
+            SavedLinkDetailScreen(
+                viewModel: viewModel,
+                linkId: link.id,
+                placesViewModel: placesViewModel
+            )
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 2) {
@@ -215,7 +268,21 @@ private struct SavedLinkRow: View {
 struct SavedLinkDetailScreen: View {
     @Bindable var viewModel: SavedLinksViewModel
     let linkId: UUID
+    let placesViewModel: PlacesViewModel?
     @Environment(\.openURL) private var openURL
+    @State private var placeNameDraft: String = ""
+    @State private var placeCityDraft: String = ""
+    @State private var placeFeedbackNotice: String?
+
+    init(
+        viewModel: SavedLinksViewModel,
+        linkId: UUID,
+        placesViewModel: PlacesViewModel? = nil
+    ) {
+        self.viewModel = viewModel
+        self.linkId = linkId
+        self.placesViewModel = placesViewModel
+    }
 
     private var link: SavedLink? {
         viewModel.link(id: linkId)
@@ -227,6 +294,9 @@ struct SavedLinkDetailScreen: View {
                 VStack(alignment: .leading, spacing: 12) {
                     excerptCard(link)
                     originalLinkCard(link)
+                    if let placesViewModel {
+                        placesTaggingCard(link: link, placesViewModel: placesViewModel)
+                    }
                     metadataCard(link)
                     receiptCard(link)
                 }
@@ -243,6 +313,142 @@ struct SavedLinkDetailScreen: View {
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("收藏详情")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { _ = placesViewModel?.loadPlaces() }
+    }
+
+    private func placesTaggingCard(link: SavedLink, placesViewModel: PlacesViewModel) -> some View {
+        let linkedPlaces = placesViewModel.places(forSavedLinkId: link.id)
+        return VStack(alignment: .leading, spacing: 12) {
+            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
+                Label("地点与想去清单", systemImage: "mappin.and.ellipse")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+            } trailing: {
+                NavigationLink {
+                    PlacesScreen(viewModel: placesViewModel)
+                } label: {
+                    Text("查看全部地点")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.indigo)
+                .accessibilityIdentifier("savedLink.places.openAll")
+            }
+
+            if let placeFeedbackNotice {
+                Label(placeFeedbackNotice, systemImage: "checkmark.circle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.indigo.opacity(0.10))
+                    )
+                    .accessibilityIdentifier("savedLink.place.feedback")
+            }
+
+            if let errorMessage = placesViewModel.errorMessage {
+                SharedLinkErrorCard(message: errorMessage, accessibilityIdentifier: "savedLink.place.error")
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                TextField("地点名称（如：蓝瓶咖啡）", text: $placeNameDraft)
+                    .font(.body)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color(.tertiarySystemGroupedBackground))
+                    )
+                    .accessibilityIdentifier("savedLink.place.nameField")
+                    .accessibilityLabel("地点名称")
+
+                TextField("城市（如：上海）", text: $placeCityDraft)
+                    .font(.body)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color(.tertiarySystemGroupedBackground))
+                    )
+                    .accessibilityIdentifier("savedLink.place.cityField")
+                    .accessibilityLabel("所在城市")
+
+                Button {
+                    if let created = placesViewModel.createPlace(
+                        name: placeNameDraft,
+                        city: placeCityDraft,
+                        from: link
+                    ) {
+                        placeFeedbackNotice = "已加入想去清单：\(created.name)（\(created.city)）"
+                        placeNameDraft = ""
+                        placeCityDraft = ""
+                    }
+                } label: {
+                    Label("加入想去清单", systemImage: "plus.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .padding(.horizontal, 12)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.indigo)
+                .accessibilityIdentifier("savedLink.place.addButton")
+            }
+
+            if !linkedPlaces.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("已标记的地点（\(linkedPlaces.count)）")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+
+                    ForEach(linkedPlaces) { place in
+                        NavigationLink {
+                            PlaceDetailScreen(viewModel: placesViewModel, placeId: place.id)
+                        } label: {
+                            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(place.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(place.city)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } trailing: {
+                                PlaceStatusBadge(status: place.status)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color(.tertiarySystemGroupedBackground))
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("savedLink.place.row")
+                        .accessibilityLabel("\(place.name)，\(place.city)，\(place.status.displayTitle)")
+                    }
+                }
+            }
+
+            Text("手工填写地点与城市，同名不同城各自独立；取消计划不影响此收藏。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
     }
 
     private func excerptCard(_ link: SavedLink) -> some View {

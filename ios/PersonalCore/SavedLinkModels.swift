@@ -91,4 +91,11 @@ public protocol SavedLinksStore: Sendable {
     func fetchSavedLinks() throws -> [SavedLink]
     func fetchSavedLink(id: UUID) throws -> SavedLink?
     func searchSavedLinks(query: String) throws -> [SavedLink]
+    func deleteSavedLink(id: UUID) throws
+}
+
+public extension SavedLinksStore {
+    func deleteSavedLink(id: UUID) throws {
+        throw TimelineStoreError.storageUnavailable("删除收藏未在此存储实现")
+    }
 }

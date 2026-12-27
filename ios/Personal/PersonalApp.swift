@@ -23,6 +23,7 @@ struct PersonalApp: App {
     @State private var matterViewModel: MatterViewModel
     @State private var spendViewModel: SpendViewModel
     @State private var screenshotViewModel: ScreenshotViewModel
+    @State private var placesViewModel: PlacesViewModel
     #if DEBUG
     private let screenshotFixtureProvider: DebugScreenshotFixtureProvider?
     #endif
@@ -127,6 +128,12 @@ struct PersonalApp: App {
         )
         screenshotVM.loadExtractions()
 
+        let placesVM = PlacesViewModel(
+            storeFactory: makeStore,
+            clock: clock
+        )
+        placesVM.loadPlaces()
+
         _viewModel = State(initialValue: vm)
         _spacesViewModel = State(initialValue: spacesVM)
         _savedLinksViewModel = State(initialValue: savedLinksVM)
@@ -136,6 +143,7 @@ struct PersonalApp: App {
         _matterViewModel = State(initialValue: matterVM)
         _spendViewModel = State(initialValue: spendVM)
         _screenshotViewModel = State(initialValue: screenshotVM)
+        _placesViewModel = State(initialValue: placesVM)
         #if DEBUG
         self.screenshotFixtureProvider = Self.resolveScreenshotFixtureProvider(arguments: args)
         #endif
@@ -160,6 +168,8 @@ struct PersonalApp: App {
                 spendViewModel.reload()
                 // Refresh persisted local screenshot extractions on foreground.
                 screenshotViewModel.loadExtractions()
+                // Refresh persisted local places & visit statistics on foreground.
+                placesViewModel.loadPlaces()
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
@@ -184,6 +194,7 @@ struct PersonalApp: App {
             matterViewModel: matterViewModel,
             spendViewModel: spendViewModel,
             screenshotViewModel: screenshotViewModel,
+            placesViewModel: placesViewModel,
             screenshotFixtureProvider: screenshotFixtureProvider
         )
         #else
@@ -196,7 +207,8 @@ struct PersonalApp: App {
             noteParseViewModel: noteParseViewModel,
             matterViewModel: matterViewModel,
             spendViewModel: spendViewModel,
-            screenshotViewModel: screenshotViewModel
+            screenshotViewModel: screenshotViewModel,
+            placesViewModel: placesViewModel
         )
         #endif
     }
