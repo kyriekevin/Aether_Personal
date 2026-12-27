@@ -1,0 +1,55 @@
+{
+  "manifest_version": 1,
+  "id": "personal-summary",
+  "name": "Personal 摘要",
+  "version": "0.1.0",
+  "description": "在 Persona 概览卡片中只读显示已授权 Personal 分类的数量与时间。",
+  "engines": {"extension_protocol": 1},
+  "activation_events": ["on_startup"],
+  "runtime": {
+    "command": {
+      "darwin-arm64": "bin/personal-summary-darwin-arm64"
+    }
+  },
+  "contributes": {
+    "ui": [
+      {"id": "summary", "title": "Personal 摘要", "placement": "nav_page", "icon": "list"},
+      {"id": "summary-card", "title": "Personal 摘要", "placement": "overview_card", "opens": "summary"}
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "bridge_path": {
+        "type": "string",
+        "title": "只读读桥路径",
+        "description": "pa-bridge 可执行文件的绝对路径",
+        "maxLength": 1024
+      },
+      "spaces_bin": {
+        "type": "string",
+        "title": "Spaces 程序路径",
+        "description": "隔离 Spaces MCP 可执行文件路径（留空则使用读桥默认值）",
+        "maxLength": 1024
+      },
+      "data_dir": {
+        "type": "string",
+        "title": "隔离数据目录",
+        "description": "仅含合成数据的 --data 目录",
+        "maxLength": 1024
+      },
+      "allow": {
+        "type": "string",
+        "title": "授权分类",
+        "description": "逗号分隔的 <space_id>:<category_key>，只显示这些分类的数量",
+        "maxLength": 512
+      },
+      "clock": {
+        "type": "string",
+        "title": "观测时刻（测试）",
+        "description": "可选 ISO-8601 固定观测时刻，用于可复现测试",
+        "maxLength": 64
+      }
+    }
+  }
+}
