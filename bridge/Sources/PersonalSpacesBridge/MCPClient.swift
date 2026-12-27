@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 public struct MCPServerInfo: Sendable {
     public let name: String
@@ -10,6 +11,39 @@ public struct MCPToolCallResult: Sendable {
     public let isError: Bool
     public let textContent: String
     public let structuredContent: JSONValue?
+}
+
+public enum EntityWriteOutcome: Sendable {
+    case response(MCPToolCallResult)
+    case serverError(BridgeError)
+    case timedOut
+    case connectionClosed(String?)
+}
+
+public struct WriteCapability: Sendable, Equatable {
+    public let toolAvailable: Bool
+    public let conditionalWriteSupported: Bool
+    public let idempotencySupported: Bool
+    public let parameters: [String]
+
+    public init(
+        toolAvailable: Bool,
+        conditionalWriteSupported: Bool,
+        idempotencySupported: Bool,
+        parameters: [String]
+    ) {
+        self.toolAvailable = toolAvailable
+        self.conditionalWriteSupported = conditionalWriteSupported
+        self.idempotencySupported = idempotencySupported
+        self.parameters = parameters
+    }
+
+    public static let unavailable = WriteCapability(
+        toolAvailable: false,
+        conditionalWriteSupported: false,
+        idempotencySupported: false,
+        parameters: []
+    )
 }
 
 private final class StderrBuffer: @unchecked Sendable {
@@ -34,8 +68,9 @@ private final class StderrBuffer: @unchecked Sendable {
     }
 }
 
-/// Strictly read-only MCP stdio client for an isolated Spaces binary.
-/// Never reads spaces.json directly and structurally enforces an allowlist of {"schema", "query"}.
+/// MCP stdio client for an isolated Spaces binary.
+/// Defaults to strictly read-only {"schema", "query"}; optional explicit write grant permits only
+/// "entity_write" for the PA-27 single-field isolated writeback flow. Never reads spaces.json directly.
 public final class SpacesMCPClient {
     public static let readOnlyAllowedTools: Set<String> = ["schema", "query"]
     public static let requiredQueryParameters: Set<String> = ["space", "type", "id", "limit", "offset", "sort"]
@@ -47,12 +82,14 @@ public final class SpacesMCPClient {
     private let stderrHandle: FileHandle
     private let stderrBuffer = StderrBuffer()
     private let tempHomeDir: URL
+    public let allowsWrites: Bool
     private var readBuffer = Data()
     private var nextId: Int = 1
     private var isClosed = false
 
     public private(set) var serverInfo: MCPServerInfo?
     public private(set) var availableTools: Set<String> = []
+    public private(set) var writeCapability: WriteCapability = .unavailable
     public private(set) var auditLog: [AuditEntry] = []
     public let sourceInstanceId: String
 
@@ -150,8 +187,72 @@ public final class SpacesMCPClient {
         return url
     }
 
-    public init(binaryPath: String, dataDirectory: String) throws {
-        let dataURL = try Self.validateIsolatedDataDirectory(dataDirectory)
+    private static func isWithinTempRoots(_ resolvedPath: String) -> Bool {
+        var roots: Set<String> = []
+        func addRoot(_ raw: String) {
+            guard !raw.isEmpty else { return }
+            let url = URL(fileURLWithPath: raw).standardizedFileURL
+            roots.insert(url.path)
+            roots.insert(url.resolvingSymlinksInPath().path)
+        }
+        addRoot(FileManager.default.temporaryDirectory.path)
+        if let tmp = ProcessInfo.processInfo.environment["TMPDIR"], !tmp.isEmpty {
+            addRoot(tmp)
+        }
+        for fixed in ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"] {
+            addRoot(fixed)
+        }
+        let realHome = URL(fileURLWithPath: realUserHomeDirectory()).resolvingSymlinksInPath().path
+        for rawRoot in roots {
+            guard !rawRoot.isEmpty, rawRoot != "/" else { continue }
+            if !realHome.isEmpty && realHome != "/"
+                && (rawRoot == realHome || rawRoot.hasPrefix(realHome + "/")) {
+                continue
+            }
+            let root = rawRoot.hasSuffix("/") ? String(rawRoot.dropLast()) : rawRoot
+            if resolvedPath == root || resolvedPath.hasPrefix(root + "/") {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func validateExclusiveWriteCopyDirectory(_ rawPath: String) throws -> URL {
+        let dataURL = try validateIsolatedDataDirectory(rawPath)
+        let resolved = dataURL.resolvingSymlinksInPath()
+        let realHome = URL(fileURLWithPath: realUserHomeDirectory()).resolvingSymlinksInPath().path
+        if !realHome.isEmpty && realHome != "/"
+            && (resolved.path == realHome || resolved.path.hasPrefix(realHome + "/")) {
+            throw BridgeError(
+                code: .invalidArguments,
+                message: "拒绝在真实用户主目录内启用写回；只允许一次性临时合成副本",
+                detail: "write_target_not_temp_copy"
+            )
+        }
+        guard isWithinTempRoots(resolved.path) else {
+            throw BridgeError(
+                code: .invalidArguments,
+                message: "写回只允许系统临时目录下的一次性合成副本；拒绝其他可写目录",
+                detail: "write_target_not_temp_copy"
+            )
+        }
+        let spacesPath = resolved.appendingPathComponent("spaces.json").path
+        var st = stat()
+        guard lstat(spacesPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            throw BridgeError(
+                code: .invalidArguments,
+                message: "写回目标缺少常规 spaces.json 合成副本",
+                detail: "write_target_not_temp_copy"
+            )
+        }
+        return dataURL
+    }
+
+    public init(binaryPath: String, dataDirectory: String, allowingWrites: Bool = false) throws {
+        let dataURL = allowingWrites
+            ? try Self.validateExclusiveWriteCopyDirectory(dataDirectory)
+            : try Self.validateIsolatedDataDirectory(dataDirectory)
+        self.allowsWrites = allowingWrites
 
         guard FileManager.default.isExecutableFile(atPath: binaryPath) else {
             throw BridgeError(
@@ -214,6 +315,18 @@ public final class SpacesMCPClient {
                 message: "无法启动 Spaces 只读进程",
                 detail: Self.redactPaths(error.localizedDescription)
             )
+        }
+    }
+
+    public func absorbAudit(_ entries: [AuditEntry]) {
+        for entry in entries {
+            auditLog.append(AuditEntry(
+                sequence: auditLog.count + 1,
+                method: entry.method,
+                toolName: entry.toolName,
+                arguments: entry.arguments,
+                isError: entry.isError
+            ))
         }
     }
 
@@ -294,6 +407,7 @@ public final class SpacesMCPClient {
         var discovered: Set<String> = []
         var readOnlyStatus: [String: Bool] = [:]
         var queryParamKeys: Set<String> = []
+        var entityWriteParamKeys: Set<String> = []
         for item in toolsArray {
             if let obj = item.objectValue, let name = obj["name"]?.stringValue {
                 discovered.insert(name)
@@ -306,9 +420,22 @@ public final class SpacesMCPClient {
                    let props = inputSchema["properties"]?.objectValue {
                     queryParamKeys = Set(props.keys)
                 }
+                if name == "entity_write",
+                   let inputSchema = obj["inputSchema"]?.objectValue,
+                   let props = inputSchema["properties"]?.objectValue {
+                    entityWriteParamKeys = Set(props.keys)
+                }
             }
         }
         self.availableTools = discovered
+        // Verified Spaces 0.8.x entity_write schema exposes only unconditional fields
+        // (entities/id/space/status/title/type/values): no version condition or idempotency key.
+        self.writeCapability = WriteCapability(
+            toolAvailable: discovered.contains("entity_write"),
+            conditionalWriteSupported: false,
+            idempotencySupported: false,
+            parameters: entityWriteParamKeys.sorted()
+        )
 
         guard discovered.contains("schema") else {
             throw BridgeError(
@@ -334,6 +461,20 @@ public final class SpacesMCPClient {
                 code: .incompatibleVersion,
                 message: "Spaces MCP 的 query 工具缺少必需的分页/排序/回查参数（\(missingQueryParams.joined(separator: ", "))），不兼容当前读桥"
             )
+        }
+        if allowsWrites {
+            guard discovered.contains("entity_write") else {
+                throw BridgeError(
+                    code: .schemaUnavailable,
+                    message: "Spaces MCP 缺少受控写工具 entity_write，拒绝写回"
+                )
+            }
+            if readOnlyStatus["entity_write"] == true {
+                throw BridgeError(
+                    code: .incompatibleVersion,
+                    message: "Spaces MCP 的 entity_write 异常声明为只读工具，拒绝继续"
+                )
+            }
         }
     }
 
@@ -405,6 +546,152 @@ public final class SpacesMCPClient {
         }
 
         return MCPToolCallResult(isError: false, textContent: text, structuredContent: structured)
+    }
+
+    public func callEntityWriteTool(arguments: [String: JSONValue], timeoutMs: Int) throws -> EntityWriteOutcome {
+        guard allowsWrites else {
+            throw BridgeError(
+                code: .accessDenied,
+                message: "只读读桥禁止调用非只读工具：entity_write"
+            )
+        }
+        guard availableTools.contains("entity_write") else {
+            throw BridgeError(
+                code: .schemaUnavailable,
+                message: "服务端未提供受控写工具 entity_write"
+            )
+        }
+
+        let reqId = nextId
+        nextId += 1
+        let msg: [String: JSONValue] = [
+            "jsonrpc": .string("2.0"),
+            "id": .int(Int64(reqId)),
+            "method": .string("tools/call"),
+            "params": .object([
+                "name": .string("entity_write"),
+                "arguments": .object(arguments)
+            ])
+        ]
+        let line = JSONValue.object(msg).canonicalJSONString() + "\n"
+        try writeLine(line)
+        auditLog.append(AuditEntry(
+            sequence: auditLog.count + 1,
+            method: "tools/call",
+            toolName: "entity_write",
+            arguments: arguments,
+            isError: false
+        ))
+
+        let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(max(1, timeoutMs)) * 1_000_000
+        while true {
+            switch readLineWithDeadline(deadlineNanoseconds: deadline) {
+            case .timeout:
+                return .timedOut
+            case .eof:
+                let errText = stderrBuffer.snapshotString()
+                return .connectionClosed(errText.isEmpty ? nil : Self.redactPaths(errText))
+            case .line(let responseLine):
+                let trimmed = responseLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty { continue }
+                guard let data = trimmed.data(using: .utf8),
+                      let rawObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    continue
+                }
+                let parsed = JSONValue.from(any: rawObj)
+                guard let dict = parsed.objectValue else { continue }
+                guard let respId = dict["id"]?.intValue, respId == reqId else { continue }
+
+                if let rpcErr = dict["error"]?.objectValue {
+                    let msg = rpcErr["message"]?.stringValue ?? "MCP RPC error"
+                    markLastAuditAsError()
+                    return .serverError(classifyToolError(toolName: "entity_write", text: msg))
+                }
+                guard let result = dict["result"]?.objectValue else {
+                    markLastAuditAsError()
+                    return .serverError(BridgeError(code: .backendError, message: "Spaces MCP 返回格式无效（缺少 result）"))
+                }
+                let isError = result["isError"]?.boolValue ?? false
+                var textParts: [String] = []
+                if let contentArr = result["content"]?.arrayValue {
+                    for item in contentArr {
+                        if let t = item.objectValue?["text"]?.stringValue {
+                            textParts.append(t)
+                        }
+                    }
+                }
+                let text = textParts.joined(separator: "\n")
+                if isError {
+                    markLastAuditAsError()
+                    return .serverError(classifyToolError(toolName: "entity_write", text: text))
+                }
+                var structured = result["structuredContent"]
+                if structured == nil && !text.isEmpty,
+                   let data = text.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) {
+                    structured = JSONValue.from(any: obj)
+                }
+                return .response(MCPToolCallResult(isError: false, textContent: text, structuredContent: structured))
+            }
+        }
+    }
+
+    private func markLastAuditAsError() {
+        if let last = auditLog.popLast() {
+            auditLog.append(AuditEntry(
+                sequence: last.sequence,
+                method: last.method,
+                toolName: last.toolName,
+                arguments: last.arguments,
+                isError: true
+            ))
+        }
+    }
+
+    private enum LineReadOutcome {
+        case line(String)
+        case eof
+        case timeout
+    }
+
+    private func readLineWithDeadline(deadlineNanoseconds: UInt64) -> LineReadOutcome {
+        while true {
+            if let newlineIdx = readBuffer.firstIndex(of: 0x0A) {
+                let lineData = readBuffer[..<newlineIdx]
+                readBuffer.removeSubrange(...newlineIdx)
+                return .line(String(decoding: lineData, as: UTF8.self))
+            }
+            let now = DispatchTime.now().uptimeNanoseconds
+            if now >= deadlineNanoseconds {
+                if !readBuffer.isEmpty {
+                    let remaining = String(decoding: readBuffer, as: UTF8.self)
+                    readBuffer.removeAll()
+                    return .line(remaining)
+                }
+                return .timeout
+            }
+            let remainingNs = deadlineNanoseconds - now
+            let remainingMs = Int32(min(remainingNs / 1_000_000 + 1, UInt64(Int32.max)))
+            var pfd = pollfd(fd: stdoutHandle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            let rc = poll(&pfd, 1, remainingMs)
+            if rc < 0 {
+                if errno == EINTR { continue }
+                return .eof
+            }
+            if rc == 0 {
+                continue
+            }
+            let chunk = stdoutHandle.availableData
+            if chunk.isEmpty {
+                if !readBuffer.isEmpty {
+                    let remaining = String(decoding: readBuffer, as: UTF8.self)
+                    readBuffer.removeAll()
+                    return .line(remaining)
+                }
+                return .eof
+            }
+            readBuffer.append(chunk)
+        }
     }
 
     private func classifyToolError(toolName: String, text: String) -> BridgeError {

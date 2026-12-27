@@ -26,8 +26,7 @@ public struct BridgeCLI {
         }
 
         do {
-            try execute(arguments: arguments, format: format)
-            return 0
+            return try execute(arguments: arguments, format: format)
         } catch let err as BridgeError {
             emitError(err, format: format)
             return err.code.exitCode
@@ -42,13 +41,13 @@ public struct BridgeCLI {
         }
     }
 
-    private static func execute(arguments: [String], format: OutputFormat) throws {
+    private static func execute(arguments: [String], format: OutputFormat) throws -> Int32 {
         guard let subcommand = arguments.first else {
             throw BridgeError(code: .invalidArguments, message: usageText())
         }
         if subcommand == "-h" || subcommand == "--help" || subcommand == "help" {
             writeStdout(usageText() + "\n")
-            return
+            return 0
         }
 
         var dataDir: String?
@@ -63,6 +62,14 @@ public struct BridgeCLI {
         var outPath: String?
         var auditLogPath: String?
         var clockOverride: String?
+        var fieldKey: String?
+        var valueRaw: String?
+        var valueJSON: String?
+        var proposalPath: String?
+        var receiptPath: String?
+        var confirmFlag = false
+        var exclusiveTestCopy = false
+        var writeTimeoutMs = 5000
 
         var i = 1
         while i < arguments.count {
@@ -122,6 +129,26 @@ public struct BridgeCLI {
                 auditLogPath = try nextValue(arg)
             case "--clock":
                 clockOverride = try nextValue(arg)
+            case "--field":
+                fieldKey = try nextValue(arg)
+            case "--value":
+                valueRaw = try nextValue(arg)
+            case "--value-json":
+                valueJSON = try nextValue(arg)
+            case "--proposal":
+                proposalPath = try nextValue(arg)
+            case "--receipt":
+                receiptPath = try nextValue(arg)
+            case "--confirm":
+                confirmFlag = true
+            case "--exclusive-test-copy":
+                exclusiveTestCopy = true
+            case "--write-timeout-ms":
+                let raw = try nextValue(arg)
+                guard let parsed = Int(raw), parsed > 0 else {
+                    throw BridgeError(code: .invalidArguments, message: "--write-timeout-ms 必须是正整数")
+                }
+                writeTimeoutMs = parsed
             case "--track", "--allow-track":
                 throw BridgeError(
                     code: .invalidArguments,
@@ -137,8 +164,36 @@ public struct BridgeCLI {
             throw BridgeError(code: .invalidArguments, message: "必须显式提供隔离数据目录 --data <dir>")
         }
 
+        if subcommand == "write-cancel" {
+            guard let proposalPath else {
+                throw BridgeError(code: .invalidArguments, message: "write-cancel 必须提供 --proposal <file>")
+            }
+            let receipt = try WritebackService.cancel(proposalPath: proposalPath)
+            let output = try renderWriteCancel(receipt, format: format)
+            if let auditLogPath {
+                try? writeAuditLog([], to: auditLogPath)
+            }
+            try emitOutput(output, outPath: outPath)
+            return 0
+        }
+
+        let writeConfirmProposalPath: String
+        if subcommand == "write-confirm" {
+            writeConfirmProposalPath = try WritebackService.validateConfirmRequest(
+                proposalPath: proposalPath,
+                confirmExplicit: confirmFlag,
+                exclusiveTestCopy: exclusiveTestCopy
+            )
+        } else {
+            writeConfirmProposalPath = ""
+        }
+
         let observedAt = try ReaderService.makeObservedAt(overrideClock: clockOverride)
-        let client = try SpacesMCPClient(binaryPath: spacesBin, dataDirectory: dataDir)
+        let client = try SpacesMCPClient(
+            binaryPath: spacesBin,
+            dataDirectory: dataDir,
+            allowingWrites: subcommand == "write-confirm"
+        )
         defer {
             if let auditLogPath {
                 try? writeAuditLog(client.auditLog, to: auditLogPath)
@@ -149,6 +204,7 @@ public struct BridgeCLI {
         try client.handshake()
 
         let output: String
+        var finalExitCode: Int32 = 0
         switch subcommand {
         case "categories":
             let result = try ReaderService.listCategories(
@@ -189,11 +245,64 @@ public struct BridgeCLI {
             )
             output = try renderLookup(result, format: format)
 
+        case "write-preview":
+            guard let spaceId, let categoryKey, let entityId, let fieldKey else {
+                throw BridgeError(
+                    code: .invalidArguments,
+                    message: "write-preview 必须提供 --space、--category、--id 与 --field"
+                )
+            }
+            guard (valueRaw == nil) != (valueJSON == nil) else {
+                throw BridgeError(
+                    code: .invalidArguments,
+                    message: "write-preview 必须且只能提供 --value 或 --value-json 之一"
+                )
+            }
+            let input: NewValueInput = valueJSON.map(NewValueInput.json) ?? .text(valueRaw ?? "")
+            let result = try WritebackService.preview(
+                client: client,
+                allowedPairs: allows,
+                spaceId: spaceId,
+                categoryKey: categoryKey,
+                entityId: entityId,
+                field: fieldKey,
+                newValueInput: input,
+                observedAt: observedAt
+            )
+            output = try renderWritePreview(result, format: format)
+
+        case "write-confirm":
+            let outcome = try WritebackService.confirm(
+                client: client,
+                proposalPath: writeConfirmProposalPath,
+                allowedPairs: allows,
+                timeoutMs: writeTimeoutMs,
+                observedAt: observedAt,
+                makeReadOnlyClient: {
+                    try SpacesMCPClient(binaryPath: spacesBin, dataDirectory: dataDir)
+                }
+            )
+            output = try renderWriteConfirm(outcome.result, format: format)
+            finalExitCode = outcome.exitCode
+
+        case "write-compensate":
+            guard let receiptPath else {
+                throw BridgeError(code: .invalidArguments, message: "write-compensate 必须提供 --receipt <file>")
+            }
+            let result = try WritebackService.compensatePreview(
+                client: client,
+                receiptPath: receiptPath,
+                allowedPairs: allows,
+                observedAt: observedAt
+            )
+            output = try renderWritePreview(result, format: format)
+
         default:
             throw BridgeError(code: .invalidArguments, message: "未知子命令：\(subcommand)\n\n" + usageText())
         }
 
         try emitOutput(output, outPath: outPath)
+        return finalExitCode
     }
 
     // MARK: - Rendering
@@ -258,6 +367,72 @@ public struct BridgeCLI {
                 lines.append("    出处：\(e.provenance.sourceInstance) | \(e.provenance.spaceId)/\(e.provenance.categoryKey)/\(e.provenance.entityId) | 指纹：\(e.provenance.fingerprint.prefix(16))")
             }
         }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func renderWriteConfirm(_ result: WriteConfirmResult, format: OutputFormat) throws -> String {
+        if format == .json {
+            return try renderJSON(result.toJSONObject())
+        }
+        let statusLabel: String
+        switch result.status {
+        case .verified: statusLabel = "已核实 (verified)"
+        case .alreadyApplied: statusLabel = "已核实（此前已完成，未重发）(already_applied)"
+        case .unknown: statusLabel = "结果未知 (unknown)"
+        }
+        var lines: [String] = []
+        lines.append("【单字段写回回执】状态：\(statusLabel)")
+        lines.append("目标：\(result.spaceName) / \(result.categoryName) / \(result.entityId) | 字段：\(result.field)")
+        lines.append("变更：\(result.oldValue.present ? result.oldValue.value.displayString : "（未设置）") → \(result.newValue == .null ? "（清空）" : result.newValue.displayString)")
+        lines.append("预览摘要：\(result.previewDigest)")
+        lines.append("写入调用：\(result.writeCallsSent) 次 | 传输：\(result.writeTransport.rawValue) | 重试：否")
+        if let readback = result.readback {
+            let changed = readback.changedFields.isEmpty ? "（无）" : readback.changedFields.joined(separator: ", ")
+            lines.append("独立回读：\(readback.matchesExpected ? "与预期一致" : "与预期不一致") | 变更字段：\(changed)")
+        } else if let readbackError = result.readbackError {
+            lines.append("独立回读失败：\(readbackError)")
+        }
+        if let message = result.message {
+            lines.append(message)
+        }
+        if result.status == .unknown {
+            lines.append("不确定时已停止：未盲重试；请人工检查后再决定是否重新预览")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func renderWriteCancel(_ result: WriteCancelReceipt, format: OutputFormat) throws -> String {
+        if format == .json {
+            return try renderJSON(result.toJSONObject())
+        }
+        var lines: [String] = []
+        lines.append("【已取消预览提案】状态：已取消（canceled）")
+        lines.append("目标：\(result.spaceId) / \(result.categoryKey) / \(result.entityId) | 字段：\(result.field)")
+        lines.append("预览摘要：\(result.previewDigest)")
+        lines.append("写入次数：0；状态未改变（未发送任何写入）")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func renderWritePreview(_ result: WriteDiffProposal, format: OutputFormat) throws -> String {
+        if format == .json {
+            return try renderJSON(result.toJSONObject())
+        }
+        var lines: [String] = []
+        lines.append("【单字段差异预览】\(result.spaceName) / \(result.categoryName) | 条目：\(result.entityTitle)（\(result.entityId)）")
+        lines.append("字段：\(result.field)（\(result.fieldKind)）")
+        lines.append("旧值：\(result.oldValue.present ? result.oldValue.value.displayString : "（未设置）")")
+        lines.append("新值：\(result.newValue == .null ? "（清空）" : result.newValue.displayString)")
+        lines.append("预览摘要：\(result.previewDigest)")
+        lines.append("来源实例：\(result.sourceInstance) | 观测时刻：\(result.observedAt)")
+        if result.capability.conditionalWriteSupported {
+            lines.append("写入能力：支持条件写")
+        } else {
+            lines.append("写入能力：仅无条件写（entity_write 无条件参数或幂等键）；共享目标只停留在此预览，不宣称支持共享写")
+        }
+        if let compensationOf = result.compensationOf {
+            lines.append("补偿预览：针对先前写回 \(compensationOf) 的独立补偿写入（绝不调用删除）")
+        }
+        lines.append("状态：仅预览，尚未写入；需另一次显式确认（--confirm --exclusive-test-copy）")
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -348,9 +523,13 @@ public struct BridgeCLI {
         pa-bridge — Mac 只读 Persona Spaces 读桥（仅限显式隔离数据源）
 
         用法：
-          pa-bridge categories --data <dir> --allow <space>:<category> [--allow ...] [--format text|json]
-          pa-bridge preview    --data <dir> --space <space> --category <category> --allow <space>:<category> [--page-size <n>] [--page <n>] [--allow-fields <k1,k2>] [--out <file>] [--format text|json]
-          pa-bridge lookup     --data <dir> --space <space> --category <category> --id <entity_id> --allow <space>:<category> [--allow-fields <k1,k2>] [--out <file>] [--format text|json]
+          pa-bridge categories     --data <dir> --allow <space>:<category> [--allow ...] [--format text|json]
+          pa-bridge preview        --data <dir> --space <space> --category <category> --allow <space>:<category> [--page-size <n>] [--page <n>] [--allow-fields <k1,k2>] [--out <file>] [--format text|json]
+          pa-bridge lookup         --data <dir> --space <space> --category <category> --id <entity_id> --allow <space>:<category> [--allow-fields <k1,k2>] [--out <file>] [--format text|json]
+          pa-bridge write-preview  --data <dir> --space <space> --category <category> --id <entity_id> --allow <space>:<category> --field <key> (--value <text> | --value-json <json>) [--out <proposal.json>] [--format text|json]
+          pa-bridge write-cancel   --data <dir> --proposal <proposal.json> [--format text|json]
+          pa-bridge write-confirm  --data <dir> --proposal <proposal.json> --allow <space>:<category> --confirm --exclusive-test-copy [--write-timeout-ms <ms>] [--out <receipt.json>] [--format text|json]
+          pa-bridge write-compensate --data <dir> --receipt <receipt.json> --allow <space>:<category> [--out <proposal.json>] [--format text|json]
 
         可选参数：
           --spaces-bin <path>   指定 Spaces 二进制路径（默认本机 0.8.0 安装包）
