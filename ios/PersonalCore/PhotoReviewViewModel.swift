@@ -21,9 +21,13 @@ public final class PhotoReviewViewModel {
     private var didLoadAuthorized = false
     private var hasClearedUnauthorizedCache = false
     private var inFlightDays: Set<EventCalendarDay> = []
+    private var wipeGeneration: Int = 0
+    private var activeLoadTasks: [UUID: Task<Bool, Never>] = [:]
+    private var activeRecommendationTasks: [UUID: Task<Void, Never>] = [:]
 
     private enum ThumbnailLoadOutcome {
         case unauthorized
+        case stale
         case loaded(Data?)
     }
 
@@ -73,17 +77,31 @@ public final class PhotoReviewViewModel {
 
     @discardableResult
     public func loadReview() async -> Bool {
+        let generation = wipeGeneration
+        let taskId = UUID()
+        let task = Task { @MainActor [weak self] () -> Bool in
+            guard let self else { return false }
+            return await self.performLoadReview(generation: generation)
+        }
+        activeLoadTasks[taskId] = task
+        defer { activeLoadTasks[taskId] = nil }
+        return await task.value
+    }
+
+    private func performLoadReview(generation: Int) async -> Bool {
         guard let activeStore = ensureStore() else { return false }
         let state = photoLibrary.authorizationState()
         authorizationState = state
         do {
             let entries = try activeStore.fetchEntries()
+            guard !Task.isCancelled, generation == wipeGeneration else { return false }
             cachedEntries = entries
             guard state.isAuthorized else {
                 applyUnauthorized(using: entries, state: state)
                 return true
             }
             let assets = try await photoLibrary.fetchPhotoCandidates()
+            guard !Task.isCancelled, generation == wipeGeneration else { return false }
             let postState = photoLibrary.authorizationState()
             guard postState.isAuthorized else {
                 downgradeToUnauthorized(state: postState, entries: entries)
@@ -92,6 +110,7 @@ public final class PhotoReviewViewModel {
             cachedAssetsByDay = Self.groupAssetsByDay(assets, timeZone: clock.currentTimeZone())
             let storedRecommendations = try activeStore.fetchPhotoRecommendations()
             let storedHidden = try activeStore.fetchHiddenPhotoDays()
+            guard !Task.isCancelled, generation == wipeGeneration else { return false }
             recommendations = Dictionary(uniqueKeysWithValues: storedRecommendations.map { ($0.day, $0) })
             hiddenDays = storedHidden
             thumbnails = [:]
@@ -101,17 +120,24 @@ public final class PhotoReviewViewModel {
             hasClearedUnauthorizedCache = false
             return true
         } catch {
+            guard !Task.isCancelled, generation == wipeGeneration else { return false }
             errorMessage = "无法读取本机相册或档案，请重试"
             return false
         }
     }
 
-    /// Lightweight launch/foreground check: reads only the authorization status. When access is not
-    /// authorized it downgrades to text cards and clears cached identifiers, reasons and thumbnails
-    /// once, without touching the photo library. When authorized it keeps existing cached state and
-    /// does not read any photo metadata; the full `loadReview()` runs only while the review page is open.
-    /// Clears all in-memory photo review cache & day cards after a confirmed privacy wipe.
+    /// Clears all in-memory photo review cache & day cards after a confirmed privacy wipe and
+    /// cancels any in-flight review or recommendation tasks so stale results cannot repopulate state.
     public func resetAfterPrivacyWipe() {
+        wipeGeneration += 1
+        for task in activeLoadTasks.values {
+            task.cancel()
+        }
+        activeLoadTasks.removeAll()
+        for task in activeRecommendationTasks.values {
+            task.cancel()
+        }
+        activeRecommendationTasks.removeAll()
         cachedEntries = []
         cachedAssetsByDay = [:]
         recommendations = [:]
@@ -123,6 +149,10 @@ public final class PhotoReviewViewModel {
         errorMessage = nil
     }
 
+    /// Lightweight launch/foreground check: reads only the authorization status. When access is not
+    /// authorized it downgrades to text cards and clears cached identifiers, reasons and thumbnails
+    /// once, without touching the photo library. When authorized it keeps existing cached state and
+    /// does not read any photo metadata; the full `loadReview()` runs only while the review page is open.
     public func recheckAuthorization() {
         let state = photoLibrary.authorizationState()
         guard !state.isAuthorized else {
@@ -133,7 +163,9 @@ public final class PhotoReviewViewModel {
     }
 
     public func requestPhotoAuthorization() async {
+        let generation = wipeGeneration
         let newState = await photoLibrary.requestAuthorization()
+        guard !Task.isCancelled, generation == wipeGeneration else { return }
         authorizationState = newState
         if newState.isAuthorized {
             _ = await loadReview()
@@ -143,6 +175,22 @@ public final class PhotoReviewViewModel {
     }
 
     public func generateRecommendationIfNeeded(for day: EventCalendarDay) async {
+        let generation = wipeGeneration
+        let taskId = UUID()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performGenerateRecommendationIfNeeded(for: day, generation: generation)
+        }
+        activeRecommendationTasks[taskId] = task
+        defer { activeRecommendationTasks[taskId] = nil }
+        await task.value
+    }
+
+    private func performGenerateRecommendationIfNeeded(
+        for day: EventCalendarDay,
+        generation: Int
+    ) async {
+        guard !Task.isCancelled, generation == wipeGeneration else { return }
         guard let initialIndex = dayCards.firstIndex(where: { $0.day == day }) else { return }
         // Text-only cards (unauthorized, hidden, no photos) must not trigger authorization checks
         // or store cleanup; that is handled once by load/recheck paths.
@@ -150,6 +198,7 @@ public final class PhotoReviewViewModel {
         guard ensureAuthorizedAccess() else { return }
         if !didLoadAuthorized {
             _ = await loadReview()
+            guard !Task.isCancelled, generation == wipeGeneration else { return }
             guard didLoadAuthorized, ensureAuthorizedAccess() else { return }
         }
         guard !inFlightDays.contains(day) else { return }
@@ -161,6 +210,7 @@ public final class PhotoReviewViewModel {
             break
         }
         guard let activeStore = ensureStore() else { return }
+        let expectedWipeEpoch = currentWipeEpoch(from: activeStore)
         let timeZone = clock.currentTimeZone()
         let dayAssets = cachedAssetsByDay[day] ?? []
         guard !dayAssets.isEmpty else {
@@ -168,16 +218,21 @@ public final class PhotoReviewViewModel {
             return
         }
         inFlightDays.insert(day)
-        defer { inFlightDays.remove(day) }
+        defer {
+            if generation == wipeGeneration {
+                inFlightDays.remove(day)
+            }
+        }
 
         let dayAssetIds = Set(dayAssets.map(\.localIdentifier))
         if let existing = recommendations[day], dayAssetIds.contains(existing.photoLocalIdentifier) {
             if thumbnails[existing.photoLocalIdentifier] == nil {
                 switch await loadThumbnailIfAuthorized(
                     forLocalIdentifier: existing.photoLocalIdentifier,
-                    targetPixelSize: Self.displayThumbnailPixelSize
+                    targetPixelSize: Self.displayThumbnailPixelSize,
+                    generation: generation
                 ) {
-                case .unauthorized:
+                case .unauthorized, .stale:
                     return
                 case .loaded(let data):
                     if let data {
@@ -185,6 +240,7 @@ public final class PhotoReviewViewModel {
                     }
                 }
             }
+            guard !Task.isCancelled, generation == wipeGeneration else { return }
             updateCard(
                 day: day,
                 state: .recommended(existing, thumbnailData: thumbnails[existing.photoLocalIdentifier])
@@ -206,6 +262,7 @@ public final class PhotoReviewViewModel {
                 )
             }
         )
+        guard !Task.isCancelled, generation == wipeGeneration else { return }
         guard ensureAuthorizedAccess() else { return }
         guard let selection else {
             updateCard(day: day, state: .textOnly(.noPhotos))
@@ -218,23 +275,32 @@ public final class PhotoReviewViewModel {
             source: .automatic
         )
         do {
-            try activeStore.savePhotoRecommendation(recommendation)
+            try activeStore.savePhotoRecommendation(
+                recommendation,
+                expectedPrivacyWipeEpoch: expectedWipeEpoch
+            )
+        } catch TimelineStoreError.stalePrivacyWipeEpoch {
+            return
         } catch {
+            guard generation == wipeGeneration else { return }
             errorMessage = "未能保存照片推荐，请重试"
             return
         }
+        guard !Task.isCancelled, generation == wipeGeneration else { return }
         recommendations[day] = recommendation
         switch await loadThumbnailIfAuthorized(
             forLocalIdentifier: recommendation.photoLocalIdentifier,
-            targetPixelSize: Self.displayThumbnailPixelSize
+            targetPixelSize: Self.displayThumbnailPixelSize,
+            generation: generation
         ) {
-        case .unauthorized:
+        case .unauthorized, .stale:
             return
         case .loaded(let displayData):
             if let displayData {
                 thumbnails[recommendation.photoLocalIdentifier] = displayData
             }
         }
+        guard !Task.isCancelled, generation == wipeGeneration else { return }
         errorMessage = nil
         updateCard(
             day: day,
@@ -245,6 +311,7 @@ public final class PhotoReviewViewModel {
     /// Metadata and local thumbnails for the photos taken on `day`, sorted by capture time and id.
     /// Missing times/dimensions are surfaced as nil, never guessed.
     public func replacementCandidates(for day: EventCalendarDay) async -> [ReviewReplacementCandidate] {
+        let generation = wipeGeneration
         guard ensureAuthorizedAccess(), didLoadAuthorized else { return [] }
         let timeZone = clock.currentTimeZone()
         let dayAssets = (cachedAssetsByDay[day] ?? [])
@@ -260,9 +327,10 @@ public final class PhotoReviewViewModel {
             let data: Data?
             switch await loadThumbnailIfAuthorized(
                 forLocalIdentifier: asset.localIdentifier,
-                targetPixelSize: Self.replacementThumbnailPixelSize
+                targetPixelSize: Self.replacementThumbnailPixelSize,
+                generation: generation
             ) {
-            case .unauthorized:
+            case .unauthorized, .stale:
                 return []
             case .loaded(let loaded):
                 data = loaded
@@ -286,8 +354,10 @@ public final class PhotoReviewViewModel {
 
     @discardableResult
     public func replacePhoto(for day: EventCalendarDay, withLocalIdentifier localIdentifier: String) async -> Bool {
+        let generation = wipeGeneration
         guard ensureAuthorizedAccess(), didLoadAuthorized else { return false }
         guard !hiddenDays.contains(day), let activeStore = ensureStore() else { return false }
+        let expectedWipeEpoch = currentWipeEpoch(from: activeStore)
         let dayAssets = cachedAssetsByDay[day] ?? []
         guard dayAssets.contains(where: { $0.localIdentifier == localIdentifier }) else {
             errorMessage = "找不到这张照片，请改用其他照片"
@@ -301,7 +371,12 @@ public final class PhotoReviewViewModel {
             source: .userReplaced
         )
         do {
-            try activeStore.savePhotoRecommendation(recommendation)
+            try activeStore.savePhotoRecommendation(
+                recommendation,
+                expectedPrivacyWipeEpoch: expectedWipeEpoch
+            )
+        } catch TimelineStoreError.stalePrivacyWipeEpoch {
+            return false
         } catch {
             errorMessage = "未能保存照片替换，请重试"
             return false
@@ -309,13 +384,15 @@ public final class PhotoReviewViewModel {
         let data: Data?
         switch await loadThumbnailIfAuthorized(
             forLocalIdentifier: localIdentifier,
-            targetPixelSize: Self.displayThumbnailPixelSize
+            targetPixelSize: Self.displayThumbnailPixelSize,
+            generation: generation
         ) {
-        case .unauthorized:
+        case .unauthorized, .stale:
             return false
         case .loaded(let loaded):
             data = loaded
         }
+        guard !Task.isCancelled, generation == wipeGeneration else { return false }
         recommendations[day] = recommendation
         if let previousIdentifier, previousIdentifier != localIdentifier {
             thumbnails[previousIdentifier] = nil
@@ -508,18 +585,26 @@ public final class PhotoReviewViewModel {
         dayCards[index] = PhotoReviewDayCard(day: card.day, entries: card.entries, photoState: state)
     }
 
-    /// Loads a thumbnail through the library boundary and re-checks authorization afterwards so a
-    /// revocation during loading clears cached state instead of keeping photo data in memory.
+    /// Loads a thumbnail through the library boundary and re-checks authorization and wipe generation
+    /// afterwards so a revocation or privacy wipe during loading clears cached state instead of
+    /// keeping photo data in memory.
     private func loadThumbnailIfAuthorized(
         forLocalIdentifier localIdentifier: String,
-        targetPixelSize: Int
+        targetPixelSize: Int,
+        generation: Int
     ) async -> ThumbnailLoadOutcome {
         let data = try? await photoLibrary.loadThumbnailData(
             forLocalIdentifier: localIdentifier,
             targetPixelSize: targetPixelSize
         )
+        guard !Task.isCancelled, generation == wipeGeneration else { return .stale }
         guard ensureAuthorizedAccess() else { return .unauthorized }
         return .loaded(data)
+    }
+
+    private func currentWipeEpoch(from activeStore: any PhotoReviewStore) -> Int64? {
+        guard let privacyStore = activeStore as? any PrivacyControlStore else { return nil }
+        return try? privacyStore.fetchPrivacyWipeEpoch()
     }
 
     private func ensureStore() -> (any PhotoReviewStore)? {

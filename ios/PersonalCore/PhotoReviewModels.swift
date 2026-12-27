@@ -178,10 +178,20 @@ public struct PhotoRecommendation: Sendable, Equatable, Hashable {
 public protocol PhotoRecommendationStore: Sendable {
     func fetchPhotoRecommendations() throws -> [PhotoRecommendation]
     func savePhotoRecommendation(_ recommendation: PhotoRecommendation) throws
+    func savePhotoRecommendation(_ recommendation: PhotoRecommendation, expectedPrivacyWipeEpoch: Int64?) throws
     func fetchHiddenPhotoDays() throws -> Set<EventCalendarDay>
     func hidePhotoDay(_ day: EventCalendarDay) throws
     /// Clears every cached photo identifier and reason. Hidden-day flags carry no photo data and remain.
     func clearPhotoRecommendationCache() throws
+}
+
+public extension PhotoRecommendationStore {
+    func savePhotoRecommendation(
+        _ recommendation: PhotoRecommendation,
+        expectedPrivacyWipeEpoch: Int64?
+    ) throws {
+        try savePhotoRecommendation(recommendation)
+    }
 }
 
 /// Combined local archive seam used by the review page.

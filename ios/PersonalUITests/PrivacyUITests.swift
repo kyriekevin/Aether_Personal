@@ -31,16 +31,19 @@ final class PrivacyUITests: XCTestCase {
     @MainActor
     private func makeApp(
         resetStore: Bool = false,
-        importExternalPackage: Bool = false
+        importExternalPackage: Bool = false,
+        useDebugExportDir: Bool = true
     ) -> XCUIApplication {
         let app = XCUIApplication()
         var args: [String] = [
             "--personal-store-path", storePath,
             "--personal-share-queue-path", queuePath,
-            "--personal-privacy-export-dir", exportDir.path,
             "--personal-fixed-clock", "2026-12-26T12:34:00+08:00",
             "--personal-fixed-tz", "Asia/Shanghai"
         ]
+        if useDebugExportDir {
+            args.append(contentsOf: ["--personal-privacy-export-dir", exportDir.path])
+        }
         if resetStore {
             args.append("--personal-reset-store")
         }
@@ -254,10 +257,12 @@ final class PrivacyUITests: XCTestCase {
         assertTouchTarget(confirmBtn, named: "privacy.preview.confirmButton")
         confirmBtn.tap()
 
-        // Verify immediate zero counts on "我的"
+        // Verify immediate zero counts on "我的" (own, imported AND derived)
+        let derivedTotal = anyElement("privacy.inventory.derivedTotal", in: app)
         scrollToElement(ownTotal, in: app, direction: .down, maxSwipes: 14)
         XCTAssertEqual(ownTotal.value as? String, "0", "Own count must immediately become 0 after confirmed wipe")
         XCTAssertEqual(importedTotal.value as? String, "0", "Imported count must immediately become 0 after confirmed wipe")
+        XCTAssertEqual(derivedTotal.value as? String, "0", "Derived count must immediately become 0 after confirmed wipe (no saved-links-index bounce-back)")
         saveScreenshot("ac4_05_after_confirm_zero")
 
         // Cold restart -> verify Timeline empty, Spaces empty & search returns 0, "我的" counts = 0
@@ -285,15 +290,96 @@ final class PrivacyUITests: XCTestCase {
         XCTAssertEqual(relaunched.buttons.matching(identifier: "spaces.search.hit").count, 0)
         saveScreenshot("ac4_07_cold_restart_spaces_empty")
 
-        // Return & check "我的" counts still 0
+        // Return & check "我的" counts still 0 (own, imported AND derived)
         relaunched.navigationBars.buttons.element(boundBy: 0).tap()
         openPrivacyScreen(in: relaunched)
         XCTAssertEqual(anyElement("privacy.inventory.ownTotal", in: relaunched).value as? String, "0")
         XCTAssertEqual(anyElement("privacy.inventory.importedTotal", in: relaunched).value as? String, "0")
+        XCTAssertEqual(anyElement("privacy.inventory.derivedTotal", in: relaunched).value as? String, "0")
 
         // Verify external fixture file SHA-256 is 100% unchanged!
         let externalHashAfter = sha256Hex(try Data(contentsOf: externalPackageURL))
         XCTAssertEqual(externalHashAfter, externalHashBefore, "Local deletion must NEVER modify the external fixture file")
+    }
+
+    // Real system .fileExporter sheet verification (without --personal-privacy-export-dir):
+    // Tapping export presents the real iOS Files export sheet and cancelling dismisses cleanly
+    // without losing any local data.
+    @MainActor
+    func testFileExporterPresentsAndCancelsCleanlyWithoutDataLoss() throws {
+        _ = try copyBundledExternalFixture()
+        let app = makeApp(resetStore: true, importExternalPackage: true, useDebugExportDir: false)
+        app.launch()
+
+        saveOwnNote("系统文件导出测试记录：拿铁 32 元", in: app)
+        openPrivacyScreen(in: app)
+
+        let ownTotal = anyElement("privacy.inventory.ownTotal", in: app)
+        let importedTotal = anyElement("privacy.inventory.importedTotal", in: app)
+        XCTAssertTrue(ownTotal.waitForExistence(timeout: 5))
+        XCTAssertTrue(importedTotal.waitForExistence(timeout: 5))
+        let ownBefore = ownTotal.value as? String
+        let importedBefore = importedTotal.value as? String
+        XCTAssertNotEqual(ownBefore, "0")
+        XCTAssertNotEqual(importedBefore, "0")
+
+        let exportButton = app.buttons["privacy.exportButton"]
+        scrollToElement(exportButton, in: app, maxSwipes: 14)
+        assertTouchTarget(exportButton, named: "privacy.exportButton")
+        exportButton.tap()
+
+        // Wait for the real system UIDocumentPickerViewController (.fileExporter) sheet to present
+        // over "我的", then dismiss it cleanly via its Cancel/Close button (or interactive swipe-down).
+        let cancelCandidates: [XCUIElement] = [
+            app.buttons["取消"],
+            app.buttons["Cancel"],
+            app.navigationBars.buttons["取消"],
+            app.navigationBars.buttons["Cancel"],
+            app.buttons["关闭"],
+            app.buttons["Close"],
+            app.navigationBars.buttons["关闭"],
+            app.navigationBars.buttons["Close"]
+        ]
+        var presented = false
+        var dismissButton: XCUIElement?
+        let deadline = Date().addingTimeInterval(10.0)
+        while Date() < deadline {
+            if let found = cancelCandidates.first(where: { $0.exists && $0.isHittable }) {
+                presented = true
+                dismissButton = found
+                break
+            }
+            if !app.navigationBars["我的"].isHittable {
+                presented = true
+                if let anyCancel = cancelCandidates.first(where: { $0.exists }) {
+                    dismissButton = anyCancel
+                    break
+                }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTAssertTrue(presented, "Tapping privacy.exportButton must present the real system .fileExporter sheet")
+        saveScreenshot("ac4_00_real_file_exporter_sheet")
+
+        if let dismissButton, dismissButton.isHittable {
+            dismissButton.tap()
+        } else {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+
+        // Verify we return cleanly to "我的" with zero data loss and no error banner
+        let navBarBack = app.navigationBars["我的"]
+        let backDeadline = Date().addingTimeInterval(8.0)
+        while Date() < backDeadline && !navBarBack.isHittable {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTAssertTrue(navBarBack.isHittable, "Dismissing system .fileExporter must return cleanly to 我的")
+        XCTAssertFalse(anyElement("privacy.exportError", in: app).exists)
+        scrollToElement(ownTotal, in: app, direction: .down, maxSwipes: 14)
+        XCTAssertEqual(ownTotal.value as? String, ownBefore, "Canceling system .fileExporter must not lose own data")
+        XCTAssertEqual(importedTotal.value as? String, importedBefore, "Canceling system .fileExporter must not lose imported data")
     }
 
     // AX Large Text Light Mode

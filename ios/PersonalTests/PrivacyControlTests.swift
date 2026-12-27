@@ -1,7 +1,9 @@
 import XCTest
 import CryptoKit
 import SQLite3
+import UniformTypeIdentifiers
 import PersonalCore
+@testable import Personal
 
 private struct PrivacyFixedClock: TimelineClock {
     let date: Date
@@ -79,6 +81,141 @@ private final class GatedDelayedNoteParseChannel: NoteParseChannel, @unchecked S
                     evidenceSpan: span
                 )
             ]
+        )
+    }
+}
+
+/// Suspensible photo library used to verify PA-21 stale-response protection:
+/// a photo recommendation starts BEFORE confirmed wipe and finishes AFTER wipe.
+private final class GatedDelayedPhotoLibrary: PhotoLibraryProviding, @unchecked Sendable {
+    private let assets: [PhotoAssetCandidate]
+    private let lock = NSLock()
+    private var startedContinuation: CheckedContinuation<Void, Never>?
+    private var releaseContinuations: [CheckedContinuation<Void, Never>] = []
+    private var didStart = false
+    private var didRelease = false
+
+    init(assets: [PhotoAssetCandidate]) {
+        self.assets = assets
+    }
+
+    func authorizationState() -> PhotoAuthorizationState { .authorized }
+    func requestAuthorization() async -> PhotoAuthorizationState { .authorized }
+    func fetchPhotoCandidates() async throws -> [PhotoAssetCandidate] { assets }
+
+    func waitUntilThumbnailStarted() async {
+        await withCheckedContinuation { cont in
+            let alreadyStarted = lock.withLock {
+                if didStart { return true }
+                startedContinuation = cont
+                return false
+            }
+            if alreadyStarted { cont.resume() }
+        }
+    }
+
+    func releaseThumbnail() {
+        let conts: [CheckedContinuation<Void, Never>] = lock.withLock {
+            didRelease = true
+            let pending = releaseContinuations
+            releaseContinuations.removeAll()
+            return pending
+        }
+        for cont in conts {
+            cont.resume()
+        }
+    }
+
+    func loadThumbnailData(forLocalIdentifier localIdentifier: String, targetPixelSize: Int) async throws -> Data? {
+        let startCont: CheckedContinuation<Void, Never>? = lock.withLock {
+            didStart = true
+            let c = startedContinuation
+            startedContinuation = nil
+            return c
+        }
+        startCont?.resume()
+
+        await withCheckedContinuation { cont in
+            let alreadyReleased = lock.withLock {
+                if didRelease { return true }
+                releaseContinuations.append(cont)
+                return false
+            }
+            if alreadyReleased { cont.resume() }
+        }
+        return Data([0xFF, 0xD8, 0xFF, 0xD9])
+    }
+}
+
+/// Suspensible screenshot OCR recognizer used to verify PA-21 stale-response protection:
+/// an OCR task starts BEFORE confirmed wipe and finishes AFTER reset/wipe.
+private final class GatedDelayedScreenshotRecognizer: ScreenshotRecognizer, @unchecked Sendable {
+    private let lock = NSLock()
+    private var startedContinuation: CheckedContinuation<Void, Never>?
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+    private var didStart = false
+    private var didRelease = false
+
+    func waitUntilStarted() async {
+        await withCheckedContinuation { cont in
+            let alreadyStarted = lock.withLock {
+                if didStart { return true }
+                startedContinuation = cont
+                return false
+            }
+            if alreadyStarted { cont.resume() }
+        }
+    }
+
+    func releaseRecognition() {
+        let cont: CheckedContinuation<Void, Never>? = lock.withLock {
+            didRelease = true
+            let c = releaseContinuation
+            releaseContinuation = nil
+            return c
+        }
+        cont?.resume()
+    }
+
+    func recognize(imageData: Data) async throws -> ScreenshotRecognitionResult {
+        let startCont: CheckedContinuation<Void, Never>? = lock.withLock {
+            didStart = true
+            let c = startedContinuation
+            startedContinuation = nil
+            return c
+        }
+        startCont?.resume()
+
+        await withCheckedContinuation { cont in
+            let alreadyReleased = lock.withLock {
+                if didRelease { return true }
+                releaseContinuation = cont
+                return false
+            }
+            if alreadyReleased { cont.resume() }
+        }
+
+        let sha = VisionReceiptRecognizer.sha256Hex(of: imageData)
+        let candidate = ScreenshotAmountCandidate(
+            id: "cand-128",
+            amountCents: 12800,
+            label: "实付",
+            role: .actualPaid,
+            isRecommendedActual: true,
+            observationId: "obs-1",
+            boundingBox: NormalizedBoundingBox(x: 0.1, y: 0.1, width: 0.4, height: 0.1),
+            confidence: 0.99,
+            matchedText: "实付 ¥128.00"
+        )
+        return ScreenshotRecognitionResult(
+            contentSha256: sha,
+            status: .recognized,
+            sharpnessScore: 100.0,
+            observations: [],
+            candidates: [candidate],
+            recommendedCandidate: candidate,
+            ignoredInstructionSnippets: [],
+            uncertainReason: nil
         )
     }
 }
@@ -407,7 +544,41 @@ final class PrivacyControlTests: XCTestCase {
         XCTAssertEqual(decoded.screenshotExtractions.count, 1)
         XCTAssertEqual(decoded.photoReviewOverrides.hiddenDays, ["2026-12-24"])
         XCTAssertEqual(decoded.photoReviewOverrides.userReplacedRecommendations.map(\.photoLocalIdentifier), ["USER-REPLACED-PHOTO-ID"])
-        XCTAssertEqual(decoded.registeredModules.count, PrivacyDataRegistry.allModules.count)
+        let expectedRegisteredModuleIds: Set<String> = [
+            "captures",
+            "events",
+            "event_versions",
+            "receipts",
+            "local_results",
+            "local_result_receipts",
+            "local_result_receipt_items",
+            "quick_coffee_logs",
+            "matters",
+            "matter_history",
+            "spend_candidate_links",
+            "saved_links",
+            "saved_link_excerpts",
+            "saved_link_requests",
+            "screenshot_extractions",
+            "places",
+            "photo_hidden_days",
+            "space_sources",
+            "space_entries",
+            "space_search_index",
+            "note_parse_requests",
+            "note_parse_candidates",
+            "photo_recommendations",
+            "privacy_meta",
+            "screenshots_attachments",
+            "share_handoff_queue"
+        ]
+        XCTAssertEqual(Set(decoded.registeredModules.map(\.id)), expectedRegisteredModuleIds)
+        XCTAssertEqual(decoded.registeredModules.count, expectedRegisteredModuleIds.count)
+        let photoModule = try XCTUnwrap(decoded.registeredModules.first { $0.id == "photo_recommendations" })
+        XCTAssertEqual(
+            Set(photoModule.deletionScopes),
+            Set([.importedSourcesAndCaches, .ownPersonalData, .allLocalData])
+        )
     }
 
     // MARK: - AC2: Cancel leaves counts untouched; confirm clears all + cold restart = 0 + stale response rejected + external fixture unchanged
@@ -616,10 +787,11 @@ final class PrivacyControlTests: XCTestCase {
 
     // MARK: - Free-Exploration Counterexample: Selective Scope Deletion Preserves Out-of-Scope Data Across Restart
 
+    @MainActor
     func testFreeExploration_SelectiveScopeDeletionPreservesOutOfScopeDataAcrossRestart() throws {
-        // Part A: Clear importedSourcesAndCaches -> own notes, results, protected screenshot files,
-        // saved links, places, matters, coffee & pending handoffs remain intact; spend link detached;
-        // imported spaces, search index, parse cache & photo cache cleared.
+        // Part A: Clear importedSourcesAndCaches -> own notes, results, user_replaced photo overrides,
+        // protected screenshot files, saved links, places, matters, coffee & pending handoffs remain intact;
+        // spend link detached; imported spaces, search index, parse cache & automatic photo cache cleared.
         let fileA = "selective-imported.sqlite"
         let storeA = try makeStore(fileName: fileA)
         let queueA = makeShareQueue(name: "queue-a")
@@ -641,15 +813,42 @@ final class PrivacyControlTests: XCTestCase {
         )
         _ = try storeA.saveParseOutcome(receipt: parseReceipt, candidates: [], expectedBasis: nil)
 
+        // Preview for importedSourcesAndCaches MUST count only automatic photo cache (1), not user_replaced (1)!
+        let previewA = try storeA.previewDeletion(scope: .importedSourcesAndCaches, shareQueue: queueA)
+        let photoCacheImpact = try XCTUnwrap(previewA.affectedItems.first { $0.id == "derived.photo_cache" })
+        XCTAssertEqual(photoCacheImpact.count, 1, "Preview must count ONLY automatic photo cache, excluding own user_replaced overrides")
+
+        // Verify SpacesViewModel search keeps surviving local hits after partial wipe
+        let spacesVM = SpacesViewModel(store: storeA, clock: makeClock())
+        XCTAssertTrue(spacesVM.loadSources())
+        spacesVM.searchQuery = "午饭"
+        XCTAssertTrue(spacesVM.searchHits.contains {
+            if case .localEntry = $0 { return true }
+            return false
+        })
+
         let wipeA = try storeA.confirmDeletion(scope: .importedSourcesAndCaches, shareQueue: queueA)
         XCTAssertEqual(wipeA.newWipeEpoch, 1)
+
+        XCTAssertTrue(spacesVM.loadSources())
+        XCTAssertTrue(spacesVM.sources.isEmpty)
+        XCTAssertEqual(spacesVM.searchHits.count, 1, "Surviving local timeline search hit must not be dropped on loadSources()")
+        if case .localEntry(let entry) = spacesVM.searchHits.first {
+            XCTAssertTrue(entry.rawText.contains("午饭"))
+        } else {
+            XCTFail("Expected surviving local timeline search hit")
+        }
 
         // Reopen cold
         let reopenedA = try makeStore(fileName: fileA)
         XCTAssertEqual(try reopenedA.fetchSources().count, 0)
         XCTAssertEqual(try reopenedA.searchSourceEntries(query: "外来").count, 0)
         XCTAssertEqual(try reopenedA.fetchParseReceipts(entryId: seededA.ownEntry1Id).count, 0)
-        XCTAssertEqual(try reopenedA.fetchPhotoRecommendations().count, 0)
+        // Own user_replaced photo override MUST SURVIVE while automatic photo cache is wiped!
+        let survivingPhotosA = try reopenedA.fetchPhotoRecommendations()
+        XCTAssertEqual(survivingPhotosA.count, 1)
+        XCTAssertEqual(survivingPhotosA.first?.photoLocalIdentifier, "USER-REPLACED-PHOTO-ID")
+        XCTAssertEqual(survivingPhotosA.first?.source, .userReplaced)
         // Spend link detached (not deleted!)
         let linksA = try reopenedA.fetchSpendCandidateLinks()
         XCTAssertEqual(linksA.count, 1)
@@ -662,6 +861,7 @@ final class PrivacyControlTests: XCTestCase {
         XCTAssertEqual(try reopenedA.fetchQuickCoffeeLogs().count, 1)
         XCTAssertEqual(try reopenedA.fetchSavedLinks().count, 1)
         XCTAssertEqual(try reopenedA.fetchPlaces().count, 1)
+        XCTAssertEqual(try reopenedA.fetchHiddenPhotoDays().count, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: seededA.protectedImageURL.path))
         XCTAssertEqual(try queueA.pendingFiles().count, 1)
 
@@ -686,8 +886,8 @@ final class PrivacyControlTests: XCTestCase {
         }
         XCTAssertEqual(try reopenedA.fetchParseReceipts(entryId: seededA.ownEntry1Id).count, 0)
 
-        // Part B: Clear ownPersonalData -> own tables, attachments & share queue cleared,
-        // WHILE imported external space source & search stay intact!
+        // Part B: Clear ownPersonalData -> own tables (including user_replaced photo override),
+        // attachments & share queue cleared, WHILE imported external space source, search & auto photo cache stay intact!
         let fileB = "selective-own.sqlite"
         let storeB = try makeStore(fileName: fileB)
         let queueB = makeShareQueue(name: "queue-b")
@@ -699,11 +899,332 @@ final class PrivacyControlTests: XCTestCase {
         XCTAssertEqual(try reopenedB.fetchEntries().count, 0)
         XCTAssertEqual(try reopenedB.fetchAllLocalResults().count, 0)
         XCTAssertEqual(try reopenedB.fetchPlaces().count, 0)
+        XCTAssertEqual(try reopenedB.fetchHiddenPhotoDays().count, 0)
+        let survivingPhotosB = try reopenedB.fetchPhotoRecommendations()
+        XCTAssertEqual(survivingPhotosB.map(\.photoLocalIdentifier), ["AUTO-CACHE-PHOTO-SECRET-ID"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: seededB.protectedImageURL.path))
         XCTAssertEqual(try queueB.pendingFiles().count, 0)
         // Imported external space stays untouched!
         XCTAssertEqual(try reopenedB.fetchSources().count, 1)
         XCTAssertEqual(try reopenedB.searchSourceEntries(query: "外来").count, 1)
+    }
+
+    // MARK: - Pre-commit SQLite Rollback vs Post-commit Partial Deletion Reporting
+
+    @MainActor
+    func testRollbackAndPostCommitPartialDeletionFailureReporting() throws {
+        // (a) Pre-commit SQLite WriteFaultInjector rollback leaves ALL rows & files untouched
+        let rollbackFile = "rollback-privacy.sqlite"
+        let seedStore = try makeStore(fileName: rollbackFile)
+        let rollbackQueue = makeShareQueue(name: "rollback-queue")
+        let extURL = tempDir.appendingPathComponent("rollback-ext.json")
+        let seeded = try seedComprehensiveOwnAndExternalData(
+            store: seedStore,
+            shareQueue: rollbackQueue,
+            externalFixtureURL: extURL
+        )
+        let inventoryBefore = try seedStore.fetchPrivacyInventory(shareQueue: rollbackQueue)
+
+        let faultStore = try makeStore(
+            fileName: rollbackFile,
+            faultInjector: WriteFaultInjector(remainingFailures: 1)
+        )
+        var callbackCount = 0
+        let rollbackVM = PrivacyViewModel(
+            store: faultStore,
+            shareQueue: rollbackQueue,
+            clock: makeClock(),
+            onDidConfirmDeletion: { _ in callbackCount += 1 }
+        )
+        XCTAssertNotNil(rollbackVM.beginDeletionPreview(scope: .allLocalData))
+        XCTAssertNil(rollbackVM.confirmActiveDeletion())
+        XCTAssertEqual(rollbackVM.deletionErrorMessage, "清除失败，原始数据未受影响，请重试")
+        XCTAssertNotNil(rollbackVM.activeDeletionPreview, "Pre-commit rollback keeps preview available for retry")
+        XCTAssertEqual(callbackCount, 0)
+        XCTAssertEqual(try seedStore.fetchPrivacyWipeEpoch(), 0)
+        XCTAssertEqual(try seedStore.fetchPrivacyInventory(shareQueue: rollbackQueue), inventoryBefore)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: seeded.protectedImageURL.path))
+
+        // (b) Post-commit file cleanup failure reports partial completion, dismisses stale preview,
+        // invokes onDidConfirmDeletion, and reloads live disk inventory!
+        let partialDir = tempDir.appendingPathComponent("partial-case", isDirectory: true)
+        try FileManager.default.createDirectory(at: partialDir, withIntermediateDirectories: true)
+        let partialStore = try SQLiteTimelineStore(
+            storageURL: partialDir.appendingPathComponent("partial.sqlite"),
+            clock: makeClock()
+        )
+        let partialQueue = makeShareQueue(name: "partial-queue")
+        let partialExt = tempDir.appendingPathComponent("partial-ext.json")
+        let partialSeeded = try seedComprehensiveOwnAndExternalData(
+            store: partialStore,
+            shareQueue: partialQueue,
+            externalFixtureURL: partialExt
+        )
+        let screenshotsDir = partialSeeded.protectedImageURL.deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: screenshotsDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: screenshotsDir.path)
+        }
+
+        var notifiedScopes: [PrivacyDeletionScope] = []
+        let partialVM = PrivacyViewModel(
+            store: partialStore,
+            shareQueue: partialQueue,
+            clock: makeClock(),
+            onDidConfirmDeletion: { scope in notifiedScopes.append(scope) }
+        )
+        XCTAssertTrue(partialVM.loadInventory())
+        XCTAssertNotNil(partialVM.beginDeletionPreview(scope: .allLocalData))
+        XCTAssertNil(partialVM.confirmActiveDeletion())
+        XCTAssertNil(partialVM.activeDeletionPreview, "Partial failure MUST dismiss stale preview")
+        XCTAssertEqual(
+            partialVM.deletionErrorMessage,
+            "部分完成：本机数据库记录已清除，但部分缓存或附件未能删除，已回读最新状态"
+        )
+        XCTAssertEqual(notifiedScopes, [.allLocalData], "Partial failure MUST still notify ViewModels to reload cleared DB state")
+        // Live disk state was reloaded: SQLite rows are 0 (wipe epoch advanced to 1), while leftover screenshot file is 1!
+        XCTAssertEqual(try partialStore.fetchPrivacyWipeEpoch(), 1)
+        XCTAssertEqual(try partialStore.fetchEntries().count, 0)
+        let liveInventory = try XCTUnwrap(partialVM.inventory)
+        XCTAssertEqual(liveInventory.ownCategories.first(where: { $0.id == "own.entries" })?.itemCount, 0)
+        XCTAssertEqual(liveInventory.ownCategories.first(where: { $0.id == "own.screenshot_files" })?.itemCount, 1)
+        XCTAssertEqual(liveInventory.importedSourceTotalCount, 0)
+    }
+
+    // MARK: - Share Index Non-Resurrection After Wipe
+
+    @MainActor
+    func testShareImporterDoesNotRecreateDeletedIndexAfterWipe() throws {
+        let store = try makeStore(fileName: "share-index-wipe.sqlite")
+        let queue = makeShareQueue(name: "share-index-wipe-queue")
+        let extURL = tempDir.appendingPathComponent("share-index-ext.json")
+        _ = try seedComprehensiveOwnAndExternalData(store: store, shareQueue: queue, externalFixtureURL: extURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: queue.indexURL.path))
+
+        let savedLinksVM = SavedLinksViewModel(store: store, queue: queue)
+        let privacyVM = PrivacyViewModel(
+            store: store,
+            shareQueue: queue,
+            clock: makeClock(),
+            onDidConfirmDeletion: { _ in
+                _ = savedLinksVM.loadLinks()
+            }
+        )
+        XCTAssertNotNil(privacyVM.beginDeletionPreview(scope: .allLocalData))
+        XCTAssertNotNil(privacyVM.confirmActiveDeletion())
+
+        // onDidConfirmDeletion ran savedLinksVM.loadLinks() BEFORE loadInventory():
+        // saved-links-index.json must NOT bounce back!
+        XCTAssertFalse(FileManager.default.fileExists(atPath: queue.indexURL.path))
+        XCTAssertEqual(privacyVM.inventory?.derivedCacheAndPendingTotalCount, 0)
+
+        // Simulate cold restart drain + foreground importPendingShares()
+        let reopened = try makeStore(fileName: "share-index-wipe.sqlite")
+        let relaunchedSavedLinksVM = SavedLinksViewModel(store: reopened, queue: queue)
+        XCTAssertTrue(relaunchedSavedLinksVM.loadLinks())
+        _ = relaunchedSavedLinksVM.importPendingShares()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: queue.indexURL.path))
+        let postRestartInventory = try reopened.fetchPrivacyInventory(shareQueue: queue)
+        XCTAssertEqual(postRestartInventory.ownPersonalTotalCount, 0)
+        XCTAssertEqual(postRestartInventory.importedSourceTotalCount, 0)
+        XCTAssertEqual(postRestartInventory.derivedCacheAndPendingTotalCount, 0)
+    }
+
+    // MARK: - Stale Async Guards for PhotoReviewViewModel & ScreenshotViewModel
+
+    @MainActor
+    func testStalePreWipePhotoRecommendationAndOCRTasksCannotResurrectState() async throws {
+        let store = try makeStore(fileName: "stale-async-guards.sqlite")
+        let day = EventCalendarDay(year: 2026, month: 12, day: 26)
+        _ = try store.saveCapture(
+            rawText: "今天拍了两张照片准备回顾",
+            requestId: "stale-photo-note",
+            occurrence: .instant(fixedDate)
+        )
+
+        // Two assets on the same day so PhotoRecommendationEngine calls loadThumbnailData (sharpness tie-break)
+        let photoAssets = [
+            PhotoAssetCandidate(localIdentifier: "PHOTO-A", creationDate: fixedDate, pixelWidth: 1000, pixelHeight: 1000),
+            PhotoAssetCandidate(localIdentifier: "PHOTO-B", creationDate: fixedDate, pixelWidth: 1000, pixelHeight: 1000)
+        ]
+        let delayedLibrary = GatedDelayedPhotoLibrary(assets: photoAssets)
+        let photoVM = PhotoReviewViewModel(store: store, photoLibrary: delayedLibrary, clock: makeClock())
+        let reviewLoaded = await photoVM.loadReview()
+        XCTAssertTrue(reviewLoaded)
+        XCTAssertFalse(photoVM.dayCards.isEmpty)
+
+        // Start photo recommendation generation BEFORE wipe
+        let inFlightPhotoTask = Task { @MainActor in
+            await photoVM.generateRecommendationIfNeeded(for: day)
+        }
+        await delayedLibrary.waitUntilThumbnailStarted()
+
+        // Start screenshot OCR task BEFORE wipe
+        let timelineVM = TimelineViewModel(store: store, clock: makeClock())
+        let delayedRecognizer = GatedDelayedScreenshotRecognizer()
+        let screenshotVM = ScreenshotViewModel(
+            timelineViewModel: timelineVM,
+            store: store,
+            recognizer: delayedRecognizer
+        )
+        let sampleImage = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x10, 0x20, 0x30])
+        let inFlightOCRTask = Task { @MainActor in
+            await screenshotVM.processSelectedImageData(sampleImage)
+        }
+        await delayedRecognizer.waitUntilStarted()
+        XCTAssertEqual(screenshotVM.phase, .recognizing)
+
+        // Confirm privacy wipe while BOTH tasks are in-flight
+        let privacyVM = PrivacyViewModel(
+            store: store,
+            clock: makeClock(),
+            onDidConfirmDeletion: { _ in
+                photoVM.resetAfterPrivacyWipe()
+                screenshotVM.resetSession()
+                _ = screenshotVM.loadExtractions()
+            }
+        )
+        XCTAssertNotNil(privacyVM.beginDeletionPreview(scope: .allLocalData))
+        XCTAssertNotNil(privacyVM.confirmActiveDeletion())
+        XCTAssertEqual(try store.fetchPrivacyWipeEpoch(), 1)
+
+        // Release BOTH delayed async operations AFTER wipe
+        delayedLibrary.releaseThumbnail()
+        delayedRecognizer.releaseRecognition()
+        await inFlightPhotoTask.value
+        await inFlightOCRTask.value
+
+        // Neither PhotoReviewViewModel nor ScreenshotViewModel nor SQLite may be resurrected!
+        XCTAssertTrue(photoVM.dayCards.isEmpty, "Pre-wipe in-flight photo recommendation must NOT repopulate dayCards")
+        XCTAssertTrue(try store.fetchPhotoRecommendations().isEmpty, "Pre-wipe photo recommendation must NOT persist into SQLite")
+        XCTAssertEqual(screenshotVM.phase, .idle, "Pre-wipe in-flight OCR must NOT resurrect reviewCandidates phase")
+        XCTAssertNil(screenshotVM.currentImageData)
+        XCTAssertNil(screenshotVM.selectedCandidateId)
+        XCTAssertTrue(try store.fetchAllScreenshotExtractions().isEmpty)
+
+        // Direct store-level stale epoch guard on savePhotoRecommendation must also reject pre-wipe epoch=0
+        let staleRec = PhotoRecommendation(
+            day: day,
+            photoLocalIdentifier: "PHOTO-A",
+            reason: .sharpest,
+            source: .automatic
+        )
+        XCTAssertThrowsError(
+            try store.savePhotoRecommendation(staleRec, expectedPrivacyWipeEpoch: 0)
+        ) { error in
+            XCTAssertEqual(error as? TimelineStoreError, .stalePrivacyWipeEpoch)
+        }
+        XCTAssertTrue(try store.fetchPhotoRecommendations().isEmpty)
+    }
+
+    // MARK: - Real .fileExporter Path: Payload, PersonalArchiveDocument, Completion, Cancel & Failure
+
+    @MainActor
+    func testFileExporterPayloadDocumentCompletionCancelAndFailure() throws {
+        let store = try makeStore(fileName: "file-exporter-path.sqlite")
+        let shareQueue = makeShareQueue(name: "file-exporter-queue")
+        let extURL = tempDir.appendingPathComponent("file-exporter-ext.json")
+        _ = try seedComprehensiveOwnAndExternalData(store: store, shareQueue: shareQueue, externalFixtureURL: extURL)
+
+        let entriesBefore = try store.fetchEntries()
+        // Deliberately do NOT call loadInventory() first to verify excludedImportedSourceCount comes
+        // directly from the store snapshot, not from a raw "imported.sources" string lookup on inventory.
+        let privacyVM = PrivacyViewModel(store: store, shareQueue: shareQueue, clock: makeClock())
+        XCTAssertNil(privacyVM.inventory)
+
+        let payload = try XCTUnwrap(privacyVM.prepareExportPayload())
+        XCTAssertEqual(payload.excludedImportedSourceCount, 1)
+        XCTAssertEqual(payload.archive.schemaVersion, PersonalArchiveExport.currentSchemaVersion)
+        XCTAssertEqual(payload.archive.completeness, "complete")
+
+        // Verify PersonalArchiveDocument encodes valid complete JSON via FileWrapper
+        XCTAssertEqual(PersonalArchiveDocument.readableContentTypes, [.json])
+        let document = PersonalArchiveDocument(data: payload.data)
+        let wrapper = document.makeFileWrapper()
+        let wrappedData = try XCTUnwrap(wrapper.regularFileContents)
+        XCTAssertEqual(wrappedData, payload.data)
+        let decoded = try JSONDecoder().decode(PersonalArchiveExport.self, from: wrappedData)
+        XCTAssertEqual(decoded.entries.count, 3)
+        let wrappedText = try XCTUnwrap(String(data: wrappedData, encoding: .utf8))
+        XCTAssertFalse(wrappedText.contains("外来绝密正文-EXTERNAL-SECRET-BODY-9981"))
+
+        // 1. Success completion
+        let exportedURL = tempDir.appendingPathComponent("user-chosen-export.json")
+        privacyVM.recordFileExporterCompletion(result: .success(exportedURL), payload: payload)
+        let receipt = try XCTUnwrap(privacyVM.lastExportReceipt)
+        XCTAssertEqual(receipt.excludedImportedSourceCount, 1)
+        XCTAssertEqual(receipt.ownEntryCount, 3)
+        XCTAssertEqual(receipt.byteCount, payload.data.count)
+        XCTAssertEqual(receipt.destinationFileName, "user-chosen-export.json")
+        XCTAssertNil(privacyVM.exportErrorMessage)
+        XCTAssertTrue(privacyVM.statusBannerMessage?.contains("已排除 1 个外来来源") == true)
+
+        // 2. User cancel (NSCocoaErrorDomain + NSUserCancelledError)
+        let cocoaCancel = NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError)
+        privacyVM.recordFileExporterCompletion(result: .failure(cocoaCancel), payload: payload)
+        XCTAssertEqual(privacyVM.statusBannerMessage, "已取消导出，原始数据未受影响")
+        XCTAssertNil(privacyVM.exportErrorMessage)
+        XCTAssertEqual(try store.fetchEntries(), entriesBefore)
+
+        // 3. Same numeric code under a NON-Cocoa domain MUST be treated as export failure, not user cancel
+        let nonCocoaSameCode = NSError(domain: "NonCocoaErrorDomain", code: NSUserCancelledError)
+        privacyVM.recordFileExporterCompletion(result: .failure(nonCocoaSameCode), payload: payload)
+        XCTAssertEqual(privacyVM.exportErrorMessage, "导出文件保存失败，原始数据未受影响，请重试")
+        XCTAssertNil(privacyVM.statusBannerMessage)
+        XCTAssertEqual(try store.fetchEntries(), entriesBefore)
+
+        // 4. Genuine export write failure preserves all original rows
+        let writeFailure = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)
+        privacyVM.recordFileExporterCompletion(result: .failure(writeFailure), payload: payload)
+        XCTAssertEqual(privacyVM.exportErrorMessage, "导出文件保存失败，原始数据未受影响，请重试")
+        XCTAssertNil(privacyVM.statusBannerMessage)
+        XCTAssertEqual(try store.fetchEntries(), entriesBefore)
+    }
+
+    // MARK: - Unregistered Table Disclosed in Preview & Blocks All-Local Wipe
+
+    @MainActor
+    func testUnregisteredTableDisclosedInPreviewAndBlocksAllLocalDeletion() throws {
+        let fileName = "unregistered-delete.sqlite"
+        let store = try makeStore(fileName: fileName)
+        let shareQueue = makeShareQueue(name: "unregistered-delete-queue")
+        let extURL = tempDir.appendingPathComponent("unregistered-delete-ext.json")
+        _ = try seedComprehensiveOwnAndExternalData(store: store, shareQueue: shareQueue, externalFixtureURL: extURL)
+        let entriesBefore = try store.fetchEntries()
+
+        var rawDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(tempDir.appendingPathComponent(fileName).path, &rawDB), SQLITE_OK)
+        defer { if let rawDB { sqlite3_close(rawDB) } }
+        var errMsg: UnsafeMutablePointer<CChar>?
+        let rc = sqlite3_exec(
+            rawDB,
+            "CREATE TABLE future_unregistered_module (id TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL);",
+            nil,
+            nil,
+            &errMsg
+        )
+        if let errMsg { sqlite3_free(errMsg) }
+        XCTAssertEqual(rc, SQLITE_OK)
+
+        let preview = try store.previewDeletion(scope: .allLocalData, shareQueue: shareQueue)
+        XCTAssertTrue(preview.hasUnregisteredTables)
+        XCTAssertEqual(preview.unregisteredTables, ["future_unregistered_module"])
+        XCTAssertTrue(preview.preservedSummary.contains("future_unregistered_module"))
+
+        XCTAssertThrowsError(try store.confirmDeletion(scope: .allLocalData, shareQueue: shareQueue)) { error in
+            XCTAssertEqual(error as? TimelineStoreError, .unregisteredPrivacyData(["future_unregistered_module"]))
+        }
+
+        let privacyVM = PrivacyViewModel(store: store, shareQueue: shareQueue, clock: makeClock())
+        let vmPreview = try XCTUnwrap(privacyVM.beginDeletionPreview(scope: .allLocalData))
+        XCTAssertEqual(vmPreview.unregisteredTables, ["future_unregistered_module"])
+        XCTAssertNil(privacyVM.confirmActiveDeletion())
+        XCTAssertEqual(
+            privacyVM.deletionErrorMessage,
+            "发现未登记的数据类型（future_unregistered_module），禁止宣称完整清除全部本机数据"
+        )
+        XCTAssertEqual(try store.fetchPrivacyWipeEpoch(), 0)
+        XCTAssertEqual(try store.fetchEntries(), entriesBefore)
     }
 
     // MARK: - Legacy Archive Migration

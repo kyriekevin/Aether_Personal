@@ -140,18 +140,38 @@ struct PersonalApp: App {
             storeFactory: makeStore,
             shareQueue: shareQueue,
             clock: clock,
-            onDidConfirmDeletion: { _ in
-                noteParseVM.clearAllInMemoryState()
-                _ = vm.loadEntries()
-                _ = spacesVM.loadSources()
-                _ = savedLinksVM.loadLinks()
-                photoReviewVM.resetAfterPrivacyWipe()
-                _ = quickCoffeeVM.loadLogs()
-                _ = matterVM.loadMatters()
-                _ = spendVM.reload()
-                screenshotVM.resetSession()
-                _ = screenshotVM.loadExtractions()
-                _ = placesVM.loadPlaces()
+            onDidConfirmDeletion: { scope in
+                switch scope {
+                case .importedSourcesAndCaches:
+                    noteParseVM.clearAllInMemoryState()
+                    _ = spacesVM.loadSources()
+                    photoReviewVM.resetAfterPrivacyWipe()
+                    _ = spendVM.reload()
+                case .ownPersonalData:
+                    noteParseVM.clearAllInMemoryState()
+                    _ = vm.loadEntries()
+                    spacesVM.performSearch()
+                    _ = savedLinksVM.loadLinks()
+                    photoReviewVM.resetAfterPrivacyWipe()
+                    _ = quickCoffeeVM.loadLogs()
+                    _ = matterVM.loadMatters()
+                    _ = spendVM.reload()
+                    screenshotVM.resetSession()
+                    _ = screenshotVM.loadExtractions()
+                    _ = placesVM.loadPlaces()
+                case .allLocalData:
+                    noteParseVM.clearAllInMemoryState()
+                    _ = vm.loadEntries()
+                    _ = spacesVM.loadSources()
+                    _ = savedLinksVM.loadLinks()
+                    photoReviewVM.resetAfterPrivacyWipe()
+                    _ = quickCoffeeVM.loadLogs()
+                    _ = matterVM.loadMatters()
+                    _ = spendVM.reload()
+                    screenshotVM.resetSession()
+                    _ = screenshotVM.loadExtractions()
+                    _ = placesVM.loadPlaces()
+                }
             }
         )
         privacyVM.loadInventory()

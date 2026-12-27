@@ -52,7 +52,7 @@ public final class PrivacyViewModel {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = clock.currentTimeZone()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        return "personal-archive-v1-\(formatter.string(from: clock.now())).json"
+        return "personal-archive-v\(PersonalArchiveExport.currentSchemaVersion)-\(formatter.string(from: clock.now())).json"
     }
 
     @discardableResult
@@ -73,7 +73,7 @@ public final class PrivacyViewModel {
 
     /// Prepares the validated personal archive JSON payload for `.fileExporter`.
     /// Refuses to produce a complete archive if any unregistered SQLite table exists (AC3).
-    public func prepareExportPayload() -> (archive: PersonalArchiveExport, data: Data)? {
+    public func prepareExportPayload() -> PersonalArchiveExportPayload? {
         exportErrorMessage = nil
         statusBannerMessage = nil
         guard let activeStore = ensureStore() else {
@@ -92,19 +92,17 @@ public final class PrivacyViewModel {
     /// Records the completion result of `.fileExporter`.
     public func recordFileExporterCompletion(
         result: Result<URL, Error>,
-        archive: PersonalArchiveExport?,
-        byteCount: Int
+        payload: PersonalArchiveExportPayload?
     ) {
         switch result {
         case .success(let url):
-            let excludedCount = inventory?.importedCategories.first(where: { $0.id == "imported.sources" })?.itemCount ?? 0
             let receipt = PersonalExportReceipt(
-                schemaVersion: archive?.schemaVersion ?? PersonalArchiveExport.currentSchemaVersion,
+                schemaVersion: payload?.archive.schemaVersion ?? PersonalArchiveExport.currentSchemaVersion,
                 exportedAt: clock.now(),
-                ownEntryCount: archive?.entries.count ?? 0,
-                totalOwnRecordCount: archive?.totalOwnRecordCount ?? 0,
-                excludedImportedSourceCount: excludedCount,
-                byteCount: byteCount,
+                ownEntryCount: payload?.archive.entries.count ?? 0,
+                totalOwnRecordCount: payload?.archive.totalOwnRecordCount ?? 0,
+                excludedImportedSourceCount: payload?.excludedImportedSourceCount ?? 0,
+                byteCount: payload?.data.count ?? 0,
                 destinationFileName: url.lastPathComponent
             )
             lastExportReceipt = receipt
@@ -112,7 +110,8 @@ public final class PrivacyViewModel {
             statusBannerMessage = Self.exportSuccessMessage(receipt)
         case .failure(let error):
             let nsError = error as NSError
-            if nsError.code == NSUserCancelledError {
+            if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError {
+                exportErrorMessage = nil
                 statusBannerMessage = "已取消导出，原始数据未受影响"
                 return
             }
@@ -193,9 +192,19 @@ public final class PrivacyViewModel {
             lastDeletionReceipt = receipt
             deletionErrorMessage = nil
             statusBannerMessage = "已完成「\(receipt.scope.displayTitle)」，共清除 \(receipt.totalClearedCount) 项本机记录与文件"
-            _ = loadInventory()
             onDidConfirmDeletion?(receipt.scope)
+            _ = loadInventory()
             return receipt
+        } catch TimelineStoreError.privacyPartialDeletion(let message) {
+            activeDeletionPreview = nil
+            deletionErrorMessage = message
+            statusBannerMessage = nil
+            onDidConfirmDeletion?(preview.scope)
+            _ = loadInventory()
+            return nil
+        } catch TimelineStoreError.unregisteredPrivacyData(let tables) {
+            deletionErrorMessage = PrivacyDataRegistry.unregisteredTablesDeletionErrorMessage(tables)
+            return nil
         } catch {
             deletionErrorMessage = Self.displayMessage(for: error, fallback: "清除失败，原始数据未受影响，请重试")
             return nil
@@ -223,6 +232,8 @@ public final class PrivacyViewModel {
         case TimelineStoreError.privacyExportFailed(let msg):
             return msg
         case TimelineStoreError.privacyWipeFailed(let msg):
+            return msg
+        case TimelineStoreError.privacyPartialDeletion(let msg):
             return msg
         default:
             return fallback

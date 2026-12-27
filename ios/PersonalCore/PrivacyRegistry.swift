@@ -214,7 +214,7 @@ public enum PrivacyDataRegistry {
             displayName: "每日照片推荐缓存",
             ownership: .derivedLocalCacheAndPending,
             exportInclusion: .userOverridesOnly,
-            deletionScopes: [.importedSourcesAndCaches, .allLocalData],
+            deletionScopes: [.importedSourcesAndCaches, .ownPersonalData, .allLocalData],
             ownershipNote: "自动推荐为本机派生缓存；仅导出你手动替换的日期覆盖记录"
         ),
         PrivacyRegisteredModule(
@@ -262,5 +262,9 @@ public enum PrivacyDataRegistry {
 
     public static func unregisteredTablesErrorMessage(_ tables: [String]) -> String {
         "发现未登记的数据类型（\(tables.joined(separator: "、"))），禁止宣称完整导出"
+    }
+
+    public static func unregisteredTablesDeletionErrorMessage(_ tables: [String]) -> String {
+        "发现未登记的数据类型（\(tables.joined(separator: "、"))），禁止宣称完整清除全部本机数据"
     }
 }

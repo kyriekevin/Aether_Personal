@@ -438,6 +438,7 @@ public enum TimelineStoreError: Error, Sendable, Equatable {
     case unregisteredPrivacyData([String])
     case privacyExportFailed(String)
     case privacyWipeFailed(String)
+    case privacyPartialDeletion(String)
     case stalePrivacyWipeEpoch
 }
 

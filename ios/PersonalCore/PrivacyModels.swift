@@ -224,17 +224,24 @@ public struct PrivacyDeletionPreview: Sendable, Equatable {
     public let affectedItems: [PrivacyDeletionImpactItem]
     public let preservedSummary: String
     public let externalBoundaryDisclosure: String
+    public let unregisteredTables: [String]
 
     public init(
         scope: PrivacyDeletionScope,
         affectedItems: [PrivacyDeletionImpactItem],
         preservedSummary: String,
-        externalBoundaryDisclosure: String = PrivacyDeletionPreview.externalBoundaryDisclosureText
+        externalBoundaryDisclosure: String = PrivacyDeletionPreview.externalBoundaryDisclosureText,
+        unregisteredTables: [String] = []
     ) {
         self.scope = scope
         self.affectedItems = affectedItems
         self.preservedSummary = preservedSummary
         self.externalBoundaryDisclosure = externalBoundaryDisclosure
+        self.unregisteredTables = unregisteredTables
+    }
+
+    public var hasUnregisteredTables: Bool {
+        !unregisteredTables.isEmpty
     }
 
     public var totalAffectedCount: Int {
@@ -853,11 +860,27 @@ public struct PersonalExportReceipt: Sendable, Equatable {
     }
 }
 
+public struct PersonalArchiveExportPayload: Sendable, Equatable {
+    public let archive: PersonalArchiveExport
+    public let data: Data
+    public let excludedImportedSourceCount: Int
+
+    public init(
+        archive: PersonalArchiveExport,
+        data: Data,
+        excludedImportedSourceCount: Int
+    ) {
+        self.archive = archive
+        self.data = data
+        self.excludedImportedSourceCount = excludedImportedSourceCount
+    }
+}
+
 public protocol PrivacyControlStore: Sendable {
     func fetchPrivacyWipeEpoch() throws -> Int64
     func fetchPrivacyInventory(shareQueue: ShareHandoffQueue?) throws -> PrivacyOwnershipInventory
     func buildPersonalArchiveExport() throws -> PersonalArchiveExport
-    func encodePersonalArchiveExportJSON() throws -> (archive: PersonalArchiveExport, data: Data)
+    func encodePersonalArchiveExportJSON() throws -> PersonalArchiveExportPayload
     func exportPersonalArchive(to destinationURL: URL) throws -> PersonalExportReceipt
     func previewDeletion(scope: PrivacyDeletionScope, shareQueue: ShareHandoffQueue?) throws -> PrivacyDeletionPreview
     func confirmDeletion(scope: PrivacyDeletionScope, shareQueue: ShareHandoffQueue?) throws -> PrivacyDeletionReceipt

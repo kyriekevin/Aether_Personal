@@ -70,7 +70,7 @@ public final class SpacesViewModel {
                 navigationTarget = nil
             }
             if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                searchHits = (try? activeStore.searchSourceEntries(query: searchQuery)) ?? []
+                performSearch()
             } else {
                 searchHits = []
             }

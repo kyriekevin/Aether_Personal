@@ -1809,12 +1809,25 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     }
 
     public func savePhotoRecommendation(_ recommendation: PhotoRecommendation) throws {
+        try savePhotoRecommendation(recommendation, expectedPrivacyWipeEpoch: nil)
+    }
+
+    public func savePhotoRecommendation(
+        _ recommendation: PhotoRecommendation,
+        expectedPrivacyWipeEpoch: Int64?
+    ) throws {
         guard !recommendation.photoLocalIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw TimelineStoreError.invalidPhotoRecommendation("缺少本地照片标识")
         }
         lock.lock()
         defer { lock.unlock() }
         try withTransaction {
+            if let expectedEpoch = expectedPrivacyWipeEpoch {
+                let currentEpoch = try currentPrivacyWipeEpochLocked()
+                guard currentEpoch == expectedEpoch else {
+                    throw TimelineStoreError.stalePrivacyWipeEpoch
+                }
+            }
             try runStatement(
                 """
                 INSERT OR REPLACE INTO photo_recommendations

@@ -15,8 +15,12 @@ struct PersonalArchiveDocument: FileDocument {
         self.data = configuration.file.regularFileContents ?? Data()
     }
 
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+    func makeFileWrapper() -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        makeFileWrapper()
     }
 }
 
@@ -25,13 +29,11 @@ struct PrivacyScreen: View {
     #if DEBUG
     let debugExportDirectory: URL?
     #endif
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var isFileExporterPresented = false
     @State private var pendingExportDocument: PersonalArchiveDocument?
-    @State private var pendingExportArchive: PersonalArchiveExport?
-    @State private var pendingExportByteCount: Int = 0
-    @State private var pendingExportFilename: String = "personal-archive-v1.json"
+    @State private var pendingExportPayload: PersonalArchiveExportPayload?
+    @State private var pendingExportFilename: String = "personal-archive-v\(PersonalArchiveExport.currentSchemaVersion).json"
 
     #if DEBUG
     init(
@@ -51,7 +53,7 @@ struct PrivacyScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if let storageError = viewModel.storageErrorMessage {
-                    errorBanner(message: storageError, identifier: "privacy.storageError")
+                    PrivacyErrorBanner(message: storageError, identifier: "privacy.storageError")
                 }
 
                 if let status = viewModel.statusBannerMessage {
@@ -79,12 +81,10 @@ struct PrivacyScreen: View {
         ) { result in
             viewModel.recordFileExporterCompletion(
                 result: result,
-                archive: pendingExportArchive,
-                byteCount: pendingExportByteCount
+                payload: pendingExportPayload
             )
             pendingExportDocument = nil
-            pendingExportArchive = nil
-            pendingExportByteCount = 0
+            pendingExportPayload = nil
         }
         .sheet(
             isPresented: Binding(
@@ -115,18 +115,9 @@ struct PrivacyScreen: View {
 
     private var inventoryCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
-                Label("数据归属一览", systemImage: "tray.full")
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-            } trailing: {
-                if let inv = viewModel.inventory {
-                    Text("清除代次 #\(inv.wipeEpoch)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("privacy.inventory.wipeEpoch")
-                }
-            }
+            Label("数据归属一览", systemImage: "tray.full")
+                .font(.headline)
+                .foregroundStyle(.primary)
 
             Text("本机自有数据归你所有，可随时完整导出；外来只读来源副本与派生缓存仅用于本机查阅，不会混入个人档案。")
                 .font(.subheadline)
@@ -135,7 +126,7 @@ struct PrivacyScreen: View {
 
             if let inv = viewModel.inventory {
                 if inv.hasUnregisteredTables {
-                    errorBanner(
+                    PrivacyErrorBanner(
                         message: PrivacyDataRegistry.unregisteredTablesErrorMessage(inv.unregisteredSQLiteTables),
                         identifier: "privacy.unregisteredWarning"
                     )
@@ -171,9 +162,8 @@ struct PrivacyScreen: View {
         .accessibilityIdentifier("privacy.inventoryCard")
     }
 
-    @ViewBuilder
     private func summaryPillGrid(inventory: PrivacyOwnershipInventory) -> some View {
-        let content = Group {
+        VStack(alignment: .leading, spacing: 8) {
             summaryStatBox(
                 title: PrivacyDataOwnership.ownPersonal.displayTitle,
                 count: inventory.ownPersonalTotalCount,
@@ -195,16 +185,6 @@ struct PrivacyScreen: View {
                 systemImage: PrivacyDataOwnership.derivedLocalCacheAndPending.systemImage,
                 identifier: "privacy.inventory.derivedTotal"
             )
-        }
-
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 8) {
-                content
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                content
-            }
         }
     }
 
@@ -295,7 +275,7 @@ struct PrivacyScreen: View {
                 .font(.headline)
                 .foregroundStyle(.primary)
 
-            Text("导出带版本号（v1）的 JSON 个人档案，包含你的原文、时间修正历史、本地结果、事项、快捷咖啡、支出关联元数据、收藏与地点；严格排除外来只读空间正文、派生缓存与凭据。")
+            Text("导出带版本号（v\(PersonalArchiveExport.currentSchemaVersion)）的 JSON 个人档案，包含你的原文、时间修正历史、本地结果、事项、快捷咖啡、支出关联元数据、收藏与地点；严格排除外来只读空间正文、派生缓存与凭据。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -340,7 +320,7 @@ struct PrivacyScreen: View {
             }
 
             if let exportError = viewModel.exportErrorMessage {
-                errorBanner(message: exportError, identifier: "privacy.exportError")
+                PrivacyErrorBanner(message: exportError, identifier: "privacy.exportError")
             }
         }
         .padding(16)
@@ -388,7 +368,7 @@ struct PrivacyScreen: View {
                     Label("已完成清除：\(receipt.scope.displayTitle)", systemImage: "checkmark.shield.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text("已清除 \(receipt.totalClearedCount) 项（清除代次 #\(receipt.newWipeEpoch)）。\(receipt.externalBoundaryDisclosure)")
+                    Text("已清除 \(receipt.totalClearedCount) 项。\(receipt.externalBoundaryDisclosure)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -404,7 +384,7 @@ struct PrivacyScreen: View {
             }
 
             if let deletionError = viewModel.deletionErrorMessage {
-                errorBanner(message: deletionError, identifier: "privacy.deletionError")
+                PrivacyErrorBanner(message: deletionError, identifier: "privacy.deletionError")
             }
         }
         .padding(16)
@@ -481,7 +461,36 @@ struct PrivacyScreen: View {
             .accessibilityIdentifier("privacy.statusBanner")
     }
 
-    private func errorBanner(message: String, identifier: String) -> some View {
+    // MARK: - Actions
+
+    private func triggerExportAction() {
+        #if DEBUG
+        if let debugDir = debugExportDirectory {
+            let destination = debugDir.appendingPathComponent(viewModel.suggestedExportFilename)
+            _ = viewModel.exportDirectly(to: destination)
+            return
+        }
+        #endif
+        guard let payload = viewModel.prepareExportPayload() else { return }
+        pendingExportDocument = PersonalArchiveDocument(data: payload.data)
+        pendingExportPayload = payload
+        pendingExportFilename = viewModel.suggestedExportFilename
+        isFileExporterPresented = true
+    }
+
+    /// Direct export entry point used by Release performance benchmarks on a mounted `PrivacyScreen`.
+    @MainActor
+    @discardableResult
+    func performExportToURL(_ destinationURL: URL) -> PersonalExportReceipt? {
+        viewModel.exportDirectly(to: destinationURL)
+    }
+}
+
+private struct PrivacyErrorBanner: View {
+    let message: String
+    let identifier: String
+
+    var body: some View {
         Label(message, systemImage: "exclamationmark.triangle.fill")
             .font(.subheadline)
             .foregroundStyle(.primary)
@@ -498,31 +507,6 @@ struct PrivacyScreen: View {
             )
             .accessibilityIdentifier(identifier)
     }
-
-    // MARK: - Actions
-
-    private func triggerExportAction() {
-        #if DEBUG
-        if let debugDir = debugExportDirectory {
-            let destination = debugDir.appendingPathComponent(viewModel.suggestedExportFilename)
-            _ = viewModel.exportDirectly(to: destination)
-            return
-        }
-        #endif
-        guard let payload = viewModel.prepareExportPayload() else { return }
-        pendingExportDocument = PersonalArchiveDocument(data: payload.data)
-        pendingExportArchive = payload.archive
-        pendingExportByteCount = payload.data.count
-        pendingExportFilename = viewModel.suggestedExportFilename
-        isFileExporterPresented = true
-    }
-
-    /// Direct export entry point used by Release performance benchmarks on a mounted `PrivacyScreen`.
-    @MainActor
-    @discardableResult
-    func performExportToURL(_ destinationURL: URL) -> PersonalExportReceipt? {
-        viewModel.exportDirectly(to: destinationURL)
-    }
 }
 
 private struct PrivacyDeletionPreviewSheet: View {
@@ -536,7 +520,7 @@ private struct PrivacyDeletionPreviewSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
                         Label(preview.scope.displayTitle, systemImage: preview.scope.systemImage)
                             .font(.headline)
@@ -554,6 +538,13 @@ private struct PrivacyDeletionPreviewSheet: View {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(Color(.secondarySystemGroupedBackground))
                     )
+
+                    if preview.hasUnregisteredTables {
+                        PrivacyErrorBanner(
+                            message: PrivacyDataRegistry.unregisteredTablesDeletionErrorMessage(preview.unregisteredTables),
+                            identifier: "privacy.preview.unregisteredWarning"
+                        )
+                    }
 
                     VStack(alignment: .leading, spacing: 8) {
                         Text("受影响明细")
@@ -623,16 +614,7 @@ private struct PrivacyDeletionPreviewSheet: View {
                     )
 
                     if let errorMessage {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(Color(.systemOrange).opacity(0.14))
-                            )
-                            .accessibilityIdentifier("privacy.preview.error")
+                        PrivacyErrorBanner(message: errorMessage, identifier: "privacy.preview.error")
                     }
 
                     actionButtons
