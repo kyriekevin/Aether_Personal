@@ -15,6 +15,8 @@ IOS_PA04_AX_TEST := PersonalUITests/TimelineHistoryUITests/testAC3_Accessibility
 PA03_PACKAGE_DIR ?=
 # Optional output directory for PA-04 demo screenshots; empty during verify-ios.
 PA04_EVIDENCE_DIR ?=
+# Optional output directory for PA-05 demo screenshots; empty during verify-ios.
+PA05_EVIDENCE_DIR ?=
 
 define FIND_SIM_UDID
 xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(IOS_SIM_NAME)'), ''))"
@@ -70,7 +72,7 @@ ios-test-unit: ios-generate ios-ensure-sim
 ios-test-ui: ios-generate ios-ensure-sim
 	@$(REQUIRE_SIM_UDID); \
 	xcrun simctl ui "$$UDID" content_size large; \
-	TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" TEST_RUNNER_PA04_EVIDENCE_DIR="$(PA04_EVIDENCE_DIR)" xcodebuild test \
+	TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" TEST_RUNNER_PA04_EVIDENCE_DIR="$(PA04_EVIDENCE_DIR)" TEST_RUNNER_PA05_EVIDENCE_DIR="$(PA05_EVIDENCE_DIR)" xcodebuild test \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
 		-configuration Debug \
@@ -81,7 +83,7 @@ ios-test-ui: ios-generate ios-ensure-sim
 		-skip-testing:$(IOS_PA04_AX_TEST) \
 		CODE_SIGNING_ALLOWED=NO && \
 	(xcrun simctl ui "$$UDID" content_size accessibility-extra-extra-large; \
-	TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" TEST_RUNNER_PA04_EVIDENCE_DIR="$(PA04_EVIDENCE_DIR)" xcodebuild test-without-building \
+	TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" TEST_RUNNER_PA04_EVIDENCE_DIR="$(PA04_EVIDENCE_DIR)" TEST_RUNNER_PA05_EVIDENCE_DIR="$(PA05_EVIDENCE_DIR)" xcodebuild test-without-building \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
 		-configuration Debug \

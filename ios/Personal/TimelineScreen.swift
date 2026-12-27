@@ -440,6 +440,7 @@ struct TimelineScreen: View {
         EntryRowView(
             entry: entry,
             isExpanded: viewModel.isExpanded(entry.id),
+            localResults: viewModel.localResults(for: entry.id),
             onToggleExpand: { viewModel.toggleExpanded(entry.id) }
         )
     }
@@ -606,6 +607,7 @@ struct TimelineScreen: View {
 struct EntryRowView: View {
     let entry: TimelineEntry
     let isExpanded: Bool
+    let localResults: [LocalResult]
     let onToggleExpand: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -650,7 +652,8 @@ struct EntryRowView: View {
     }
 
     private func cardLink(timeText: String) -> some View {
-        NavigationLink(value: entry.id) {
+        let localSummary = LocalResultSummary.cardSummaryText(for: localResults)
+        return NavigationLink(value: entry.id) {
             VStack(alignment: .leading, spacing: 4) {
                 AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
                     Text(timeText)
@@ -674,6 +677,16 @@ struct EntryRowView: View {
                     .multilineTextAlignment(.leading)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let localSummary {
+                    Text(localSummary)
+                        .font(.footnote.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.indigo)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("timeline.entry.localSummary")
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -682,7 +695,7 @@ struct EntryRowView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("timeline.entry.card")
-        .accessibilityLabel("\(timeText)，\(entry.summary)")
+        .accessibilityLabel(localSummary.map { "\(timeText)，\(entry.summary)，\($0)" } ?? "\(timeText)，\(entry.summary)")
         .accessibilityValue(entry.receiptStatus.displayTitle)
         .accessibilityHint("轻点查看记录详情")
     }

@@ -595,6 +595,279 @@ final class PersonalReleasePerfTests: XCTestCase {
         #endif
     }
 
+    // AC5 (PA-05): Release build, real mounted EntryDetailScreen in UIWindow + UIHostingController,
+    // 1,000 pre-seeded synthetic records (35 of them each carrying 3 suggested local results),
+    // one confirm of three items to the local receipt, 5 warmups + 30 measured runs,
+    // 29th sorted sample (1-indexed) = P95 <= 200 ms.
+    @MainActor
+    func testAC5_PA05_ReleaseConfirmThreeItemsToLocalReceiptP95With1000SyntheticRecords() throws {
+        #if DEBUG
+        XCTFail("PA-05 AC5 benchmark must run in Release configuration")
+        #else
+        let tz = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        var comps = DateComponents()
+        comps.calendar = Calendar(identifier: .gregorian)
+        comps.timeZone = tz
+        comps.year = 2026
+        comps.month = 12
+        comps.day = 26
+        comps.hour = 12
+        comps.minute = 34
+        let baseDate = try XCTUnwrap(comps.date)
+        let clock = PerfFixedClock(base: baseDate, timeZone: tz)
+
+        let seedCount = 1_000
+        let warmupCount = 5
+        let measuredCount = 30
+        let targetCount = warmupCount + measuredCount
+        let storeURL = tempDir.appendingPathComponent("personal-pa05-perf-1000.sqlite")
+        var warmupMs: [Double] = []
+        var measuredMs: [Double] = []
+        var failureCount = 0
+        var renderedVisibleCount = 0
+        var windowSizeText = "0x0"
+
+        do {
+            let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+            var targetEntryIds: [UUID] = []
+            targetEntryIds.reserveCapacity(targetCount)
+
+            // Seed 1,000 synthetic records through the real public API. The last 35 carry the lunch
+            // note plus three manually added suggested local results (no model involved).
+            for i in 1...seedCount {
+                let isTarget = i > seedCount - targetCount
+                let text = isTarget
+                    ? "午饭我付了 268，另喝一杯冰美式，今晚把照片发给朋友"
+                    : "合成记录 #\(i)：离线样本，用于详情页确认性能测试。\n第二条合成样本"
+                let entry = try store.saveCapture(rawText: text, requestId: "pa05-seed-\(i)").entry
+                if isTarget {
+                    let targetIndex = i - (seedCount - targetCount)
+                    let added = try store.addLocalResults(
+                        entryId: entry.id,
+                        drafts: [
+                            LocalResultDraft(kind: .expenseCandidate(amountCents: 26800)),
+                            LocalResultDraft(kind: .coffee(cups: 1)),
+                            LocalResultDraft(kind: .promise(text: "今晚把照片发给朋友"))
+                        ],
+                        requestId: "pa05-perf-add-\(targetIndex)"
+                    )
+                    XCTAssertEqual(added.results.count, 3)
+                    targetEntryIds.append(entry.id)
+                }
+            }
+            XCTAssertEqual(targetEntryIds.count, targetCount)
+
+            let viewModel = TimelineViewModel(store: store, clock: clock)
+            XCTAssertTrue(viewModel.loadEntries())
+            XCTAssertEqual(viewModel.entries.count, seedCount)
+            XCTAssertEqual(viewModel.localResultsByEntry.values.reduce(0) { $0 + $1.count }, targetCount * 3)
+
+            let window: UIWindow
+            if let activeScene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive })
+                ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                window = UIWindow(windowScene: activeScene)
+            } else {
+                window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+            }
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+                CATransaction.flush()
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+            let continuousClock = ContinuousClock()
+            let rendererFormat = UIGraphicsImageRendererFormat()
+            rendererFormat.scale = 1.0
+            let renderer = UIGraphicsImageRenderer(bounds: window.bounds, format: rendererFormat)
+
+            func runIteration(_ entryId: UUID) -> Double {
+                let screen = EntryDetailScreen(viewModel: viewModel, entryId: entryId)
+                let hostingController = UIHostingController(rootView: AnyView(NavigationStack { screen }))
+                window.rootViewController = hostingController
+                hostingController.view.setNeedsLayout()
+                window.layoutIfNeeded()
+                CATransaction.flush()
+                RunLoop.main.run(until: Date())
+                hostingController.view.setNeedsLayout()
+                window.layoutIfNeeded()
+                CATransaction.flush()
+                RunLoop.main.run(until: Date())
+
+                // Scroll the mounted detail to the local results card, where the confirm button sits.
+                _ = Self.scrollToBottom(in: hostingController.view)
+                window.layoutIfNeeded()
+                CATransaction.flush()
+                RunLoop.main.run(until: Date())
+
+                let preImage = renderer.image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let preRender = Self.renderedImageFingerprint(
+                    image: preImage,
+                    window: window,
+                    hostingController: hostingController
+                )
+                let preLocalResults = viewModel.localResults(for: entryId)
+                let preStateOK = preLocalResults.count == 3
+                    && preLocalResults.allSatisfy { $0.state == .suggested }
+                    && viewModel.latestLocalReceipt(for: entryId) == nil
+                    && LocalResultSummary.coffeeCupCount(in: preLocalResults) == 0
+
+                let start = continuousClock.now
+                let receipt = screen.performConfirmLocalResultsAction()
+                RunLoop.main.run(until: Date())
+                hostingController.view.setNeedsLayout()
+                window.layoutIfNeeded()
+                CATransaction.flush()
+                RunLoop.main.run(until: Date())
+                // Reveal the confirmation receipt card at the end of the detail scroll view.
+                _ = Self.scrollToBottom(in: hostingController.view)
+                window.layoutIfNeeded()
+                CATransaction.flush()
+                RunLoop.main.run(until: Date())
+                let renderedImage = renderer.image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let elapsed = start.duration(to: continuousClock.now)
+                let ms = Self.milliseconds(from: elapsed)
+
+                let postResults = viewModel.localResults(for: entryId)
+                let postRender = Self.renderedImageFingerprint(
+                    image: renderedImage,
+                    window: window,
+                    hostingController: hostingController
+                )
+                let stateOK = receipt != nil
+                    && receipt?.confirmedCount == 3
+                    && postResults.count == 3
+                    && postResults.allSatisfy { $0.state == .confirmed }
+                    && LocalResultSummary.coffeeCupCount(in: postResults) == 1
+                    && LocalResultSummary.confirmedPromiseCount(in: postResults) == 1
+                    && LocalResultSummary.pendingReviewExpenseCents(in: postResults) == 26800
+                    && viewModel.latestLocalReceipt(for: entryId)?.id == receipt?.id
+                let renderedOK = preStateOK
+                    && preRender.ok
+                    && postRender.ok
+                    && preRender.digest != nil
+                    && postRender.digest != nil
+                    && preRender.digest != postRender.digest
+                if stateOK && renderedOK {
+                    renderedVisibleCount += 1
+                } else {
+                    failureCount += 1
+                }
+                return ms
+            }
+
+            for index in 0..<targetCount {
+                let ms = runIteration(targetEntryIds[index])
+                if index < warmupCount {
+                    warmupMs.append(ms)
+                } else {
+                    measuredMs.append(ms)
+                }
+            }
+            windowSizeText = "\(Int(window.bounds.width))x\(Int(window.bounds.height))"
+        }
+
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        let sorted = measuredMs.sorted()
+        let p95Ms = sorted[28]
+        let minMs = sorted.first ?? -1
+        let medianMs = (sorted[14] + sorted[15]) / 2.0
+        let maxMs = sorted.last ?? -1
+
+        let warmupList = warmupMs.map { String(format: "%.3f", $0) }.joined(separator: ", ")
+        let rawList = measuredMs.map { String(format: "%.3f", $0) }.joined(separator: ", ")
+        let sortedList = sorted.map { String(format: "%.3f", $0) }.joined(separator: ", ")
+
+        print("""
+        PA05_PERF_REPORT_BEGIN
+        build_config=Release
+        mounted_ui=EntryDetailScreen+NavigationStack(UIWindow+UIHostingController)
+        window_size=\(windowSizeText)
+        seed_records=\(seedCount)
+        target_entries=\(targetCount)
+        local_results_per_target=3
+        warmup_count=\(warmupCount)
+        measured_count=\(measuredCount)
+        rendered_ui_visible_runs=\(renderedVisibleCount)/\(warmupCount + measuredCount)
+        failures=\(failureCount)
+        min_ms=\(String(format: "%.3f", minMs))
+        median_ms=\(String(format: "%.3f", medianMs))
+        p95_rank29_ms=\(String(format: "%.3f", p95Ms))
+        max_ms=\(String(format: "%.3f", maxMs))
+        warmup_ms=[\(warmupList)]
+        raw_samples_ms=[\(rawList)]
+        sorted_samples_ms=[\(sortedList)]
+        PA05_PERF_REPORT_END
+        """)
+
+        do {
+            let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+            XCTAssertEqual(try restartedStore.fetchEntries().count, seedCount)
+            let allResults = try restartedStore.fetchAllLocalResults()
+            XCTAssertEqual(allResults.count, targetCount * 3)
+            XCTAssertTrue(allResults.allSatisfy { $0.state == .confirmed })
+            XCTAssertEqual(try restartedStore.fetchAllReceipts().count, targetCount)
+        }
+        XCTAssertEqual(renderedVisibleCount, warmupCount + measuredCount, "Rendered receipt UI must be visible and change in every run")
+        XCTAssertEqual(failureCount, 0, "Zero confirm-to-local-receipt runs may fail during benchmark")
+        XCTAssertLessThanOrEqual(p95Ms, 200.0, "P95 confirm-three-items-to-local-receipt latency must be <= 200 ms (actual: \(p95Ms) ms)")
+        #endif
+    }
+
+    /// Rendered-UI fingerprint: the mounted hosting controller must be attached to a visible, sized
+    /// window and rendering the real UIWindow to pixels must produce a non-blank image.
+    @MainActor
+    private static func renderedImageFingerprint(
+        image: UIImage,
+        window: UIWindow,
+        hostingController: UIViewController
+    ) -> (ok: Bool, digest: SHA256.Digest?) {
+        guard !window.isHidden,
+              window.rootViewController === hostingController,
+              hostingController.view.window === window,
+              hostingController.view.bounds.width > 0,
+              hostingController.view.bounds.height > 0,
+              !hostingController.view.subviews.isEmpty,
+              let cgImage = image.cgImage,
+              let data = cgImage.dataProvider?.data as Data?,
+              !data.isEmpty else {
+            return (false, nil)
+        }
+        let bytes = [UInt8](data)
+        let isBlank = bytes.allSatisfy { $0 == bytes[0] }
+        let digest = SHA256.hash(data: data)
+        return (isBlank ? false : true, digest)
+    }
+
+    @MainActor
+    private static func scrollToBottom(in root: UIView) -> Bool {
+        guard let scrollView = findVerticalScrollView(in: root) else { return false }
+        let maxOffsetY = max(0, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: maxOffsetY), animated: false)
+        return true
+    }
+
+    @MainActor
+    private static func findVerticalScrollView(in view: UIView) -> UIScrollView? {
+        if let scrollView = view as? UIScrollView, scrollView.contentSize.height > scrollView.bounds.height {
+            return scrollView
+        }
+        for subview in view.subviews {
+            if let found = findVerticalScrollView(in: subview) {
+                return found
+            }
+        }
+        return nil
+    }
+
     /// AC5 "first screen" proof: the mounted TimelineScreen is attached to a visible, sized window and
     /// rendering the real UIWindow to pixels produces a non-blank image that changes on every day switch.
     @MainActor

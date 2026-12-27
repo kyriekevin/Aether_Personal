@@ -412,6 +412,11 @@ public enum TimelineStoreError: Error, Sendable, Equatable {
     case diskWriteFailed(String)
     case storageUnavailable(String)
     case entryNotFound
+    case localResultNotFound
+    case staleLocalResultRevision
+    case localResultNotEditable
+    case invalidLocalResult(String)
+    case emptyLocalResultBatch
 }
 
 public protocol TimelineClock: Sendable {
@@ -449,4 +454,13 @@ public protocol TimelineStore: Sendable {
     func fetchEntry(id: UUID) throws -> TimelineEntry?
     func correctEntryDate(id: UUID, occurrence: EventOccurrence) throws -> TimelineEntry
     func undoCorrection(id: UUID) throws -> TimelineEntry
+    func addLocalResults(entryId: UUID, drafts: [LocalResultDraft], requestId: String) throws -> LocalResultsAddReceipt
+    func editLocalResult(_ guardToken: LocalResultGuard, kind: LocalResultKind) throws -> LocalResult
+    func rejectLocalResult(_ guardToken: LocalResultGuard) throws
+    func confirmLocalResults(entryId: UUID, items: [LocalResultGuard], requestId: String) throws -> LocalConfirmationReceipt
+    func undoLocalResult(_ guardToken: LocalResultGuard) throws -> LocalResult
+    func fetchLocalResults(entryId: UUID) throws -> [LocalResult]
+    func fetchAllLocalResults() throws -> [LocalResult]
+    func fetchReceipts(entryId: UUID) throws -> [LocalConfirmationReceipt]
+    func fetchAllReceipts() throws -> [LocalConfirmationReceipt]
 }

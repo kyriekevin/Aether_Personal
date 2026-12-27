@@ -71,6 +71,42 @@ private final class ControllableTimelineStore: TimelineStore, @unchecked Sendabl
     func fetchEntry(id: UUID) throws -> TimelineEntry? {
         try underlying.fetchEntry(id: id)
     }
+
+    func addLocalResults(entryId: UUID, drafts: [LocalResultDraft], requestId: String) throws -> LocalResultsAddReceipt {
+        try underlying.addLocalResults(entryId: entryId, drafts: drafts, requestId: requestId)
+    }
+
+    func editLocalResult(_ guardToken: LocalResultGuard, kind: LocalResultKind) throws -> LocalResult {
+        try underlying.editLocalResult(guardToken, kind: kind)
+    }
+
+    func rejectLocalResult(_ guardToken: LocalResultGuard) throws {
+        try underlying.rejectLocalResult(guardToken)
+    }
+
+    func confirmLocalResults(entryId: UUID, items: [LocalResultGuard], requestId: String) throws -> LocalConfirmationReceipt {
+        try underlying.confirmLocalResults(entryId: entryId, items: items, requestId: requestId)
+    }
+
+    func undoLocalResult(_ guardToken: LocalResultGuard) throws -> LocalResult {
+        try underlying.undoLocalResult(guardToken)
+    }
+
+    func fetchLocalResults(entryId: UUID) throws -> [LocalResult] {
+        try underlying.fetchLocalResults(entryId: entryId)
+    }
+
+    func fetchAllLocalResults() throws -> [LocalResult] {
+        try underlying.fetchAllLocalResults()
+    }
+
+    func fetchReceipts(entryId: UUID) throws -> [LocalConfirmationReceipt] {
+        try underlying.fetchReceipts(entryId: entryId)
+    }
+
+    func fetchAllReceipts() throws -> [LocalConfirmationReceipt] {
+        try underlying.fetchAllReceipts()
+    }
 }
 
 private final class ToggleFlag: @unchecked Sendable {
