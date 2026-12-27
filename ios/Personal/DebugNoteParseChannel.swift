@@ -6,31 +6,20 @@ import PersonalCore
 /// Never compiled into Release builds and makes zero network calls.
 enum DebugNoteParseMode: String, Sendable {
     case deterministic = "deterministic"
-    case lunch = "lunch"
-    case delayedLunch = "delayed-lunch"
     case timeout = "timeout"
-    case malformed = "malformed"
-    case unavailable = "unavailable"
 }
 
 struct DebugNoteParseChannel: NoteParseChannel {
     let mode: DebugNoteParseMode
     var channelVersion: String { "debug-\(mode.rawValue)-v1" }
-    var isAvailable: Bool { mode != .unavailable }
+    var isAvailable: Bool { true }
 
     func parse(_ request: NoteParseRequest) async throws -> NoteParseChannelResponse {
         switch mode {
-        case .unavailable:
-            throw NoteParseChannelError.unavailable
-        case .malformed:
-            throw NoteParseChannelError.malformedOutput("debug_malformed_payload")
         case .timeout:
             try await Task.sleep(for: .seconds(30))
             throw NoteParseChannelError.timedOut
-        case .delayedLunch:
-            try await Task.sleep(for: .milliseconds(350))
-            return buildDeterministicResponse(for: request)
-        case .deterministic, .lunch:
+        case .deterministic:
             return buildDeterministicResponse(for: request)
         }
     }
@@ -43,8 +32,7 @@ struct DebugNoteParseChannel: NoteParseChannel {
                 channelVersion: channelVersion,
                 requestId: request.requestId,
                 entryId: request.entryId,
-                inputVersion: request.inputVersion,
-                localResultSnapshot: request.localResultSnapshot,
+                basis: request.basis,
                 candidates: [],
                 forbiddenExternalActions: ["send_email"]
             )
@@ -66,15 +54,8 @@ struct DebugNoteParseChannel: NoteParseChannel {
             }
         } else if raw.contains("刚才那个"),
                   let refSpan = NoteParseEvidenceSpan.make(in: raw, matching: "刚才那个") {
-            let amounts = extractDebugAmounts(from: raw)
-            let options = amounts.enumerated().map { idx, item in
-                NoteParseDisambiguationOption(
-                    id: "debug-opt-\(idx + 1)",
-                    label: "\(LocalResultKind.formatCNY(cents: item.cents))（\(item.quote)）",
-                    kind: .expenseCandidate(amountCents: item.cents),
-                    evidenceSpan: item.span
-                )
-            }
+            let amounts = NoteParseValidator.extractAmountSpans(from: raw)
+            let options = NoteParseValidator.amountDisambiguationOptions(from: raw)
             if let first = amounts.first {
                 candidates.append(
                     NoteParseChannelCandidate(
@@ -151,27 +132,9 @@ struct DebugNoteParseChannel: NoteParseChannel {
             channelVersion: channelVersion,
             requestId: request.requestId,
             entryId: request.entryId,
-            inputVersion: request.inputVersion,
-            localResultSnapshot: request.localResultSnapshot,
+            basis: request.basis,
             candidates: candidates
         )
-    }
-
-    private func extractDebugAmounts(from raw: String) -> [(cents: Int, quote: String, span: NoteParseEvidenceSpan)] {
-        guard let regex = try? NSRegularExpression(pattern: #"(?<![0-9.])([0-9]+(?:\.[0-9]{1,2})?)(?![0-9.])"#) else {
-            return []
-        }
-        let matches = regex.matches(in: raw, range: NSRange(location: 0, length: raw.utf16.count))
-        var out: [(cents: Int, quote: String, span: NoteParseEvidenceSpan)] = []
-        for match in matches {
-            let r = match.range(at: 1)
-            guard let swiftRange = Range(r, in: raw) else { continue }
-            let token = String(raw[swiftRange])
-            guard let cents = LocalResultKind.parseCNYToCents(token) else { continue }
-            let span = NoteParseEvidenceSpan(utf16Location: r.location, utf16Length: r.length, quotedText: token)
-            out.append((cents, token, span))
-        }
-        return out
     }
 }
 #endif

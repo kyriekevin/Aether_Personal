@@ -120,8 +120,7 @@ final class NoteParseTests: XCTestCase {
             channelVersion: channelVersion,
             requestId: request.requestId,
             entryId: request.entryId,
-            inputVersion: request.inputVersion,
-            localResultSnapshot: request.localResultSnapshot,
+            basis: request.basis,
             candidates: [
                 NoteParseChannelCandidate(
                     candidateKey: "expense-1",
@@ -180,8 +179,7 @@ final class NoteParseTests: XCTestCase {
                 channelVersion: "test-double-v1",
                 requestId: request.requestId,
                 entryId: request.entryId,
-                inputVersion: request.inputVersion,
-                localResultSnapshot: request.localResultSnapshot,
+                basis: request.basis,
                 candidates: [
                     NoteParseChannelCandidate(
                         candidateKey: "expense-1",
@@ -411,8 +409,7 @@ final class NoteParseTests: XCTestCase {
                     channelVersion: "test-double-v1",
                     requestId: request.requestId,
                     entryId: request.entryId,
-                    inputVersion: request.inputVersion,
-                    localResultSnapshot: request.localResultSnapshot,
+                    basis: request.basis,
                     candidates: [candidate]
                 )
             }
@@ -451,8 +448,7 @@ final class NoteParseTests: XCTestCase {
                 channelVersion: "test-double-v1",
                 requestId: request.requestId,
                 entryId: request.entryId,
-                inputVersion: request.inputVersion,
-                localResultSnapshot: request.localResultSnapshot,
+                basis: request.basis,
                 candidates: [
                     NoteParseChannelCandidate(
                         candidateKey: "expense-ambig",
@@ -559,8 +555,7 @@ final class NoteParseTests: XCTestCase {
                 channelVersion: "test-double-v1",
                 requestId: req.requestId,
                 entryId: req.entryId,
-                inputVersion: req.inputVersion,
-                localResultSnapshot: req.localResultSnapshot,
+                basis: req.basis,
                 candidates: [
                     NoteParseChannelCandidate(
                         candidateKey: "bad-span",
@@ -583,8 +578,7 @@ final class NoteParseTests: XCTestCase {
                 channelVersion: "test-double-v1",
                 requestId: req.requestId,
                 entryId: req.entryId,
-                inputVersion: req.inputVersion + 1,
-                localResultSnapshot: req.localResultSnapshot,
+                basis: NoteParseBasis(entryVersion: req.inputVersion + 1, localResultSnapshot: req.localResultSnapshot),
                 candidates: []
             )
         }
@@ -600,8 +594,7 @@ final class NoteParseTests: XCTestCase {
                 channelVersion: "test-double-v1",
                 requestId: req.requestId,
                 entryId: req.entryId,
-                inputVersion: req.inputVersion,
-                localResultSnapshot: req.localResultSnapshot,
+                basis: req.basis,
                 candidates: [],
                 forbiddenExternalActions: ["send_email"]
             )
@@ -620,8 +613,7 @@ final class NoteParseTests: XCTestCase {
                 channelVersion: "test-double-v1",
                 requestId: req.requestId,
                 entryId: req.entryId,
-                inputVersion: req.inputVersion,
-                localResultSnapshot: req.localResultSnapshot,
+                basis: req.basis,
                 candidates: [
                     NoteParseChannelCandidate(
                         candidateKey: "p-inject",
@@ -675,8 +667,7 @@ final class NoteParseTests: XCTestCase {
         let directReplay = try store.saveParseOutcome(
             receipt: receipt,
             candidates: firstCandidates,
-            expectedEntryVersion: 1,
-            expectedSnapshot: []
+            expectedBasis: NoteParseBasis(entryVersion: 1, localResultSnapshot: [])
         )
         XCTAssertTrue(directReplay.wasDeduplicated)
         XCTAssertEqual(directReplay.candidates.count, 3)
@@ -687,8 +678,7 @@ final class NoteParseTests: XCTestCase {
         let confirm2 = try store.confirmParseCandidates(
             entryId: entry.id,
             requestId: "req-ac4-same",
-            expectedEntryVersion: 1,
-            expectedSnapshot: []
+            expectedBasis: NoteParseBasis(entryVersion: 1, localResultSnapshot: [])
         )
         XCTAssertTrue(confirm2.confirmationReceipt.wasDeduplicated)
         XCTAssertEqual(confirm2.confirmationReceipt.id, confirm1.id)
@@ -744,11 +734,14 @@ final class NoteParseTests: XCTestCase {
             timeoutDuration: .milliseconds(100)
         )
         await timeoutVM.startParseAfterConsent(entryId: entry.id, requestId: "req-timeout-manual")?.value
-        XCTAssertEqual(timeoutVM.state(for: entry.id).status, .timedOut)
-        XCTAssertTrue(timeoutVM.state(for: entry.id).status.userMessage.contains("15 秒"))
-        XCTAssertTrue(timeoutVM.state(for: entry.id).status.userMessage.contains("手动"))
+        let timedOutState = timeoutVM.state(for: entry.id)
+        XCTAssertEqual(timedOutState.status, .timedOut)
+        XCTAssertFalse(timedOutState.isProcessing)
+        XCTAssertTrue(timedOutState.canContinueManually, "Timeout must leave the entry ready for manual continuation")
+        XCTAssertTrue(timedOutState.candidates.isEmpty)
+        XCTAssertEqual(timelineVM.entry(id: entry.id)?.rawText, lunchRawText)
 
-        // User continues manually after timeout.
+        // User continues manually after timeout and persists via PA-05.
         let added = try XCTUnwrap(
             timelineVM.addLocalResults(
                 entryId: entry.id,
@@ -760,6 +753,8 @@ final class NoteParseTests: XCTestCase {
         let confirmed = try XCTUnwrap(timelineVM.confirmSuggestedResults(entryId: entry.id, requestId: "manual-confirm-after-timeout"))
         XCTAssertEqual(confirmed.confirmedCount, 1)
         XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: timelineVM.localResults(for: entry.id)), 1)
+        let reopenedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: try reopenedStore.fetchLocalResults(entryId: entry.id)), 1)
     }
 
     // Free-exploration counterexample: different synthetic dinner note with decimal amount, 2 cups,
@@ -782,8 +777,7 @@ final class NoteParseTests: XCTestCase {
                 channelVersion: "explore-v1",
                 requestId: req.requestId,
                 entryId: req.entryId,
-                inputVersion: req.inputVersion,
-                localResultSnapshot: req.localResultSnapshot,
+                basis: req.basis,
                 candidates: [
                     NoteParseChannelCandidate(
                         candidateKey: "other-300",
@@ -879,5 +873,231 @@ final class NoteParseTests: XCTestCase {
         await parseVM.startParseAfterConsent(entryId: entryId, requestId: "req-after-migration")?.value
         XCTAssertEqual(parseVM.state(for: entryId).status, .readyForReview)
         XCTAssertEqual(parseVM.state(for: entryId).candidates.count, 3)
+    }
+
+    // Review Fix RED #1 (Blocker): fetchLatestParseState(entryId:) & loadState(for:) must restore
+    // persisted receipt, candidates and disambiguation choice across a fresh store / cold restart.
+    @MainActor
+    func testFix1_FetchLatestParseStateAndLoadStateSurviveColdRestart() async throws {
+        let clock = try shanghaiClock()
+        let storeURL = tempDir.appendingPathComponent("pa07-fix1-reload.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let timelineVM = TimelineViewModel(store: store, clock: clock)
+        XCTAssertTrue(timelineVM.loadEntries())
+
+        let ambiguousRaw = "午饭 268，下午茶 68，刚才那个算我的"
+        timelineVM.draftText = ambiguousRaw
+        let entry = try XCTUnwrap(timelineVM.submitDraft()).entry
+
+        let channel = ControlledNoteParseChannel { req in
+            let span = NoteParseEvidenceSpan.make(in: ambiguousRaw, matching: "刚才那个算我的")!
+            return NoteParseChannelResponse(
+                protocolVersion: NoteParseProtocol.currentVersion,
+                channelVersion: "reload-v1",
+                requestId: req.requestId,
+                entryId: req.entryId,
+                basis: req.basis,
+                candidates: [
+                    NoteParseChannelCandidate(
+                        candidateKey: "expense-ambig",
+                        category: .expenseCandidate,
+                        amountCents: 26800,
+                        currencyCode: "CNY",
+                        evidenceSpan: span
+                    )
+                ]
+            )
+        }
+        let parseVM = NoteParseViewModel(timelineViewModel: timelineVM, parseStore: store, channel: channel, clock: clock)
+        await parseVM.startParseAfterConsent(entryId: entry.id, requestId: "req-fix1-reload")?.value
+        let candidate = try XCTUnwrap(parseVM.state(for: entry.id).candidates.first)
+        let option68 = try XCTUnwrap(candidate.disambiguationOptions.first { $0.kind == .expenseCandidate(amountCents: 6800) })
+        XCTAssertTrue(parseVM.selectDisambiguation(entryId: entry.id, candidateId: candidate.id, optionId: option68.id))
+
+        // Reopen SQLite on a brand-new store & ViewModel (simulating cold restart).
+        let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let fetched = try restartedStore.fetchLatestParseState(entryId: entry.id)
+        XCTAssertNotNil(fetched, "fetchLatestParseState(entryId:) must return persisted parse state after restart")
+        XCTAssertEqual(fetched?.receipt.requestId, "req-fix1-reload")
+        XCTAssertEqual(fetched?.receipt.status, .readyForReview)
+        XCTAssertEqual(fetched?.candidates.count, 1)
+        XCTAssertEqual(fetched?.candidates.first?.selectedDisambiguationOptionId, option68.id)
+        XCTAssertEqual(fetched?.candidates.first?.kind, .expenseCandidate(amountCents: 6800))
+
+        let restartedTimeline = TimelineViewModel(store: restartedStore, clock: clock)
+        XCTAssertTrue(restartedTimeline.loadEntries())
+        let restartedParseVM = NoteParseViewModel(timelineViewModel: restartedTimeline, parseStore: restartedStore, channel: channel, clock: clock)
+        restartedParseVM.loadState(for: entry.id)
+        let loaded = restartedParseVM.state(for: entry.id)
+        XCTAssertEqual(loaded.status, .readyForReview)
+        XCTAssertEqual(loaded.latestReceipt?.requestId, "req-fix1-reload")
+        XCTAssertEqual(loaded.candidates.count, 1)
+        XCTAssertEqual(loaded.candidates.first?.selectedDisambiguationOptionId, option68.id)
+        XCTAssertTrue(loaded.canConfirmPending)
+    }
+
+    // Review Fix RED #2 (Spec Major #1): Persisted snapshot at parse time must reject stale
+    // candidates after leaving/reloading when the user manually added/edited ¥286.00 in between.
+    @MainActor
+    func testFix2_StaleParseCandidatesRejectedAfterReloadWhenManualEditHappened() async throws {
+        let clock = try shanghaiClock()
+        let storeURL = tempDir.appendingPathComponent("pa07-fix2-stale-reload.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let timelineVM = TimelineViewModel(store: store, clock: clock)
+        XCTAssertTrue(timelineVM.loadEntries())
+
+        timelineVM.draftText = lunchRawText
+        let entry = try XCTUnwrap(timelineVM.submitDraft()).entry
+
+        let channel = ControlledNoteParseChannel { req in Self.makeLunchResponse(for: req) }
+        let parseVM = NoteParseViewModel(timelineViewModel: timelineVM, parseStore: store, channel: channel, clock: clock)
+        await parseVM.startParseAfterConsent(entryId: entry.id, requestId: "req-fix2-stale")?.value
+        XCTAssertEqual(parseVM.state(for: entry.id).status, .readyForReview)
+        XCTAssertEqual(parseVM.state(for: entry.id).candidates.first { $0.category == .expenseCandidate }?.kind, .expenseCandidate(amountCents: 26800))
+
+        // User manually adds and confirms ¥286.00 instead.
+        _ = try XCTUnwrap(
+            timelineVM.addLocalResults(
+                entryId: entry.id,
+                drafts: [LocalResultDraft(kind: .expenseCandidate(amountCents: 28600))],
+                requestId: "manual-add-286"
+            )
+        )
+        _ = try XCTUnwrap(timelineVM.confirmSuggestedResults(entryId: entry.id, requestId: "manual-confirm-286"))
+        XCTAssertEqual(timelineVM.localResults(for: entry.id).first?.valueText, "¥286.00")
+
+        // Leave detail and reload via fresh ViewModel (or cold restart).
+        let reloadedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let reloadedTimeline = TimelineViewModel(store: reloadedStore, clock: clock)
+        XCTAssertTrue(reloadedTimeline.loadEntries())
+        let reloadedParseVM = NoteParseViewModel(timelineViewModel: reloadedTimeline, parseStore: reloadedStore, channel: channel, clock: clock)
+        reloadedParseVM.loadState(for: entry.id)
+
+        // Attempt to confirm the stale ¥268.00 candidates -> MUST be rejected as stale; ¥286.00 intact!
+        let confirmReceipt = reloadedParseVM.confirmPendingCandidates(entryId: entry.id)
+        XCTAssertNil(confirmReceipt, "Confirming stale candidates after reload must be rejected")
+        XCTAssertEqual(reloadedParseVM.state(for: entry.id).status, .staleRejected)
+        let survivingResults = try reloadedStore.fetchLocalResults(entryId: entry.id)
+        XCTAssertEqual(survivingResults.count, 1)
+        XCTAssertEqual(survivingResults.first?.valueText, "¥286.00")
+    }
+
+    // Review Fix RED #3 (Spec Major #2): UI retry (nil requestId) after timeout reuses the same
+    // pending requestId, deduplicates ready/confirmed retries, and prevents duplicate confirmed batches.
+    @MainActor
+    func testFix3_UIRetryAfterTimeoutReusesRequestIdAndGuardsDuplicateConfirmedBatch() async throws {
+        let clock = try shanghaiClock()
+        let storeURL = tempDir.appendingPathComponent("pa07-fix3-ui-retry.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let timelineVM = TimelineViewModel(store: store, clock: clock)
+        XCTAssertTrue(timelineVM.loadEntries())
+
+        timelineVM.draftText = lunchRawText
+        let entry = try XCTUnwrap(timelineVM.submitDraft()).entry
+
+        final class AttemptCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func next() -> Int {
+                lock.withLock {
+                    count += 1
+                    return count
+                }
+            }
+        }
+        let counter = AttemptCounter()
+        let channel = ControlledNoteParseChannel { req in
+            if counter.next() == 1 {
+                throw NoteParseChannelError.timedOut
+            }
+            return Self.makeLunchResponse(for: req)
+        }
+        let parseVM = NoteParseViewModel(timelineViewModel: timelineVM, parseStore: store, channel: channel, clock: clock)
+
+        // Attempt 1 (nil requestId, like UI): times out.
+        await parseVM.startParseAfterConsent(entryId: entry.id)?.value
+        XCTAssertEqual(parseVM.state(for: entry.id).status, .timedOut)
+        let firstRequestId = try XCTUnwrap(channel.requests.first?.requestId)
+
+        // Attempt 2 (nil requestId, UI retry): MUST reuse the exact same requestId!
+        await parseVM.startParseAfterConsent(entryId: entry.id)?.value
+        XCTAssertEqual(parseVM.state(for: entry.id).status, .readyForReview)
+        XCTAssertEqual(channel.requests.count, 2)
+        XCTAssertEqual(channel.requests[1].requestId, firstRequestId, "UI retry after timeout must reuse the same requestId")
+        XCTAssertEqual(parseVM.state(for: entry.id).candidates.count, 3)
+
+        // Attempt 3 while still readyForReview on same basis: deduplicates with zero extra outbound call.
+        await parseVM.startParseAfterConsent(entryId: entry.id)?.value
+        XCTAssertEqual(channel.requests.count, 2, "Retrying already-ready request on same basis must not resend")
+        XCTAssertEqual(try store.fetchParseCandidates(entryId: entry.id, requestId: firstRequestId).count, 3)
+
+        // Confirm all 3 candidates.
+        let confirmed = try XCTUnwrap(parseVM.confirmPendingCandidates(entryId: entry.id))
+        XCTAssertEqual(confirmed.confirmedCount, 3)
+        XCTAssertEqual(try store.fetchLocalResults(entryId: entry.id).count, 3)
+
+        // Attempting to re-parse on the unchanged confirmed entry MUST be guarded (no duplicate batch).
+        XCTAssertTrue(parseVM.isConfirmedForCurrentBasis(entryId: entry.id))
+        let duplicateTask = parseVM.startParseAfterConsent(entryId: entry.id)
+        XCTAssertNil(duplicateTask, "Re-parsing an already-confirmed unchanged entry must be guarded")
+        XCTAssertEqual(channel.requests.count, 2)
+        XCTAssertEqual(try store.fetchLocalResults(entryId: entry.id).count, 3)
+
+        // Confirmed-basis guard survives cold restart too.
+        let reopenedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let reopenedTimeline = TimelineViewModel(store: reopenedStore, clock: clock)
+        XCTAssertTrue(reopenedTimeline.loadEntries())
+        let reopenedParseVM = NoteParseViewModel(timelineViewModel: reopenedTimeline, parseStore: reopenedStore, channel: channel, clock: clock)
+        reopenedParseVM.loadState(for: entry.id)
+        XCTAssertTrue(reopenedParseVM.isConfirmedForCurrentBasis(entryId: entry.id))
+        XCTAssertNil(reopenedParseVM.startParseAfterConsent(entryId: entry.id))
+
+        // After user explicitly undoes one confirmed result, basis changes -> fresh parse allowed with new requestId.
+        let firstResult = try XCTUnwrap(reopenedTimeline.localResults(for: entry.id).first)
+        XCTAssertTrue(reopenedTimeline.undoLocalResult(entryId: entry.id, LocalResultGuard(firstResult)))
+        XCTAssertFalse(reopenedParseVM.isConfirmedForCurrentBasis(entryId: entry.id))
+        await reopenedParseVM.startParseAfterConsent(entryId: entry.id)?.value
+        XCTAssertEqual(channel.requests.count, 3)
+        XCTAssertNotEqual(channel.requests[2].requestId, firstRequestId, "Changed basis after undo must start a fresh requestId")
+    }
+
+    // Review Fix RED #7 (Spec Minor #2): Non-cooperative channel that ignores Task cancellation
+    // must NOT hang past timeoutDuration.
+    @MainActor
+    func testFix7_NonCooperativeChannelReturnsTimedOutPromptly() async throws {
+        let clock = try shanghaiClock()
+        let storeURL = tempDir.appendingPathComponent("pa07-fix7-noncoop-timeout.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let timelineVM = TimelineViewModel(store: store, clock: clock)
+        XCTAssertTrue(timelineVM.loadEntries())
+
+        timelineVM.draftText = lunchRawText
+        let entry = try XCTUnwrap(timelineVM.submitDraft()).entry
+
+        let nonCooperativeChannel = ControlledNoteParseChannel { req in
+            // Deliberately ignores Swift Task cancellation for 2.0 seconds.
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global().asyncAfter(deadline: .now() + 2.0) {
+                    continuation.resume()
+                }
+            }
+            return Self.makeLunchResponse(for: req)
+        }
+
+        let parseVM = NoteParseViewModel(
+            timelineViewModel: timelineVM,
+            parseStore: store,
+            channel: nonCooperativeChannel,
+            clock: clock,
+            timeoutDuration: .milliseconds(120)
+        )
+
+        let start = ContinuousClock.now
+        await parseVM.startParseAfterConsent(entryId: entry.id, requestId: "req-fix7-noncoop")?.value
+        let elapsed = start.duration(to: .now)
+        let elapsedSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+
+        XCTAssertEqual(parseVM.state(for: entry.id).status, .timedOut)
+        XCTAssertLessThan(elapsedSeconds, 0.8, "Non-cooperative channel must not block past timeout (actual \(elapsedSeconds)s)")
     }
 }

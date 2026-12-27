@@ -86,13 +86,12 @@ public enum NoteParseValidator {
         guard response.entryId == currentEntry.id, response.entryId == request.entryId else {
             return .stale(reason: "entry_id_mismatch")
         }
-        guard response.inputVersion == currentEntry.currentVersionNumber,
-              response.inputVersion == request.inputVersion else {
+        let currentBasis = NoteParseBasis.capture(entry: currentEntry, localResults: currentLocalResults)
+        guard response.inputVersion == currentBasis.entryVersion,
+              request.inputVersion == currentBasis.entryVersion else {
             return .stale(reason: "input_version_mismatch")
         }
-        let currentSnapshot = LocalResultRevisionSnapshot.capture(from: currentLocalResults)
-        guard currentSnapshot == request.localResultSnapshot,
-              response.localResultSnapshot == currentSnapshot else {
+        guard response.basis == currentBasis, request.basis == currentBasis else {
             return .stale(reason: "local_result_snapshot_changed")
         }
 
@@ -232,14 +231,7 @@ public enum NoteParseValidator {
             var finalOptions = validatedOptions
             if raw.category == .expenseCandidate && hasAmbiguousRef && hasMultipleAmounts {
                 if finalOptions.count < 2 {
-                    finalOptions = extractedAmounts.enumerated().map { index, item in
-                        NoteParseDisambiguationOption(
-                            id: "amount-opt-\(index + 1)",
-                            label: "\(LocalResultKind.formatCNY(cents: item.cents))（\(item.contextLabel)）",
-                            kind: .expenseCandidate(amountCents: item.cents),
-                            evidenceSpan: item.span
-                        )
-                    }
+                    finalOptions = Self.disambiguationOptions(from: extractedAmounts)
                 }
                 if finalPrompt == nil || finalPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
                     finalPrompt = "原文有两笔金额，请明确选择“刚才那个”对应哪一笔"
@@ -277,19 +269,11 @@ public enum NoteParseValidator {
     }
 
     private static func enclosingClause(for span: NoteParseEvidenceSpan, in rawText: String) -> String {
-        let utf16 = rawText.utf16
-        guard span.utf16Location >= 0,
-              span.utf16Location + span.utf16Length <= utf16.count else {
-            return span.quotedText
-        }
-        let startUTF16 = utf16.index(utf16.startIndex, offsetBy: span.utf16Location)
-        let endUTF16 = utf16.index(utf16.startIndex, offsetBy: span.utf16Location + span.utf16Length)
-        guard let spanStart = String.Index(startUTF16, within: rawText),
-              let spanEnd = String.Index(endUTF16, within: rawText) else {
+        guard let range = span.stringRange(in: rawText) else {
             return span.quotedText
         }
 
-        var clauseStart = spanStart
+        var clauseStart = range.lowerBound
         while clauseStart > rawText.startIndex {
             let prev = rawText.index(before: clauseStart)
             if rawText[prev].unicodeScalars.allSatisfy({ clauseDelimiters.contains($0) }) {
@@ -298,7 +282,7 @@ public enum NoteParseValidator {
             clauseStart = prev
         }
 
-        var clauseEnd = spanEnd
+        var clauseEnd = range.upperBound
         while clauseEnd < rawText.endIndex {
             if rawText[clauseEnd].unicodeScalars.allSatisfy({ clauseDelimiters.contains($0) }) {
                 break
@@ -308,19 +292,21 @@ public enum NoteParseValidator {
         return String(rawText[clauseStart..<clauseEnd])
     }
 
-    private struct ExtractedAmount {
-        let cents: Int
-        let span: NoteParseEvidenceSpan
-        let contextLabel: String
+    public struct ExtractedAmountSpan: Sendable, Equatable, Hashable {
+        public let cents: Int
+        public let span: NoteParseEvidenceSpan
+        public let contextLabel: String
     }
 
-    private static func extractAmountSpans(from rawText: String) -> [ExtractedAmount] {
+    /// Extracts distinct positive CNY amount spans from `rawText` in source order. Shared by the
+    /// deterministic validator and DEBUG channel doubles so disambiguation stays consistent.
+    public static func extractAmountSpans(from rawText: String) -> [ExtractedAmountSpan] {
         guard let regex = try? NSRegularExpression(pattern: #"(?<![0-9.])([0-9]+(?:\.[0-9]{1,2})?)(?![0-9.])"#) else {
             return []
         }
         let nsRange = NSRange(location: 0, length: rawText.utf16.count)
         let matches = regex.matches(in: rawText, options: [], range: nsRange)
-        var results: [ExtractedAmount] = []
+        var results: [ExtractedAmountSpan] = []
         var seenCents = Set<Int>()
         for match in matches {
             let r = match.range(at: 1)
@@ -331,8 +317,24 @@ public enum NoteParseValidator {
             let span = NoteParseEvidenceSpan(utf16Location: r.location, utf16Length: r.length, quotedText: token)
             let clause = enclosingClause(for: span, in: rawText).trimmingCharacters(in: .whitespacesAndNewlines)
             let label = clause.count <= 14 ? clause : String(clause.prefix(14))
-            results.append(ExtractedAmount(cents: cents, span: span, contextLabel: label))
+            results.append(ExtractedAmountSpan(cents: cents, span: span, contextLabel: label))
         }
         return results
+    }
+
+    /// Builds standardized disambiguation options for extracted amounts using stable `amount-opt-N` IDs.
+    public static func amountDisambiguationOptions(from rawText: String) -> [NoteParseDisambiguationOption] {
+        disambiguationOptions(from: extractAmountSpans(from: rawText))
+    }
+
+    private static func disambiguationOptions(from extracted: [ExtractedAmountSpan]) -> [NoteParseDisambiguationOption] {
+        extracted.enumerated().map { index, item in
+            NoteParseDisambiguationOption(
+                id: "amount-opt-\(index + 1)",
+                label: "\(LocalResultKind.formatCNY(cents: item.cents))（\(item.contextLabel)）",
+                kind: .expenseCandidate(amountCents: item.cents),
+                evidenceSpan: item.span
+            )
+        }
     }
 }

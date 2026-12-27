@@ -6,8 +6,7 @@ public struct NoteParseEntryState: Sendable, Equatable {
     public var activeRequestId: String?
     public var latestReceipt: NoteParseReceipt?
     public var candidates: [NoteParseCandidate] = []
-    public var snapshotAtParse: [LocalResultRevisionSnapshot] = []
-    public var entryVersionAtParse: Int = 1
+    public var basisAtParse: NoteParseBasis = NoteParseBasis()
     public var errorMessage: String?
 
     public init() {}
@@ -23,11 +22,76 @@ public struct NoteParseEntryState: Sendable, Equatable {
     public var isProcessing: Bool {
         status == .processing
     }
+
+    /// True when the entry is not blocked in an in-flight parse or pending review, so the user can
+    /// immediately continue with manual PA-05 local results.
+    public var canContinueManually: Bool {
+        status != .processing && pendingCandidates.isEmpty
+    }
+}
+
+/// Lock-guarded first-wins gate used to race a channel call against a timeout without structured
+/// `withTaskGroup` awaiting a non-cooperative channel past the deadline.
+private final class ParseRaceGate: @unchecked Sendable {
+    typealias RaceResult = Result<NoteParseChannelResponse, NoteParseChannelError>
+
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<RaceResult, Never>?
+    private var pendingResult: RaceResult?
+    private var finished = false
+    private var tasks: [Task<Void, Never>] = []
+
+    func setTasks(_ newTasks: [Task<Void, Never>]) {
+        let shouldCancel = lock.withLock {
+            tasks = newTasks
+            return finished
+        }
+        if shouldCancel {
+            for task in newTasks { task.cancel() }
+        }
+    }
+
+    func attachContinuation(_ cont: CheckedContinuation<RaceResult, Never>) {
+        let immediate: RaceResult? = lock.withLock {
+            if let pending = pendingResult {
+                pendingResult = nil
+                return pending
+            }
+            continuation = cont
+            return nil
+        }
+        if let immediate {
+            cont.resume(returning: immediate)
+        }
+    }
+
+    func finish(with result: RaceResult) {
+        let (cont, tasksToCancel): (CheckedContinuation<RaceResult, Never>?, [Task<Void, Never>]) = lock.withLock {
+            guard !finished else { return (nil, []) }
+            finished = true
+            let captured = tasks
+            tasks = []
+            if let existing = continuation {
+                continuation = nil
+                return (existing, captured)
+            } else {
+                pendingResult = result
+                return (nil, captured)
+            }
+        }
+        for task in tasksToCancel { task.cancel() }
+        cont?.resume(returning: result)
+    }
 }
 
 @MainActor
 @Observable
 public final class NoteParseViewModel {
+    private struct PendingParseAttempt: Equatable {
+        let requestId: String
+        let basis: NoteParseBasis
+    }
+
     public private(set) var statesByEntry: [UUID: NoteParseEntryState] = [:]
     public private(set) var outboundRequestCount: Int = 0
     public private(set) var lastOutboundRequest: NoteParseRequest?
@@ -40,6 +104,7 @@ public final class NoteParseViewModel {
     public let timeoutDuration: Duration
 
     private var activeTasks: [UUID: Task<Void, Never>] = [:]
+    private var pendingParseAttempts: [UUID: PendingParseAttempt] = [:]
 
     public init(
         timelineViewModel: TimelineViewModel,
@@ -77,18 +142,36 @@ public final class NoteParseViewModel {
         statesByEntry[entryId] ?? NoteParseEntryState()
     }
 
+    /// True when this entry has already confirmed a parse batch and neither its entry version nor
+    /// its local results have changed since confirmation.
+    public func isConfirmedForCurrentBasis(entryId: UUID) -> Bool {
+        guard let basis = currentBasis(for: entryId) else { return false }
+        let current = state(for: entryId)
+        return current.status == .confirmed && current.basisAtParse == basis
+    }
+
+    /// Clears any retained retry request ID for `entryId` so the next attempt allocates a fresh ID.
+    public func resetPendingParseAttempt(for entryId: UUID) {
+        pendingParseAttempts[entryId] = nil
+    }
+
     public func loadState(for entryId: UUID) {
         guard let store = ensureStore() else { return }
         guard let latest = try? store.fetchLatestParseState(entryId: entryId) else { return }
-        var s = statesByEntry[entryId] ?? NoteParseEntryState()
-        if s.status != .processing {
+        guard statesByEntry[entryId]?.status != .processing else { return }
+        mutateState(for: entryId) { s in
             s.status = latest.receipt.status
             s.activeRequestId = latest.receipt.requestId
             s.latestReceipt = latest.receipt
             s.candidates = latest.candidates
-            s.entryVersionAtParse = latest.receipt.inputVersion
-            s.snapshotAtParse = LocalResultRevisionSnapshot.capture(from: timelineViewModel.localResults(for: entryId))
-            statesByEntry[entryId] = s
+            // Preserve the persisted basis from parse time (never rebase onto mutated local results).
+            s.basisAtParse = latest.receipt.basis
+        }
+        if Self.isRetryableOrPendingStatus(latest.receipt.status), pendingParseAttempts[entryId] == nil {
+            pendingParseAttempts[entryId] = PendingParseAttempt(
+                requestId: latest.receipt.requestId,
+                basis: latest.receipt.basis
+            )
         }
     }
 
@@ -96,10 +179,10 @@ public final class NoteParseViewModel {
     public func refuseOutboundSend(for entryId: UUID) {
         activeTasks[entryId]?.cancel()
         activeTasks[entryId] = nil
-        var s = statesByEntry[entryId] ?? NoteParseEntryState()
-        s.status = .refused
-        s.errorMessage = nil
-        statesByEntry[entryId] = s
+        mutateState(for: entryId) { s in
+            s.status = .refused
+            s.errorMessage = nil
+        }
     }
 
     /// Cancels an active in-flight parse task cleanly (e.g., when navigating away or restarting).
@@ -116,26 +199,51 @@ public final class NoteParseViewModel {
         requestId: String? = nil
     ) -> Task<Void, Never>? {
         guard let entry = timelineViewModel.entry(id: entryId) else { return nil }
+        let basis = NoteParseBasis.capture(
+            entry: entry,
+            localResults: timelineViewModel.localResults(for: entryId)
+        )
+
+        // AC4 UI guard: once confirmed on the unchanged (entryVersion, localResultSnapshot), do not
+        // re-create a duplicate batch unless the user changes the entry or undoes/edits results.
+        if requestId == nil && isConfirmedForCurrentBasis(entryId: entryId) {
+            return nil
+        }
+
         activeTasks[entryId]?.cancel()
 
-        let resolvedRequestId = requestId ?? UUID().uuidString
-        let snapshot = LocalResultRevisionSnapshot.capture(from: timelineViewModel.localResults(for: entryId))
+        let resolvedRequestId: String
+        if let requestId {
+            resolvedRequestId = requestId
+        } else if let pending = pendingParseAttempts[entryId], pending.basis == basis {
+            resolvedRequestId = pending.requestId
+        } else if let current = statesByEntry[entryId],
+                  let existingId = current.activeRequestId,
+                  current.basisAtParse == basis,
+                  Self.isRetryableOrPendingStatus(current.status) {
+            resolvedRequestId = existingId
+        } else {
+            resolvedRequestId = UUID().uuidString
+        }
+
+        if requestId == nil {
+            pendingParseAttempts[entryId] = PendingParseAttempt(requestId: resolvedRequestId, basis: basis)
+        }
+
         let request = NoteParseRequest(
             protocolVersion: NoteParseProtocol.currentVersion,
             requestId: resolvedRequestId,
             entryId: entryId,
-            inputVersion: entry.currentVersionNumber,
-            rawText: entry.rawText,
-            localResultSnapshot: snapshot
+            basis: basis,
+            rawText: entry.rawText
         )
 
-        var s = statesByEntry[entryId] ?? NoteParseEntryState()
-        s.status = .processing
-        s.activeRequestId = resolvedRequestId
-        s.entryVersionAtParse = entry.currentVersionNumber
-        s.snapshotAtParse = snapshot
-        s.errorMessage = nil
-        statesByEntry[entryId] = s
+        mutateState(for: entryId) { s in
+            s.status = .processing
+            s.activeRequestId = resolvedRequestId
+            s.basisAtParse = basis
+            s.errorMessage = nil
+        }
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -148,54 +256,24 @@ public final class NoteParseViewModel {
     /// Edits a pending parse candidate's value in place (before confirmation).
     @discardableResult
     public func editCandidate(entryId: UUID, candidateId: UUID, kind: LocalResultKind) -> Bool {
-        guard let store = ensureStore() else {
-            setError("无法打开本机档案，请重试", for: entryId)
-            return false
-        }
-        do {
-            let updated = try store.updateParseCandidateValue(id: candidateId, kind: kind)
-            updateCandidateInState(entryId: entryId, updated: updated)
-            clearError(for: entryId)
-            return true
-        } catch {
-            setError(errorText(for: error, fallback: "未能保存建议修改，请重试"), for: entryId)
-            return false
+        mutateCandidate(entryId: entryId, fallbackMessage: "未能保存建议修改，请重试") { store in
+            try store.updateParseCandidateValue(id: candidateId, kind: kind)
         }
     }
 
     /// Explicitly resolves an ambiguous reference candidate (e.g. "刚才那个" with two amounts).
     @discardableResult
     public func selectDisambiguation(entryId: UUID, candidateId: UUID, optionId: String) -> Bool {
-        guard let store = ensureStore() else {
-            setError("无法打开本机档案，请重试", for: entryId)
-            return false
-        }
-        do {
-            let updated = try store.selectParseDisambiguation(candidateId: candidateId, optionId: optionId)
-            updateCandidateInState(entryId: entryId, updated: updated)
-            clearError(for: entryId)
-            return true
-        } catch {
-            setError(errorText(for: error, fallback: "未能保存选择，请重试"), for: entryId)
-            return false
+        mutateCandidate(entryId: entryId, fallbackMessage: "未能保存选择，请重试") { store in
+            try store.selectParseDisambiguation(candidateId: candidateId, optionId: optionId)
         }
     }
 
     /// Rejects a single unwanted parse candidate (e.g., guessed expense) without affecting others.
     @discardableResult
     public func rejectCandidate(entryId: UUID, candidateId: UUID) -> Bool {
-        guard let store = ensureStore() else {
-            setError("无法打开本机档案，请重试", for: entryId)
-            return false
-        }
-        do {
-            let updated = try store.rejectParseCandidate(id: candidateId)
-            updateCandidateInState(entryId: entryId, updated: updated)
-            clearError(for: entryId)
-            return true
-        } catch {
-            setError(errorText(for: error, fallback: "未能拒绝该建议，请重试"), for: entryId)
-            return false
+        mutateCandidate(entryId: entryId, fallbackMessage: "未能拒绝该建议，请重试") { store in
+            try store.rejectParseCandidate(id: candidateId)
         }
     }
 
@@ -226,25 +304,26 @@ public final class NoteParseViewModel {
             let result = try store.confirmParseCandidates(
                 entryId: entryId,
                 requestId: requestId,
-                expectedEntryVersion: current.entryVersionAtParse,
-                expectedSnapshot: current.snapshotAtParse
+                expectedBasis: current.basisAtParse
             )
             _ = timelineViewModel.loadEntries()
-            var next = statesByEntry[entryId] ?? NoteParseEntryState()
-            next.status = result.parseReceipt.status
-            next.latestReceipt = result.parseReceipt
-            next.candidates = result.candidates
-            next.snapshotAtParse = LocalResultRevisionSnapshot.capture(from: timelineViewModel.localResults(for: entryId))
-            next.errorMessage = nil
-            statesByEntry[entryId] = next
+            pendingParseAttempts[entryId] = nil
+            mutateState(for: entryId) { next in
+                next.status = result.parseReceipt.status
+                next.latestReceipt = result.parseReceipt
+                next.candidates = result.candidates
+                next.basisAtParse = result.parseReceipt.basis
+                next.errorMessage = nil
+            }
             return result.confirmationReceipt
         } catch {
             if let storeError = error as? TimelineStoreError, storeError == .staleNoteParseSnapshot {
-                var next = statesByEntry[entryId] ?? NoteParseEntryState()
-                next.status = .staleRejected
-                next.candidates = []
-                next.errorMessage = NoteParseStatus.staleRejected.userMessage
-                statesByEntry[entryId] = next
+                pendingParseAttempts[entryId] = nil
+                mutateState(for: entryId) { next in
+                    next.status = .staleRejected
+                    next.candidates = []
+                    next.errorMessage = NoteParseStatus.staleRejected.userMessage
+                }
             } else {
                 setError(errorText(for: error, fallback: "未能确认分析建议，请重试"), for: entryId)
             }
@@ -262,10 +341,14 @@ public final class NoteParseViewModel {
            let existing = existingReceipts.first(where: { $0.requestId == request.requestId }),
            existing.status == .readyForReview || existing.status == .confirmed {
             let existingCandidates = (try? store.fetchParseCandidates(entryId: request.entryId, requestId: request.requestId)) ?? []
+            if existing.status == .confirmed {
+                pendingParseAttempts[request.entryId] = nil
+            }
             applyStateIfCurrent(requestId: request.requestId, entryId: request.entryId) { s in
                 s.status = existing.status
                 s.latestReceipt = existing
                 s.candidates = existingCandidates
+                s.basisAtParse = existing.basis
                 s.errorMessage = nil
             }
             return
@@ -338,35 +421,46 @@ public final class NoteParseViewModel {
         }
     }
 
+    /// Races the channel call against `timeoutDuration` using unstructured tasks and a lock-guarded
+    /// continuation so even a non-cooperative channel that ignores Task cancellation cannot block
+    /// past the deadline.
     private func invokeChannelWithTimeout(
         request: NoteParseRequest
     ) async -> Result<NoteParseChannelResponse, NoteParseChannelError> {
         let activeChannel = self.channel
         let timeout = self.timeoutDuration
-        return await withTaskGroup(of: Result<NoteParseChannelResponse, NoteParseChannelError>.self) { group in
-            group.addTask {
-                do {
-                    let response = try await activeChannel.parse(request)
-                    return .success(response)
-                } catch let parseError as NoteParseChannelError {
-                    return .failure(parseError)
-                } catch is CancellationError {
-                    return .failure(.cancelled)
-                } catch {
-                    return .failure(.malformedOutput("channel_error"))
+        let gate = ParseRaceGate()
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                gate.attachContinuation(continuation)
+
+                let channelTask = Task {
+                    do {
+                        let response = try await activeChannel.parse(request)
+                        gate.finish(with: .success(response))
+                    } catch let parseError as NoteParseChannelError {
+                        gate.finish(with: .failure(parseError))
+                    } catch is CancellationError {
+                        gate.finish(with: .failure(.cancelled))
+                    } catch {
+                        gate.finish(with: .failure(.malformedOutput("channel_error")))
+                    }
                 }
-            }
-            group.addTask {
-                do {
-                    try await Task.sleep(for: timeout)
-                    return .failure(.timedOut)
-                } catch {
-                    return .failure(.cancelled)
+
+                let timeoutTask = Task {
+                    do {
+                        try await Task.sleep(for: timeout)
+                        gate.finish(with: .failure(.timedOut))
+                    } catch {
+                        // Cancelled when the channel won or the outer task cancelled.
+                    }
                 }
+
+                gate.setTasks([channelTask, timeoutTask])
             }
-            let first = await group.next() ?? .failure(.cancelled)
-            group.cancelAll()
-            return first
+        } onCancel: {
+            gate.finish(with: .failure(.cancelled))
         }
     }
 
@@ -390,7 +484,7 @@ public final class NoteParseViewModel {
             let receipt = NoteParseReceipt(
                 requestId: request.requestId,
                 entryId: request.entryId,
-                inputVersion: request.inputVersion,
+                basis: request.basis,
                 protocolVersion: response.protocolVersion,
                 channelVersion: response.channelVersion,
                 status: status,
@@ -408,13 +502,16 @@ public final class NoteParseViewModel {
                 let saved = try store.saveParseOutcome(
                     receipt: receipt,
                     candidates: candidates,
-                    expectedEntryVersion: request.inputVersion,
-                    expectedSnapshot: request.localResultSnapshot
+                    expectedBasis: request.basis
                 )
+                if saved.receipt.status == .noActionableCandidates {
+                    pendingParseAttempts[request.entryId] = nil
+                }
                 applyStateIfCurrent(requestId: request.requestId, entryId: request.entryId) { s in
                     s.status = saved.receipt.status
                     s.latestReceipt = saved.receipt
                     s.candidates = saved.candidates
+                    s.basisAtParse = saved.receipt.basis
                     s.errorMessage = nil
                 }
             } catch TimelineStoreError.staleNoteParseSnapshot {
@@ -472,7 +569,7 @@ public final class NoteParseViewModel {
         let receipt = NoteParseReceipt(
             requestId: request.requestId,
             entryId: request.entryId,
-            inputVersion: request.inputVersion,
+            basis: request.basis,
             protocolVersion: request.protocolVersion,
             channelVersion: channelVersion,
             status: status,
@@ -487,16 +584,27 @@ public final class NoteParseViewModel {
            let saved = try? store.saveParseOutcome(
             receipt: receipt,
             candidates: [],
-            expectedEntryVersion: nil,
-            expectedSnapshot: nil
+            expectedBasis: nil
            ) {
             savedReceipt = saved.receipt
+        }
+        if !Self.isRetryableOrPendingStatus(status) {
+            pendingParseAttempts[request.entryId] = nil
         }
         applyStateIfCurrent(requestId: request.requestId, entryId: request.entryId) { s in
             s.status = status
             s.latestReceipt = savedReceipt
             s.candidates = []
             s.errorMessage = nil
+        }
+    }
+
+    private static func isRetryableOrPendingStatus(_ status: NoteParseStatus) -> Bool {
+        switch status {
+        case .timedOut, .unavailable, .malformed, .readyForReview:
+            return true
+        default:
+            return false
         }
     }
 
@@ -524,8 +632,46 @@ public final class NoteParseViewModel {
         return parts.joined(separator: " ")
     }
 
+    private func currentBasis(for entryId: UUID) -> NoteParseBasis? {
+        guard let entry = timelineViewModel.entry(id: entryId) else { return nil }
+        return NoteParseBasis.capture(
+            entry: entry,
+            localResults: timelineViewModel.localResults(for: entryId)
+        )
+    }
+
+    private func mutateCandidate(
+        entryId: UUID,
+        fallbackMessage: String,
+        operation: (any NoteParseStore) throws -> NoteParseCandidate
+    ) -> Bool {
+        guard let store = ensureStore() else {
+            setError("无法打开本机档案，请重试", for: entryId)
+            return false
+        }
+        do {
+            let updated = try operation(store)
+            mutateState(for: entryId) { s in
+                if let idx = s.candidates.firstIndex(where: { $0.id == updated.id }) {
+                    s.candidates[idx] = updated
+                }
+                s.errorMessage = nil
+            }
+            return true
+        } catch {
+            setError(errorText(for: error, fallback: fallbackMessage), for: entryId)
+            return false
+        }
+    }
+
     private func isActiveRequest(_ requestId: String, for entryId: UUID) -> Bool {
         statesByEntry[entryId]?.activeRequestId == requestId
+    }
+
+    private func mutateState(for entryId: UUID, _ mutate: (inout NoteParseEntryState) -> Void) {
+        var s = statesByEntry[entryId] ?? NoteParseEntryState()
+        mutate(&s)
+        statesByEntry[entryId] = s
     }
 
     private func applyStateIfCurrent(
@@ -534,29 +680,11 @@ public final class NoteParseViewModel {
         mutate: (inout NoteParseEntryState) -> Void
     ) {
         guard isActiveRequest(requestId, for: entryId) else { return }
-        var s = statesByEntry[entryId] ?? NoteParseEntryState()
-        mutate(&s)
-        statesByEntry[entryId] = s
-    }
-
-    private func updateCandidateInState(entryId: UUID, updated: NoteParseCandidate) {
-        var s = statesByEntry[entryId] ?? NoteParseEntryState()
-        if let idx = s.candidates.firstIndex(where: { $0.id == updated.id }) {
-            s.candidates[idx] = updated
-        }
-        statesByEntry[entryId] = s
+        mutateState(for: entryId, mutate)
     }
 
     private func setError(_ message: String, for entryId: UUID) {
-        var s = statesByEntry[entryId] ?? NoteParseEntryState()
-        s.errorMessage = message
-        statesByEntry[entryId] = s
-    }
-
-    private func clearError(for entryId: UUID) {
-        var s = statesByEntry[entryId] ?? NoteParseEntryState()
-        s.errorMessage = nil
-        statesByEntry[entryId] = s
+        mutateState(for: entryId) { $0.errorMessage = message }
     }
 
     private func errorText(for error: Error, fallback: String) -> String {

@@ -32,6 +32,25 @@ public struct LocalResultRevisionSnapshot: Sendable, Equatable, Hashable, Codabl
     }
 }
 
+/// Captures an entry's current version alongside the revision snapshot of its local results so
+/// parse requests, responses, receipts and confirmation guards treat them as a single cohesive basis.
+public struct NoteParseBasis: Sendable, Equatable, Hashable, Codable {
+    public let entryVersion: Int
+    public let localResultSnapshot: [LocalResultRevisionSnapshot]
+
+    public init(entryVersion: Int = 1, localResultSnapshot: [LocalResultRevisionSnapshot] = []) {
+        self.entryVersion = entryVersion
+        self.localResultSnapshot = localResultSnapshot
+    }
+
+    public static func capture(entry: TimelineEntry, localResults: [LocalResult]) -> NoteParseBasis {
+        NoteParseBasis(
+            entryVersion: entry.currentVersionNumber,
+            localResultSnapshot: LocalResultRevisionSnapshot.capture(from: localResults)
+        )
+    }
+}
+
 extension LocalResultState: Codable {}
 
 /// UTF-16 range strictly inside a note's `rawText`, paired with its verified verbatim substring.
@@ -56,8 +75,9 @@ public struct NoteParseEvidenceSpan: Sendable, Equatable, Hashable, Codable {
         return NoteParseEvidenceSpan(utf16Location: start, utf16Length: length, quotedText: substring)
     }
 
-    /// Validates bounds, UTF-16 scalar alignment and verbatim quote equality against `rawText`.
-    public func validatedSubstring(in rawText: String) -> String? {
+    /// Resolves a verified, overflow-safe Swift `Range<String.Index>` inside `rawText`, or `nil`
+    /// if the UTF-16 offsets are out of bounds or not aligned to Unicode scalar boundaries.
+    public func stringRange(in rawText: String) -> Range<String.Index>? {
         let total = rawText.utf16.count
         guard utf16Location >= 0, utf16Length > 0 else { return nil }
         let (endOffset, overflow) = utf16Location.addingReportingOverflow(utf16Length)
@@ -70,7 +90,13 @@ public struct NoteParseEvidenceSpan: Sendable, Equatable, Hashable, Codable {
               startIndex < endIndex else {
             return nil
         }
-        let extracted = String(rawText[startIndex..<endIndex])
+        return startIndex..<endIndex
+    }
+
+    /// Validates bounds, UTF-16 scalar alignment and verbatim quote equality against `rawText`.
+    public func validatedSubstring(in rawText: String) -> String? {
+        guard let range = stringRange(in: rawText) else { return nil }
+        let extracted = String(rawText[range])
         guard !extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         if !quotedText.isEmpty && quotedText != extracted {
             return nil
@@ -172,30 +198,30 @@ public struct NoteParseChannelCandidate: Sendable, Equatable, Hashable {
     }
 }
 
-/// Bounded single-note parse request. Carries ONLY the selected synthetic raw note, never history
+/// Bounded single-note parse request. Carries ONLY the selected raw note, never history
 /// or other entries or credentials.
 public struct NoteParseRequest: Sendable, Equatable, Hashable {
     public let protocolVersion: Int
     public let requestId: String
     public let entryId: UUID
-    public let inputVersion: Int
+    public let basis: NoteParseBasis
     public let rawText: String
-    public let localResultSnapshot: [LocalResultRevisionSnapshot]
+
+    public var inputVersion: Int { basis.entryVersion }
+    public var localResultSnapshot: [LocalResultRevisionSnapshot] { basis.localResultSnapshot }
 
     public init(
         protocolVersion: Int = NoteParseProtocol.currentVersion,
         requestId: String,
         entryId: UUID,
-        inputVersion: Int,
-        rawText: String,
-        localResultSnapshot: [LocalResultRevisionSnapshot]
+        basis: NoteParseBasis,
+        rawText: String
     ) {
         self.protocolVersion = protocolVersion
         self.requestId = requestId
         self.entryId = entryId
-        self.inputVersion = inputVersion
+        self.basis = basis
         self.rawText = rawText
-        self.localResultSnapshot = localResultSnapshot
     }
 }
 
@@ -205,18 +231,19 @@ public struct NoteParseChannelResponse: Sendable, Equatable {
     public let channelVersion: String
     public let requestId: String
     public let entryId: UUID
-    public let inputVersion: Int
-    public let localResultSnapshot: [LocalResultRevisionSnapshot]
+    public let basis: NoteParseBasis
     public let candidates: [NoteParseChannelCandidate]
     public let forbiddenExternalActions: [String]
+
+    public var inputVersion: Int { basis.entryVersion }
+    public var localResultSnapshot: [LocalResultRevisionSnapshot] { basis.localResultSnapshot }
 
     public init(
         protocolVersion: Int = NoteParseProtocol.currentVersion,
         channelVersion: String,
         requestId: String,
         entryId: UUID,
-        inputVersion: Int,
-        localResultSnapshot: [LocalResultRevisionSnapshot],
+        basis: NoteParseBasis,
         candidates: [NoteParseChannelCandidate],
         forbiddenExternalActions: [String] = []
     ) {
@@ -224,8 +251,7 @@ public struct NoteParseChannelResponse: Sendable, Equatable {
         self.channelVersion = channelVersion
         self.requestId = requestId
         self.entryId = entryId
-        self.inputVersion = inputVersion
-        self.localResultSnapshot = localResultSnapshot
+        self.basis = basis
         self.candidates = candidates
         self.forbiddenExternalActions = forbiddenExternalActions
     }
@@ -369,12 +395,12 @@ public enum NoteParseStatus: String, Sendable, Equatable, Hashable, Codable {
 }
 
 /// Local parse receipt stored on device. Carries only protocol/channel version, request identity,
-/// status, counts and sanitized summary — never credentials, tokens or secrets.
+/// entry/snapshot basis, status, counts and sanitized summary — never credentials, tokens or secrets.
 public struct NoteParseReceipt: Identifiable, Sendable, Equatable, Hashable {
     public let id: UUID
     public let requestId: String
     public let entryId: UUID
-    public let inputVersion: Int
+    public let basis: NoteParseBasis
     public let protocolVersion: Int
     public let channelVersion: String
     public let status: NoteParseStatus
@@ -384,11 +410,14 @@ public struct NoteParseReceipt: Identifiable, Sendable, Equatable, Hashable {
     public let createdAt: Date
     public let updatedAt: Date
 
+    public var inputVersion: Int { basis.entryVersion }
+    public var localResultSnapshot: [LocalResultRevisionSnapshot] { basis.localResultSnapshot }
+
     public init(
         id: UUID = UUID(),
         requestId: String,
         entryId: UUID,
-        inputVersion: Int,
+        basis: NoteParseBasis,
         protocolVersion: Int = NoteParseProtocol.currentVersion,
         channelVersion: String,
         status: NoteParseStatus,
@@ -401,7 +430,7 @@ public struct NoteParseReceipt: Identifiable, Sendable, Equatable, Hashable {
         self.id = id
         self.requestId = requestId
         self.entryId = entryId
-        self.inputVersion = inputVersion
+        self.basis = basis
         self.protocolVersion = protocolVersion
         self.channelVersion = channelVersion
         self.status = status
@@ -445,8 +474,7 @@ public protocol NoteParseStore: Sendable {
     func saveParseOutcome(
         receipt: NoteParseReceipt,
         candidates: [NoteParseCandidate],
-        expectedEntryVersion: Int?,
-        expectedSnapshot: [LocalResultRevisionSnapshot]?
+        expectedBasis: NoteParseBasis?
     ) throws -> NoteParseSaveResult
 
     func updateParseCandidateValue(id: UUID, kind: LocalResultKind) throws -> NoteParseCandidate
@@ -456,8 +484,7 @@ public protocol NoteParseStore: Sendable {
     func confirmParseCandidates(
         entryId: UUID,
         requestId: String,
-        expectedEntryVersion: Int,
-        expectedSnapshot: [LocalResultRevisionSnapshot]
+        expectedBasis: NoteParseBasis
     ) throws -> NoteParseConfirmResult
 
     func fetchParseReceipts(entryId: UUID) throws -> [NoteParseReceipt]

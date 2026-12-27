@@ -16,6 +16,17 @@ enum LocalResultEditorMode: Equatable, Identifiable {
             return "parse-\(candidate.id.uuidString)"
         }
     }
+
+    var editingKind: LocalResultKind? {
+        switch self {
+        case .add:
+            return nil
+        case .edit(let result):
+            return result.kind
+        case .editParseCandidate(let candidate):
+            return candidate.kind
+        }
+    }
 }
 
 enum LocalResultEditorSubmission: Equatable {
@@ -68,79 +79,44 @@ struct LocalResultEditorSheet: View {
     init(mode: LocalResultEditorMode, onSubmit: @escaping (LocalResultEditorSubmission) -> String?) {
         self.mode = mode
         self.onSubmit = onSubmit
-        switch mode {
-        case .add:
+        switch mode.editingKind {
+        case nil:
             _includeExpense = State(initialValue: true)
             _includeCoffee = State(initialValue: true)
             _includePromise = State(initialValue: true)
             _expenseText = State(initialValue: "")
             _coffeeCups = State(initialValue: 1)
             _promiseText = State(initialValue: "")
-        case .edit(let result):
-            switch result.kind {
-            case .expenseCandidate(let amountCents):
-                _includeExpense = State(initialValue: true)
-                _includeCoffee = State(initialValue: false)
-                _includePromise = State(initialValue: false)
-                _expenseText = State(initialValue: LocalResultKind.yuanInputText(cents: amountCents))
-                _coffeeCups = State(initialValue: 1)
-                _promiseText = State(initialValue: "")
-            case .coffee(let cups):
-                _includeExpense = State(initialValue: false)
-                _includeCoffee = State(initialValue: true)
-                _includePromise = State(initialValue: false)
-                _expenseText = State(initialValue: "")
-                _coffeeCups = State(initialValue: cups)
-                _promiseText = State(initialValue: "")
-            case .promise(let text):
-                _includeExpense = State(initialValue: false)
-                _includeCoffee = State(initialValue: false)
-                _includePromise = State(initialValue: true)
-                _expenseText = State(initialValue: "")
-                _coffeeCups = State(initialValue: 1)
-                _promiseText = State(initialValue: text)
-            }
-        case .editParseCandidate(let candidate):
-            switch candidate.kind {
-            case .expenseCandidate(let amountCents):
-                _includeExpense = State(initialValue: true)
-                _includeCoffee = State(initialValue: false)
-                _includePromise = State(initialValue: false)
-                _expenseText = State(initialValue: LocalResultKind.yuanInputText(cents: amountCents))
-                _coffeeCups = State(initialValue: 1)
-                _promiseText = State(initialValue: "")
-            case .coffee(let cups):
-                _includeExpense = State(initialValue: false)
-                _includeCoffee = State(initialValue: true)
-                _includePromise = State(initialValue: false)
-                _expenseText = State(initialValue: "")
-                _coffeeCups = State(initialValue: cups)
-                _promiseText = State(initialValue: "")
-            case .promise(let text):
-                _includeExpense = State(initialValue: false)
-                _includeCoffee = State(initialValue: false)
-                _includePromise = State(initialValue: true)
-                _expenseText = State(initialValue: "")
-                _coffeeCups = State(initialValue: 1)
-                _promiseText = State(initialValue: text)
-            }
+        case .expenseCandidate(let amountCents):
+            _includeExpense = State(initialValue: true)
+            _includeCoffee = State(initialValue: false)
+            _includePromise = State(initialValue: false)
+            _expenseText = State(initialValue: LocalResultKind.yuanInputText(cents: amountCents))
+            _coffeeCups = State(initialValue: 1)
+            _promiseText = State(initialValue: "")
+        case .coffee(let cups):
+            _includeExpense = State(initialValue: false)
+            _includeCoffee = State(initialValue: true)
+            _includePromise = State(initialValue: false)
+            _expenseText = State(initialValue: "")
+            _coffeeCups = State(initialValue: cups)
+            _promiseText = State(initialValue: "")
+        case .promise(let text):
+            _includeExpense = State(initialValue: false)
+            _includeCoffee = State(initialValue: false)
+            _includePromise = State(initialValue: true)
+            _expenseText = State(initialValue: "")
+            _coffeeCups = State(initialValue: 1)
+            _promiseText = State(initialValue: text)
         }
     }
 
     private var isAddMode: Bool {
-        if case .add = mode { return true }
-        return false
+        mode.editingKind == nil
     }
 
     private var editingCategory: LocalResultCategory? {
-        switch mode {
-        case .add:
-            return nil
-        case .edit(let result):
-            return result.category
-        case .editParseCandidate(let candidate):
-            return candidate.category
-        }
+        mode.editingKind?.category
     }
 
     private var navigationTitleText: String {

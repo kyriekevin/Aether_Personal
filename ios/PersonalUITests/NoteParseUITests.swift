@@ -175,6 +175,16 @@ final class NoteParseUITests: XCTestCase {
         XCTAssertTrue(receiptCount.waitForExistence(timeout: 5))
         XCTAssertEqual(receiptCount.label, "已确认 3 项")
         XCTAssertEqual(staticTextLabel("detail.localResults.summary", in: app), "支出候选待核对 ¥286.00 · 咖啡 1 杯 · 承诺 1 条")
+        // Confirmed candidate cards must not duplicate PA-05 localResultCards.
+        XCTAssertFalse(app.staticTexts["detail.parse.candidate.expense_candidate.value"].exists, "Parse candidate cards must hide once confirmed so PA-05 cards stay single source of truth")
+        let localExpenseValue = app.staticTexts["detail.localResult.expense_candidate.value"]
+        scrollToElement(localExpenseValue, in: app, direction: .down)
+        XCTAssertTrue(localExpenseValue.waitForExistence(timeout: 5))
+        XCTAssertEqual(localExpenseValue.label, "¥286.00")
+        let parseReceiptSummary = app.staticTexts["detail.parse.receiptSummary"]
+        scrollToElement(parseReceiptSummary, in: app, direction: .down)
+        XCTAssertTrue(parseReceiptSummary.waitForExistence(timeout: 5))
+        XCTAssertEqual(parseReceiptSummary.label, "本次分析记录已存本机")
         saveScreenshot("ac5_04_confirmed_local_receipt")
 
         // Navigate back to Timeline -> still ONE main lunch card.
@@ -187,7 +197,7 @@ final class NoteParseUITests: XCTestCase {
         XCTAssertTrue(cards.firstMatch.label.contains("承诺 1 条"))
         saveScreenshot("ac5_05_timeline_single_card")
 
-        // Cold restart persistence check.
+        // Cold restart persistence check (raw text, PA-05 results, AND PA-07 parse receipt & confirmed guard).
         app.terminate()
         let relaunched = makeApp(resetStore: false, parseMode: "deterministic")
         relaunched.launch()
@@ -201,6 +211,14 @@ final class NoteParseUITests: XCTestCase {
         let summaryAfterRestart = relaunched.staticTexts["detail.localResults.summary"]
         scrollToElement(summaryAfterRestart, in: relaunched)
         XCTAssertEqual(summaryAfterRestart.label, "支出候选待核对 ¥286.00 · 咖啡 1 杯 · 承诺 1 条")
+        let receiptAfterRestart = relaunched.staticTexts["detail.parse.receiptSummary"]
+        scrollToElement(receiptAfterRestart, in: relaunched)
+        XCTAssertTrue(receiptAfterRestart.waitForExistence(timeout: 5), "Parse receipt summary must survive cold restart")
+        XCTAssertEqual(receiptAfterRestart.label, "本次分析记录已存本机")
+        let analyzeAfterRestart = relaunched.buttons["detail.parse.analyzeButton"]
+        scrollToElement(analyzeAfterRestart, in: relaunched, direction: .down)
+        XCTAssertTrue(analyzeAfterRestart.waitForExistence(timeout: 5))
+        XCTAssertFalse(analyzeAfterRestart.isEnabled, "Analyze button must remain disabled on unchanged confirmed entry after restart")
         saveScreenshot("ac5_06_restart_readback")
     }
 
@@ -227,7 +245,7 @@ final class NoteParseUITests: XCTestCase {
         XCTAssertFalse(confirmParseBtn.isEnabled, "Confirm must remain disabled until user resolves disambiguation")
         saveScreenshot("ac2_01_disambiguation_required")
 
-        let secondOption = app.buttons["detail.parse.disambiguation.debug-opt-2"]
+        let secondOption = app.buttons["detail.parse.disambiguation.option.1"]
         scrollToElement(secondOption, in: app, direction: .down)
         XCTAssertTrue(secondOption.waitForExistence(timeout: 5))
         secondOption.tap()
@@ -243,6 +261,61 @@ final class NoteParseUITests: XCTestCase {
         saveScreenshot("ac2_02_disambiguation_confirmed_68")
     }
 
+    // AC4 (UI): Re-analyzing the same pending entry reuses the requestId without duplicate items;
+    // confirming disables duplicate re-parse until user explicitly undoes a confirmed item.
+    @MainActor
+    func testAC4_UIRetryIsIdempotentAndConfirmedGuardsDuplicateUntilUndo() throws {
+        let rawText = "午饭我付了 268，另喝一杯冰美式，今晚把照片发给朋友"
+        let app = makeApp(resetStore: true, parseMode: "deterministic")
+        app.launch()
+
+        saveNote(rawText, in: app)
+        openFirstDetail(in: app)
+
+        let analyzeButton = app.buttons["detail.parse.analyzeButton"]
+        scrollToElement(analyzeButton, in: app)
+        analyzeButton.tap()
+        let continueButton = app.buttons["detail.parse.consent.continue"]
+        scrollToElement(continueButton, in: app)
+        continueButton.tap()
+
+        let confirmParseBtn = app.buttons["detail.parse.confirmButton"]
+        scrollToElement(confirmParseBtn, in: app)
+        XCTAssertTrue(confirmParseBtn.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirmParseBtn.label.contains("3"))
+
+        // Tap "重新分析原文" -> "继续分析" on the unchanged entry -> deduplicates with zero duplicate items.
+        scrollToElement(analyzeButton, in: app, direction: .down)
+        analyzeButton.tap()
+        scrollToElement(continueButton, in: app)
+        continueButton.tap()
+
+        scrollToElement(confirmParseBtn, in: app)
+        XCTAssertTrue(confirmParseBtn.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirmParseBtn.label.contains("3"), "UI retry must never create duplicate candidates")
+        confirmParseBtn.tap()
+
+        let receiptCount = app.staticTexts["detail.localReceipt.confirmedCount"]
+        scrollToElement(receiptCount, in: app)
+        XCTAssertTrue(receiptCount.waitForExistence(timeout: 5))
+        XCTAssertEqual(receiptCount.label, "已确认 3 项")
+
+        // Confirmed unchanged entry disables analyze button to prevent duplicate batch.
+        scrollToElement(analyzeButton, in: app, direction: .down)
+        XCTAssertTrue(analyzeButton.waitForExistence(timeout: 5))
+        XCTAssertFalse(analyzeButton.isEnabled, "Analyze button must be disabled after confirming on unchanged basis")
+
+        // Undoing one confirmed result changes the basis and re-enables analyze.
+        let undoExpense = app.buttons["detail.localResult.expense_candidate.undo"]
+        scrollToElement(undoExpense, in: app)
+        XCTAssertTrue(undoExpense.waitForExistence(timeout: 5))
+        undoExpense.tap()
+
+        scrollToElement(analyzeButton, in: app, direction: .down)
+        XCTAssertTrue(analyzeButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(analyzeButton.isEnabled, "Analyze button must re-enable after user undoes a confirmed result")
+    }
+
     // AC5 + AC6 (UI): Timeout transitions to manual continuation while raw note stays saved,
     // and user can still manually add & confirm local results immediately.
     @MainActor
@@ -251,7 +324,7 @@ final class NoteParseUITests: XCTestCase {
         let app = makeApp(
             resetStore: true,
             parseMode: "timeout",
-            extraArguments: ["--personal-parse-timeout-ms", "1200"]
+            extraArguments: ["--personal-parse-timeout-ms", "2500"]
         )
         app.launch()
 
@@ -268,11 +341,11 @@ final class NoteParseUITests: XCTestCase {
 
         // Processing banner renders immediately without blocking raw text or manual entry.
         let processingBanner = app.staticTexts["detail.parse.processingBanner"]
-        _ = processingBanner.waitForExistence(timeout: 2)
+        XCTAssertTrue(processingBanner.waitForExistence(timeout: 2), "Processing banner must visibly appear before timeout")
 
         // After timeout, manual continuation state appears.
         let statusBanner = app.staticTexts["detail.parse.statusBanner"]
-        XCTAssertTrue(statusBanner.waitForExistence(timeout: 6))
+        XCTAssertTrue(statusBanner.waitForExistence(timeout: 8))
         XCTAssertTrue(statusBanner.label.contains("15 秒"))
         XCTAssertTrue(statusBanner.label.contains("手动"))
         saveScreenshot("ac5_07_timeout_manual_continuation")

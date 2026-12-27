@@ -405,7 +405,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try exec("PRAGMA foreign_keys = ON;")
     }
 
-    private func tableColumnNames(_ table: String) throws -> [String] {
+    func tableColumnNames(_ table: String) throws -> [String] {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -641,7 +641,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
-    private func validateLocalResultKind(_ kind: LocalResultKind) throws -> LocalResultKind {
+    func validateLocalResultKind(_ kind: LocalResultKind) throws -> LocalResultKind {
         switch kind {
         case .expenseCandidate(let amountCents):
             guard amountCents > 0 else {
@@ -1706,7 +1706,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
 
     /// Shared `MAX(seq) + 1` lookup for append-ordered tables. `onError` preserves each table's
     /// error mapping while keeping the query in one place.
-    private func nextSequenceLocked(
+    func nextSequenceLocked(
         table: String,
         onError: (String) -> TimelineStoreError
     ) throws -> Int64 {

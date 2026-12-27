@@ -17,6 +17,7 @@ extension SQLiteTimelineStore: NoteParseStore {
                 candidate_count INTEGER NOT NULL CHECK (candidate_count >= 0),
                 excluded_count INTEGER NOT NULL CHECK (excluded_count >= 0),
                 sanitized_summary TEXT NOT NULL,
+                local_result_snapshot_json TEXT NOT NULL DEFAULT '[]',
                 created_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
                 seq INTEGER NOT NULL
@@ -47,13 +48,16 @@ extension SQLiteTimelineStore: NoteParseStore {
             CREATE INDEX IF NOT EXISTS idx_note_parse_candidates_request
                 ON note_parse_candidates(request_id, seq ASC);
             """)
+        // Safe additive migration for archives created before local_result_snapshot_json existed.
+        if try !tableColumnNames("note_parse_requests").contains("local_result_snapshot_json") {
+            try exec("ALTER TABLE note_parse_requests ADD COLUMN local_result_snapshot_json TEXT NOT NULL DEFAULT '[]';")
+        }
     }
 
     public func saveParseOutcome(
         receipt: NoteParseReceipt,
         candidates: [NoteParseCandidate],
-        expectedEntryVersion: Int?,
-        expectedSnapshot: [LocalResultRevisionSnapshot]?
+        expectedBasis: NoteParseBasis?
     ) throws -> NoteParseSaveResult {
         let trimmedRequestId = receipt.requestId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedRequestId.isEmpty else {
@@ -80,18 +84,17 @@ extension SQLiteTimelineStore: NoteParseStore {
                 }
             }
 
-            if let expectedEntryVersion, entry.currentVersionNumber != expectedEntryVersion {
-                throw TimelineStoreError.staleNoteParseSnapshot
-            }
-            if let expectedSnapshot {
-                let currentResults = try queryLocalResultsLocked(whereClause: "WHERE entry_id = ?") { stmt in
-                    sqlite3_bind_text(stmt, 1, receipt.entryId.uuidString, -1, sqliteTransient)
-                }
-                let currentSnapshot = LocalResultRevisionSnapshot.capture(from: currentResults)
-                if currentSnapshot != expectedSnapshot {
+            if let expectedBasis {
+                let currentBasis = try currentParseBasisLocked(entry: entry)
+                if currentBasis != expectedBasis {
                     throw TimelineStoreError.staleNoteParseSnapshot
                 }
             }
+
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let persistedSnapshot = expectedBasis?.localResultSnapshot ?? receipt.localResultSnapshot
+            let snapshotJSON = try encodeSnapshotJSON(persistedSnapshot, encoder: encoder)
 
             let nowMs = Self.toEpochMs(clock.now())
             let createdMs = Self.toEpochMs(receipt.createdAt)
@@ -101,25 +104,29 @@ extension SQLiteTimelineStore: NoteParseStore {
                 try runStatement(
                     """
                     UPDATE note_parse_requests
-                    SET status = ?, candidate_count = ?, excluded_count = ?, sanitized_summary = ?, channel_version = ?, updated_at_ms = ?
+                    SET input_version = ?, status = ?, candidate_count = ?, excluded_count = ?,
+                        sanitized_summary = ?, channel_version = ?, local_result_snapshot_json = ?,
+                        updated_at_ms = ?
                     WHERE request_id = ?;
                     """
                 ) { stmt in
-                    sqlite3_bind_text(stmt, 1, receipt.status.rawValue, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 2, Int64(candidates.count))
-                    sqlite3_bind_int64(stmt, 3, Int64(receipt.excludedCount))
-                    sqlite3_bind_text(stmt, 4, receipt.sanitizedSummary, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 5, receipt.channelVersion, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 6, max(nowMs, updatedMs))
-                    sqlite3_bind_text(stmt, 7, existing.requestId, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 1, Int64(receipt.inputVersion))
+                    sqlite3_bind_text(stmt, 2, receipt.status.rawValue, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 3, Int64(candidates.count))
+                    sqlite3_bind_int64(stmt, 4, Int64(receipt.excludedCount))
+                    sqlite3_bind_text(stmt, 5, receipt.sanitizedSummary, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 6, receipt.channelVersion, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 7, snapshotJSON, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 8, max(nowMs, updatedMs))
+                    sqlite3_bind_text(stmt, 9, existing.requestId, -1, sqliteTransient)
                 }
             } else {
-                let nextSeq = try nextParseRequestSequenceLocked()
+                let nextSeq = try nextSequenceLocked(table: "note_parse_requests") { .diskWriteFailed($0) }
                 try runStatement(
                     """
                     INSERT INTO note_parse_requests
-                        (id, request_id, entry_id, input_version, protocol_version, channel_version, status, candidate_count, excluded_count, sanitized_summary, created_at_ms, updated_at_ms, seq)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        (id, request_id, entry_id, input_version, protocol_version, channel_version, status, candidate_count, excluded_count, sanitized_summary, local_result_snapshot_json, created_at_ms, updated_at_ms, seq)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) { stmt in
                     sqlite3_bind_text(stmt, 1, receipt.id.uuidString, -1, sqliteTransient)
@@ -132,14 +139,13 @@ extension SQLiteTimelineStore: NoteParseStore {
                     sqlite3_bind_int64(stmt, 8, Int64(candidates.count))
                     sqlite3_bind_int64(stmt, 9, Int64(receipt.excludedCount))
                     sqlite3_bind_text(stmt, 10, receipt.sanitizedSummary, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 11, createdMs)
-                    sqlite3_bind_int64(stmt, 12, updatedMs)
-                    sqlite3_bind_int64(stmt, 13, nextSeq)
+                    sqlite3_bind_text(stmt, 11, snapshotJSON, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 12, createdMs)
+                    sqlite3_bind_int64(stmt, 13, updatedMs)
+                    sqlite3_bind_int64(stmt, 14, nextSeq)
                 }
             }
 
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
             for (index, candidate) in candidates.enumerated() {
                 let columns = candidate.kind.storageColumns
                 let optionsData = try encoder.encode(candidate.disambiguationOptions)
@@ -213,19 +219,7 @@ extension SQLiteTimelineStore: NoteParseStore {
             guard existing.category == kind.category else {
                 throw TimelineStoreError.invalidLocalResult("不能改变建议类别")
             }
-            let normalized: LocalResultKind
-            switch kind {
-            case .expenseCandidate(let cents):
-                guard cents > 0 else { throw TimelineStoreError.invalidLocalResult("金额必须大于 0") }
-                normalized = kind
-            case .coffee(let cups):
-                guard cups > 0 else { throw TimelineStoreError.invalidLocalResult("杯数必须大于 0") }
-                normalized = kind
-            case .promise(let text):
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { throw TimelineStoreError.invalidLocalResult("承诺内容不能为空") }
-                normalized = .promise(text: trimmed)
-            }
+            let normalized = try validateLocalResultKind(kind)
             let columns = normalized.storageColumns
             try runStatement(
                 """
@@ -329,8 +323,7 @@ extension SQLiteTimelineStore: NoteParseStore {
     public func confirmParseCandidates(
         entryId: UUID,
         requestId: String,
-        expectedEntryVersion: Int,
-        expectedSnapshot: [LocalResultRevisionSnapshot]
+        expectedBasis: NoteParseBasis
     ) throws -> NoteParseConfirmResult {
         lock.lock()
         defer { lock.unlock() }
@@ -353,14 +346,8 @@ extension SQLiteTimelineStore: NoteParseStore {
                 )
             }
 
-            guard entry.currentVersionNumber == expectedEntryVersion else {
-                throw TimelineStoreError.staleNoteParseSnapshot
-            }
-            let currentResults = try queryLocalResultsLocked(whereClause: "WHERE entry_id = ?") { stmt in
-                sqlite3_bind_text(stmt, 1, entryId.uuidString, -1, sqliteTransient)
-            }
-            let currentSnapshot = LocalResultRevisionSnapshot.capture(from: currentResults)
-            guard currentSnapshot == expectedSnapshot else {
+            let currentBasis = try currentParseBasisLocked(entry: entry)
+            guard currentBasis == expectedBasis else {
                 throw TimelineStoreError.staleNoteParseSnapshot
             }
 
@@ -439,12 +426,18 @@ extension SQLiteTimelineStore: NoteParseStore {
                 }
             }
 
+            let postConfirmBasis = try currentParseBasisLocked(entry: entry)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let postConfirmSnapshotJSON = try encodeSnapshotJSON(postConfirmBasis.localResultSnapshot, encoder: encoder)
+
             try runStatement(
-                "UPDATE note_parse_requests SET status = ?, updated_at_ms = ? WHERE request_id = ?;"
+                "UPDATE note_parse_requests SET status = ?, local_result_snapshot_json = ?, updated_at_ms = ? WHERE request_id = ?;"
             ) { stmt in
                 sqlite3_bind_text(stmt, 1, NoteParseStatus.confirmed.rawValue, -1, sqliteTransient)
-                sqlite3_bind_int64(stmt, 2, nowMs)
-                sqlite3_bind_text(stmt, 3, requestId, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, postConfirmSnapshotJSON, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 3, nowMs)
+                sqlite3_bind_text(stmt, 4, requestId, -1, sqliteTransient)
             }
 
             if faultInjector.consumeFailureIfArmed() {
@@ -489,7 +482,9 @@ extension SQLiteTimelineStore: NoteParseStore {
     public func fetchLatestParseState(entryId: UUID) throws -> (receipt: NoteParseReceipt, candidates: [NoteParseCandidate])? {
         lock.lock()
         defer { lock.unlock() }
-        guard let latest = try queryParseReceiptsLocked(whereClause: "WHERE entry_id = ?").first else {
+        guard let latest = try queryParseReceiptsLocked(whereClause: "WHERE entry_id = ?", bind: { stmt in
+            sqlite3_bind_text(stmt, 1, entryId.uuidString, -1, sqliteTransient)
+        }).first else {
             return nil
         }
         let candidates = try parseCandidatesLocked(entryId: entryId, requestId: latest.requestId)
@@ -498,17 +493,22 @@ extension SQLiteTimelineStore: NoteParseStore {
 
     // MARK: - Internal helpers
 
-    private func nextParseRequestSequenceLocked() throws -> Int64 {
-        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(seq), 0) + 1 FROM note_parse_requests;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            throw TimelineStoreError.diskWriteFailed(lastErrorMessage())
+    private func currentParseBasisLocked(entry: TimelineEntry) throws -> NoteParseBasis {
+        let currentResults = try queryLocalResultsLocked(whereClause: "WHERE entry_id = ?") { stmt in
+            sqlite3_bind_text(stmt, 1, entry.id.uuidString, -1, sqliteTransient)
         }
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW else {
-            throw TimelineStoreError.diskWriteFailed(lastErrorMessage())
-        }
-        return sqlite3_column_int64(stmt, 0)
+        return NoteParseBasis(
+            entryVersion: entry.currentVersionNumber,
+            localResultSnapshot: LocalResultRevisionSnapshot.capture(from: currentResults)
+        )
+    }
+
+    private func encodeSnapshotJSON(
+        _ snapshot: [LocalResultRevisionSnapshot],
+        encoder: JSONEncoder
+    ) throws -> String {
+        let data = try encoder.encode(snapshot)
+        return String(decoding: data, as: UTF8.self)
     }
 
     private func parseReceiptByRequestIdLocked(requestId: String) throws -> NoteParseReceipt? {
@@ -518,15 +518,16 @@ extension SQLiteTimelineStore: NoteParseStore {
     }
 
     private func queryParseReceiptsLocked(
-        whereClause: String?,
-        bind: ((OpaquePointer) -> Void)? = nil
+        whereClause: String,
+        bind: (OpaquePointer) -> Void
     ) throws -> [NoteParseReceipt] {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         let sql = """
             SELECT id, request_id, entry_id, input_version, protocol_version, channel_version, status,
-                   candidate_count, excluded_count, sanitized_summary, created_at_ms, updated_at_ms
+                   candidate_count, excluded_count, sanitized_summary, created_at_ms, updated_at_ms,
+                   local_result_snapshot_json
             FROM note_parse_requests
-            \(whereClause ?? "")
+            \(whereClause)
             ORDER BY seq DESC;
             """
         var stmt: OpaquePointer?
@@ -534,8 +535,9 @@ extension SQLiteTimelineStore: NoteParseStore {
             throw TimelineStoreError.storageUnavailable(lastErrorMessage())
         }
         defer { sqlite3_finalize(stmt) }
-        bind?(stmt)
+        bind(stmt)
 
+        let decoder = JSONDecoder()
         var receipts: [NoteParseReceipt] = []
         while true {
             let step = sqlite3_step(stmt)
@@ -548,12 +550,18 @@ extension SQLiteTimelineStore: NoteParseStore {
                       let summary = columnText(stmt, 9) else {
                     throw TimelineStoreError.storageUnavailable("Corrupt parse receipt row")
                 }
+                let snapshotJSON = columnText(stmt, 12) ?? "[]"
+                let snapshot = (try? decoder.decode([LocalResultRevisionSnapshot].self, from: Data(snapshotJSON.utf8))) ?? []
+                let basis = NoteParseBasis(
+                    entryVersion: Int(sqlite3_column_int64(stmt, 3)),
+                    localResultSnapshot: snapshot
+                )
                 receipts.append(
                     NoteParseReceipt(
                         id: id,
                         requestId: requestId,
                         entryId: entryId,
-                        inputVersion: Int(sqlite3_column_int64(stmt, 3)),
+                        basis: basis,
                         protocolVersion: Int(sqlite3_column_int64(stmt, 4)),
                         channelVersion: channelVersion,
                         status: status,

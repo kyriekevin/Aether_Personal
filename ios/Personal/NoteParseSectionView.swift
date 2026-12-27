@@ -39,7 +39,7 @@ struct NoteParseSectionView: View {
                     .accessibilityIdentifier("detail.parse.error")
             }
 
-            if !state.candidates.isEmpty {
+            if state.status != .confirmed && !state.candidates.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(state.candidates) { candidate in
                         candidateReviewCard(candidate)
@@ -77,11 +77,12 @@ struct NoteParseSectionView: View {
             }
 
             if let receipt = state.latestReceipt {
-                Text("本次分析记录（版本 v\(receipt.protocolVersion)）已存本机，仅含状态摘要，不含凭据。")
+                Text("本次分析记录已存本机")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("detail.parse.receiptSummary")
+                    .accessibilityValue("协议 v\(receipt.protocolVersion)，通道 \(receipt.channelVersion)，仅保存状态摘要")
             }
         }
         .onAppear {
@@ -90,10 +91,19 @@ struct NoteParseSectionView: View {
     }
 
     private var analyzeTriggerRow: some View {
-        Button {
+        let isConfirmedCurrent = parseViewModel.isConfirmedForCurrentBasis(entryId: entry.id)
+        let title: String
+        if isConfirmedCurrent {
+            title = "当前结果已确认"
+        } else if state.status == .idle {
+            title = "分析原文"
+        } else {
+            title = "重新分析原文"
+        }
+        return Button {
             isConsentPromptPresented = true
         } label: {
-            Label(state.status == .idle ? "分析原文" : "重新分析原文", systemImage: "text.magnifyingglass")
+            Label(title, systemImage: isConfirmedCurrent ? "checkmark.circle" : "text.magnifyingglass")
                 .font(.headline)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity)
@@ -101,7 +111,7 @@ struct NoteParseSectionView: View {
         }
         .buttonStyle(.bordered)
         .tint(.indigo)
-        .disabled(state.isProcessing)
+        .disabled(state.isProcessing || isConfirmedCurrent)
         .accessibilityIdentifier("detail.parse.analyzeButton")
     }
 
@@ -113,7 +123,7 @@ struct NoteParseSectionView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("detail.parse.consent.title")
 
-            Text("仅发送当前这一条合成原文，不会读取历史记录或其他空间；结果仅生成待确认建议，不自动记账或外发。")
+            Text("仅发送当前这一条原文，不会读取历史记录或其他空间；结果仅生成待确认建议，不自动记账或外发。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -326,20 +336,12 @@ struct NoteParseSectionView: View {
         in rawText: String
     ) -> AttributedString {
         var attributed = AttributedString(rawText)
-        let utf16 = rawText.utf16
-        if span.utf16Location >= 0,
-           span.utf16Length > 0,
-           span.utf16Location + span.utf16Length <= utf16.count {
-            let startU16 = utf16.index(utf16.startIndex, offsetBy: span.utf16Location)
-            let endU16 = utf16.index(utf16.startIndex, offsetBy: span.utf16Location + span.utf16Length)
-            if let start = String.Index(startU16, within: rawText),
-               let end = String.Index(endU16, within: rawText),
-               let attrStart = AttributedString.Index(start, within: attributed),
-               let attrEnd = AttributedString.Index(end, within: attributed) {
-                attributed[attrStart..<attrEnd].foregroundColor = .indigo
-                attributed[attrStart..<attrEnd].backgroundColor = Color.indigo.opacity(0.18)
-                attributed[attrStart..<attrEnd].font = .subheadline.weight(.semibold)
-            }
+        if let range = span.stringRange(in: rawText),
+           let attrStart = AttributedString.Index(range.lowerBound, within: attributed),
+           let attrEnd = AttributedString.Index(range.upperBound, within: attributed) {
+            attributed[attrStart..<attrEnd].foregroundColor = .indigo
+            attributed[attrStart..<attrEnd].backgroundColor = Color.indigo.opacity(0.18)
+            attributed[attrStart..<attrEnd].font = .subheadline.weight(.semibold)
         }
         return attributed
     }
@@ -354,7 +356,7 @@ struct NoteParseSectionView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("detail.parse.candidate.\(categoryId).disambiguationPrompt")
             }
-            ForEach(candidate.disambiguationOptions) { option in
+            ForEach(Array(candidate.disambiguationOptions.enumerated()), id: \.element.id) { index, option in
                 let isSelected = candidate.selectedDisambiguationOptionId == option.id
                 Button {
                     if parseViewModel.selectDisambiguation(
@@ -385,7 +387,7 @@ struct NoteParseSectionView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("detail.parse.disambiguation.\(option.id)")
+                .accessibilityIdentifier("detail.parse.disambiguation.option.\(index)")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
