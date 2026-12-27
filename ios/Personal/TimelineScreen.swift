@@ -24,10 +24,16 @@ struct TimelineScreen: View {
     let matterViewModel: MatterViewModel?
     // Optional only so pre-PA-10 harnesses/tests can mount the timeline without spend reconciliation.
     let spendViewModel: SpendViewModel?
+    // Optional only so pre-PA-13 harnesses/tests can mount the timeline without screenshot extraction.
+    let screenshotViewModel: ScreenshotViewModel?
+    #if DEBUG
+    let screenshotFixtureProvider: DebugScreenshotFixtureProvider?
+    #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
     @State private var isOccurrenceSheetPresented = false
 
+    #if DEBUG
     init(
         viewModel: TimelineViewModel,
         spacesViewModel: SpacesViewModel? = nil,
@@ -36,7 +42,9 @@ struct TimelineScreen: View {
         quickCoffeeViewModel: QuickCoffeeViewModel? = nil,
         noteParseViewModel: NoteParseViewModel? = nil,
         matterViewModel: MatterViewModel? = nil,
-        spendViewModel: SpendViewModel? = nil
+        spendViewModel: SpendViewModel? = nil,
+        screenshotViewModel: ScreenshotViewModel? = nil,
+        screenshotFixtureProvider: DebugScreenshotFixtureProvider? = nil
     ) {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
@@ -46,7 +54,32 @@ struct TimelineScreen: View {
         self.noteParseViewModel = noteParseViewModel
         self.matterViewModel = matterViewModel
         self.spendViewModel = spendViewModel
+        self.screenshotViewModel = screenshotViewModel
+        self.screenshotFixtureProvider = screenshotFixtureProvider
     }
+    #else
+    init(
+        viewModel: TimelineViewModel,
+        spacesViewModel: SpacesViewModel? = nil,
+        savedLinksViewModel: SavedLinksViewModel? = nil,
+        photoReviewViewModel: PhotoReviewViewModel? = nil,
+        quickCoffeeViewModel: QuickCoffeeViewModel? = nil,
+        noteParseViewModel: NoteParseViewModel? = nil,
+        matterViewModel: MatterViewModel? = nil,
+        spendViewModel: SpendViewModel? = nil,
+        screenshotViewModel: ScreenshotViewModel? = nil
+    ) {
+        self.viewModel = viewModel
+        self.spacesViewModel = spacesViewModel
+        self.savedLinksViewModel = savedLinksViewModel
+        self.photoReviewViewModel = photoReviewViewModel
+        self.quickCoffeeViewModel = quickCoffeeViewModel
+        self.noteParseViewModel = noteParseViewModel
+        self.matterViewModel = matterViewModel
+        self.spendViewModel = spendViewModel
+        self.screenshotViewModel = screenshotViewModel
+    }
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -55,8 +88,8 @@ struct TimelineScreen: View {
                     VStack(alignment: .leading, spacing: 12) {
                         composerCard
 
-                        if let photoReviewViewModel {
-                            reviewEntryRow(viewModel: photoReviewViewModel)
+                        if photoReviewViewModel != nil || screenshotViewModel != nil {
+                            secondaryEntryRow
                         }
 
                         if let storageError = viewModel.storageErrorMessage {
@@ -153,23 +186,86 @@ struct TimelineScreen: View {
         }
     }
 
-    private func reviewEntryRow(viewModel photoReviewViewModel: PhotoReviewViewModel) -> some View {
-        NavigationLink {
+    @ViewBuilder
+    private var secondaryEntryRow: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 12) {
+                if let photoReviewViewModel {
+                    reviewEntryLink(viewModel: photoReviewViewModel)
+                }
+                if let screenshotViewModel {
+                    screenshotEntryLink(viewModel: screenshotViewModel)
+                }
+            }
+        } else {
+            HStack(spacing: 12) {
+                if let photoReviewViewModel {
+                    reviewEntryLink(viewModel: photoReviewViewModel)
+                }
+                if let screenshotViewModel {
+                    screenshotEntryLink(viewModel: screenshotViewModel)
+                }
+            }
+        }
+    }
+
+    private func reviewEntryLink(viewModel photoReviewViewModel: PhotoReviewViewModel) -> some View {
+        secondaryEntryCard(
+            title: "回顾",
+            systemImage: "photo.on.rectangle",
+            identifier: "timeline.openReview"
+        ) {
             ReviewScreen(viewModel: photoReviewViewModel)
+        }
+    }
+
+    private func screenshotEntryLink(viewModel screenshotViewModel: ScreenshotViewModel) -> some View {
+        secondaryEntryCard(
+            title: "截图记金额",
+            systemImage: "doc.text.viewfinder",
+            identifier: "timeline.openScreenshot"
+        ) {
+            #if DEBUG
+            ScreenshotExtractScreen(
+                viewModel: screenshotViewModel,
+                timelineViewModel: viewModel,
+                noteParseViewModel: noteParseViewModel,
+                matterViewModel: matterViewModel,
+                debugFixtureProvider: screenshotFixtureProvider
+            )
+            #else
+            ScreenshotExtractScreen(
+                viewModel: screenshotViewModel,
+                timelineViewModel: viewModel,
+                noteParseViewModel: noteParseViewModel,
+                matterViewModel: matterViewModel
+            )
+            #endif
+        }
+    }
+
+    private func secondaryEntryCard<Destination: View>(
+        title: String,
+        systemImage: String,
+        identifier: String,
+        @ViewBuilder destination: () -> Destination
+    ) -> some View {
+        NavigationLink {
+            destination()
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "photo.on.rectangle")
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
                     .accessibilityHidden(true)
-                Text("回顾")
+                Text(title)
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
+                Spacer(minLength: 4)
                 Image(systemName: "chevron.right")
                     .font(.subheadline.weight(.semibold))
                     .accessibilityHidden(true)
             }
             .foregroundStyle(.indigo)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .padding(.vertical, 6)
             .background(
@@ -179,8 +275,8 @@ struct TimelineScreen: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("timeline.openReview")
-        .accessibilityLabel("回顾")
+        .accessibilityIdentifier(identifier)
+        .accessibilityLabel(title)
     }
 
     private var composerCard: some View {

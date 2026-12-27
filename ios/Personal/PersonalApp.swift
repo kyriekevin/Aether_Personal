@@ -22,6 +22,10 @@ struct PersonalApp: App {
     @State private var noteParseViewModel: NoteParseViewModel
     @State private var matterViewModel: MatterViewModel
     @State private var spendViewModel: SpendViewModel
+    @State private var screenshotViewModel: ScreenshotViewModel
+    #if DEBUG
+    private let screenshotFixtureProvider: DebugScreenshotFixtureProvider?
+    #endif
 
     init() {
         #if DEBUG
@@ -117,6 +121,12 @@ struct PersonalApp: App {
         let spendVM = SpendViewModel(storeFactory: makeStore)
         spendVM.reload()
 
+        let screenshotVM = ScreenshotViewModel(
+            timelineViewModel: vm,
+            storeFactory: makeStore
+        )
+        screenshotVM.loadExtractions()
+
         _viewModel = State(initialValue: vm)
         _spacesViewModel = State(initialValue: spacesVM)
         _savedLinksViewModel = State(initialValue: savedLinksVM)
@@ -125,21 +135,16 @@ struct PersonalApp: App {
         _noteParseViewModel = State(initialValue: noteParseVM)
         _matterViewModel = State(initialValue: matterVM)
         _spendViewModel = State(initialValue: spendVM)
+        _screenshotViewModel = State(initialValue: screenshotVM)
+        #if DEBUG
+        self.screenshotFixtureProvider = Self.resolveScreenshotFixtureProvider(arguments: args)
+        #endif
     }
 
     var body: some Scene {
         WindowGroup {
-            TimelineScreen(
-                viewModel: viewModel,
-                spacesViewModel: spacesViewModel,
-                savedLinksViewModel: savedLinksViewModel,
-                photoReviewViewModel: photoReviewViewModel,
-                quickCoffeeViewModel: quickCoffeeViewModel,
-                noteParseViewModel: noteParseViewModel,
-                matterViewModel: matterViewModel,
-                spendViewModel: spendViewModel
-            )
-            .tint(.indigo)
+            rootTimelineView
+                .tint(.indigo)
             .onChange(of: scenePhase) { _, newPhase in
                 guard newPhase == .active else { return }
                 // Imports shares saved while the app was in the background.
@@ -153,6 +158,8 @@ struct PersonalApp: App {
                 matterViewModel.loadMatters()
                 // Refresh read-only spend reconciliation view on foreground.
                 spendViewModel.reload()
+                // Refresh persisted local screenshot extractions on foreground.
+                screenshotViewModel.loadExtractions()
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
@@ -162,6 +169,36 @@ struct PersonalApp: App {
                 await quickCoffeeViewModel.runMidnightRefreshLoop()
             }
         }
+    }
+
+    @ViewBuilder
+    private var rootTimelineView: some View {
+        #if DEBUG
+        TimelineScreen(
+            viewModel: viewModel,
+            spacesViewModel: spacesViewModel,
+            savedLinksViewModel: savedLinksViewModel,
+            photoReviewViewModel: photoReviewViewModel,
+            quickCoffeeViewModel: quickCoffeeViewModel,
+            noteParseViewModel: noteParseViewModel,
+            matterViewModel: matterViewModel,
+            spendViewModel: spendViewModel,
+            screenshotViewModel: screenshotViewModel,
+            screenshotFixtureProvider: screenshotFixtureProvider
+        )
+        #else
+        TimelineScreen(
+            viewModel: viewModel,
+            spacesViewModel: spacesViewModel,
+            savedLinksViewModel: savedLinksViewModel,
+            photoReviewViewModel: photoReviewViewModel,
+            quickCoffeeViewModel: quickCoffeeViewModel,
+            noteParseViewModel: noteParseViewModel,
+            matterViewModel: matterViewModel,
+            spendViewModel: spendViewModel,
+            screenshotViewModel: screenshotViewModel
+        )
+        #endif
     }
 
     private static func resolvePrimaryStoreURL() -> Result<URL, Error> {
@@ -197,6 +234,14 @@ struct PersonalApp: App {
             return DebugPhotoFixtureLibrary(directory: URL(fileURLWithPath: fixtureDir, isDirectory: true))
         }
         return PhotoKitPhotoLibrary()
+    }
+
+    private static func resolveScreenshotFixtureProvider(arguments: [String]) -> DebugScreenshotFixtureProvider? {
+        guard let fixtureDir = stringValue(after: "--personal-screenshot-fixture-dir", in: arguments),
+              !fixtureDir.isEmpty else {
+            return nil
+        }
+        return DebugScreenshotFixtureProvider(directory: URL(fileURLWithPath: fixtureDir, isDirectory: true))
     }
 
     private static func resolveNoteParseChannel(arguments: [String]) -> any NoteParseChannel {
