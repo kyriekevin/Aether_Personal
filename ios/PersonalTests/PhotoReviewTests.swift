@@ -30,33 +30,6 @@ private func reviewDate(
     return try XCTUnwrap(components.date)
 }
 
-private func solidPNG(color: UIColor, width: Int = 64, height: Int = 48) -> Data {
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = 1
-    let size = CGSize(width: width, height: height)
-    let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
-        color.setFill()
-        context.fill(CGRect(origin: .zero, size: size))
-    }
-    return image.pngData() ?? Data()
-}
-
-private func checkerboardPNG(width: Int = 64, height: Int = 48) -> Data {
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = 1
-    let size = CGSize(width: width, height: height)
-    let cell = 8
-    let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
-        for row in 0..<(height / cell) {
-            for column in 0..<(width / cell) {
-                ((row + column) % 2 == 0 ? UIColor.white : UIColor.black).setFill()
-                context.fill(CGRect(x: column * cell, y: row * cell, width: cell, height: cell))
-            }
-        }
-    }
-    return image.pngData() ?? Data()
-}
-
 /// Synthetic photo-library boundary double. Read-only: it exposes no delete/modify/upload API and
 /// records every photo read so tests can assert zero reads when unauthorized.
 private final class FakePhotoLibrary: PhotoLibraryProviding, @unchecked Sendable {
@@ -170,9 +143,9 @@ final class PhotoReviewTests: XCTestCase {
         day26 = EventCalendarDay(year: 2026, month: 12, day: 26)
         day25 = EventCalendarDay(year: 2026, month: 12, day: 25)
         day24 = EventCalendarDay(year: 2026, month: 12, day: 24)
-        nearThumbnail = solidPNG(color: .systemBlue)
-        farThumbnail = checkerboardPNG()
-        day25Thumbnail = solidPNG(color: .systemGreen)
+        nearThumbnail = PhotoTestImages.solidPNG(color: .systemBlue)
+        farThumbnail = PhotoTestImages.checkerboardPNG()
+        day25Thumbnail = PhotoTestImages.solidPNG(color: .systemGreen)
     }
 
     override func tearDownWithError() throws {
@@ -281,7 +254,8 @@ final class PhotoReviewTests: XCTestCase {
         }
         XCTAssertEqual(day26Rec.day, day26)
         XCTAssertEqual(day26Rec.photoLocalIdentifier, "near-photo")
-        XCTAssertEqual(day26Rec.reason, "离当天记录最近")
+        XCTAssertEqual(day26Rec.reason, .timeNearest)
+        XCTAssertEqual(day26Rec.reason.displayText, "离当天记录最近")
         XCTAssertEqual(day26Rec.source, .automatic)
         XCTAssertEqual(day26Data, nearThumbnail)
 
@@ -289,7 +263,8 @@ final class PhotoReviewTests: XCTestCase {
             return XCTFail("12-25 should have a recommended representative photo")
         }
         XCTAssertEqual(day25Rec.photoLocalIdentifier, "only-25-photo")
-        XCTAssertEqual(day25Rec.reason, "当天唯一的照片")
+        XCTAssertEqual(day25Rec.reason, .singlePhoto)
+        XCTAssertEqual(day25Rec.reason.displayText, "当天唯一的照片")
         XCTAssertEqual(day25Rec.source, .automatic)
         XCTAssertEqual(day25Data, day25Thumbnail)
 
@@ -299,7 +274,7 @@ final class PhotoReviewTests: XCTestCase {
         let persisted = try store.fetchPhotoRecommendations()
         XCTAssertEqual(persisted.count, 2)
         XCTAssertEqual(persisted.first(where: { $0.day == day26 })?.photoLocalIdentifier, "near-photo")
-        XCTAssertEqual(persisted.first(where: { $0.day == day26 })?.reason, "离当天记录最近")
+        XCTAssertEqual(persisted.first(where: { $0.day == day26 })?.reason, .timeNearest)
         XCTAssertEqual(persisted.first(where: { $0.day == day25 })?.photoLocalIdentifier, "only-25-photo")
         XCTAssertGreaterThanOrEqual(fake.fetchCount, 1)
     }
@@ -354,7 +329,8 @@ final class PhotoReviewTests: XCTestCase {
         }
         XCTAssertEqual(rec.day, day26)
         XCTAssertEqual(rec.photoLocalIdentifier, "far-sharp-photo")
-        XCTAssertEqual(rec.reason, "你手动选择的照片")
+        XCTAssertEqual(rec.reason, .userReplaced)
+        XCTAssertEqual(rec.reason.displayText, "你手动选择的照片")
         XCTAssertEqual(rec.source, .userReplaced)
         XCTAssertEqual(data, farThumbnail)
         XCTAssertEqual(fake.assets, snapshot, "替换不得改动相册照片")
@@ -372,7 +348,7 @@ final class PhotoReviewTests: XCTestCase {
         }
         XCTAssertEqual(restartedRec.photoLocalIdentifier, "far-sharp-photo")
         XCTAssertEqual(restartedRec.source, .userReplaced)
-        XCTAssertEqual(restartedRec.reason, "你手动选择的照片")
+        XCTAssertEqual(restartedRec.reason, .userReplaced)
         XCTAssertEqual(restartedData, farThumbnail)
         XCTAssertEqual(fake.assets, snapshot)
         let persistedAfterRestart = try reopenedStore.fetchPhotoRecommendations()
@@ -452,7 +428,7 @@ final class PhotoReviewTests: XCTestCase {
             }
         )
         XCTAssertEqual(selection?.photoLocalIdentifier, "near-photo")
-        XCTAssertEqual(selection?.reason, "离当天记录最近")
+        XCTAssertEqual(selection?.reason, .timeNearest)
     }
 
     @MainActor
@@ -488,7 +464,7 @@ final class PhotoReviewTests: XCTestCase {
             }
         )
         XCTAssertEqual(favoriteSelection?.photoLocalIdentifier, "favorite-far")
-        XCTAssertEqual(favoriteSelection?.reason, "你收藏的照片")
+        XCTAssertEqual(favoriteSelection?.reason, .favorite)
 
         let small = PhotoAssetCandidate(
             localIdentifier: "small-photo",
@@ -510,7 +486,8 @@ final class PhotoReviewTests: XCTestCase {
             thumbnailLoader: { _, _ in nil }
         )
         XCTAssertEqual(resolutionSelection?.photoLocalIdentifier, "large-photo", "清晰度缺失时不猜，退回分辨率")
-        XCTAssertEqual(resolutionSelection?.reason, "当天分辨率最高")
+        XCTAssertEqual(resolutionSelection?.reason, .highestResolution)
+        XCTAssertEqual(resolutionSelection?.reason.displayText, "当天画面尺寸最大")
 
         let unknownDimsA = PhotoAssetCandidate(
             localIdentifier: "z-photo",
@@ -532,9 +509,9 @@ final class PhotoReviewTests: XCTestCase {
             thumbnailLoader: { _, _ in nil }
         )
         XCTAssertEqual(missingSelection?.photoLocalIdentifier, "a-photo")
-        XCTAssertEqual(missingSelection?.reason, "当天照片中按稳定顺序选取")
-        XCTAssertFalse(missingSelection?.reason.contains("分辨率") ?? true, "缺失尺寸不得编造分辨率原因")
-        XCTAssertFalse(missingSelection?.reason.contains("清晰") ?? true, "缺失清晰度不得编造清晰原因")
+        XCTAssertEqual(missingSelection?.reason, .stableOrder)
+        XCTAssertFalse(missingSelection?.reason.displayText.contains("尺寸") ?? true, "缺失尺寸不得编造尺寸原因")
+        XCTAssertFalse(missingSelection?.reason.displayText.contains("清晰") ?? true, "缺失清晰度不得编造清晰原因")
     }
 
     @MainActor
@@ -569,7 +546,7 @@ final class PhotoReviewTests: XCTestCase {
             }
         )
         XCTAssertEqual(selection?.photoLocalIdentifier, "sharp-photo")
-        XCTAssertEqual(selection?.reason, "当天画面最清晰", "缺具体时刻不猜时间邻近，改用清晰度")
+        XCTAssertEqual(selection?.reason, .sharpest, "缺具体时刻不猜时间邻近，改用清晰度")
     }
 
     @MainActor
@@ -623,12 +600,12 @@ final class PhotoReviewTests: XCTestCase {
             thumbnailLoader: { _, _ in nil }
         )
         XCTAssertEqual(selection?.photoLocalIdentifier, "late-sh")
-        XCTAssertEqual(selection?.reason, "当天唯一的照片")
+        XCTAssertEqual(selection?.reason, .singlePhoto)
     }
 
     @MainActor
     func testSelection_EqualSharpnessFallsBackToResolutionThenStableIdentifier() async throws {
-        let white = solidPNG(color: .white)
+        let white = PhotoTestImages.solidPNG(color: .white)
         let small = PhotoAssetCandidate(
             localIdentifier: "b-small",
             creationDate: try reviewDate(2026, 12, 25, 9, 0, timeZone: shanghai),
@@ -649,7 +626,8 @@ final class PhotoReviewTests: XCTestCase {
             thumbnailLoader: { _, _ in white }
         )
         XCTAssertEqual(resolutionSelection?.photoLocalIdentifier, "a-large")
-        XCTAssertEqual(resolutionSelection?.reason, "当天分辨率最高")
+        XCTAssertEqual(resolutionSelection?.reason, .highestResolution)
+        XCTAssertEqual(resolutionSelection?.reason.displayText, "当天画面尺寸最大")
 
         let tieA = PhotoAssetCandidate(
             localIdentifier: "a-photo",
@@ -671,7 +649,7 @@ final class PhotoReviewTests: XCTestCase {
             thumbnailLoader: { _, _ in white }
         )
         XCTAssertEqual(stableSelection?.photoLocalIdentifier, "a-photo")
-        XCTAssertEqual(stableSelection?.reason, "当天照片中按稳定顺序选取")
+        XCTAssertEqual(stableSelection?.reason, .stableOrder)
     }
 
     @MainActor
@@ -771,12 +749,13 @@ final class PhotoReviewTests: XCTestCase {
             return XCTFail("Favorite photo with missing dimensions should still be selectable")
         }
         XCTAssertEqual(favRec.photoLocalIdentifier, "favorite-missing-dims")
-        XCTAssertEqual(favRec.reason, "你收藏的照片")
+        XCTAssertEqual(favRec.reason, .favorite)
         guard case .recommended(let day25Rec, _) = vm.card(for: dayNY25)?.photoState else {
             return XCTFail("25 号应有照片推荐")
         }
         XCTAssertEqual(day25Rec.photoLocalIdentifier, "day25-ny-photo")
-        XCTAssertEqual(day25Rec.reason, "当天唯一的照片")
+        XCTAssertEqual(day25Rec.reason, .singlePhoto)
+        XCTAssertEqual(day25Rec.reason.displayText, "当天唯一的照片")
         XCTAssertEqual(vm.card(for: dayNY24)?.photoState, .textOnly(.noPhotos))
         XCTAssertFalse(vm.dayCards.contains(where: { $0.day == EventCalendarDay(year: 2026, month: 12, day: 27) }))
 
@@ -826,12 +805,12 @@ final class PhotoReviewTests: XCTestCase {
             return XCTFail("上海时区 27 号应有照片推荐")
         }
         XCTAssertEqual(day27Rec.photoLocalIdentifier, "sharp-ny")
-        XCTAssertEqual(day27Rec.reason, "当天唯一的照片")
+        XCTAssertEqual(day27Rec.reason, .singlePhoto)
         guard case .recommended(let day26ShanghaiRec, _) = restartedShanghai.card(for: day26)?.photoState else {
             return XCTFail("上海时区 26 号应重新自动推荐")
         }
         XCTAssertEqual(day26ShanghaiRec.photoLocalIdentifier, "favorite-missing-dims")
-        XCTAssertEqual(day26ShanghaiRec.reason, "你收藏的照片")
+        XCTAssertEqual(day26ShanghaiRec.reason, .favorite)
         XCTAssertEqual(day26ShanghaiRec.source, .automatic)
         XCTAssertEqual(restartedShanghai.card(for: dayNY25)?.photoState, .textOnly(.hidden))
         XCTAssertEqual(fake.assets, assets)
@@ -839,21 +818,59 @@ final class PhotoReviewTests: XCTestCase {
 
     @MainActor
     func testMigration_PriorArchiveWithoutPhotoTablesOpensAndSupportsPhotoReview() async throws {
+        // Fixture setup only: raw legacy DDL reproduces the PA-01/PA-03 on-disk schema (before any
+        // photo tables existed) with synthetic rows; assertions go through the public store API.
         let url = storeURL("legacy.sqlite")
-        do {
-            let seedStore = try SQLiteTimelineStore(storageURL: url, clock: shanghaiClock)
-            try seedTimelineEntries(seedStore)
+        let entryDate = try reviewDate(2026, 12, 26, 12, 34, timeZone: shanghai)
+        let entryMs = Int64((entryDate.timeIntervalSince1970 * 1000).rounded())
+        var rawDB: OpaquePointer?
+        XCTAssertEqual(
+            sqlite3_open_v2(url.path, &rawDB, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil),
+            SQLITE_OK
+        )
+        let ddl = """
+            PRAGMA journal_mode = WAL;
+            CREATE TABLE captures (
+                id TEXT PRIMARY KEY NOT NULL,
+                request_id TEXT NOT NULL UNIQUE,
+                raw_text TEXT NOT NULL,
+                occurred_at_ms INTEGER NOT NULL,
+                original_tz_id TEXT NOT NULL,
+                original_utc_offset_s INTEGER NOT NULL,
+                received_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE events (
+                id TEXT PRIMARY KEY NOT NULL,
+                capture_id TEXT NOT NULL REFERENCES captures(id),
+                summary TEXT NOT NULL,
+                occurred_at_ms INTEGER NOT NULL,
+                original_tz_id TEXT NOT NULL,
+                original_utc_offset_s INTEGER NOT NULL,
+                received_at_ms INTEGER NOT NULL,
+                seq INTEGER NOT NULL
+            );
+            CREATE TABLE receipts (
+                id TEXT PRIMARY KEY NOT NULL,
+                capture_id TEXT NOT NULL REFERENCES captures(id),
+                event_id TEXT NOT NULL REFERENCES events(id),
+                request_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                saved_at_ms INTEGER NOT NULL
+            );
+            INSERT INTO captures VALUES ('00000000-0000-0000-0000-000000000011', 'legacy-pa29-1', '午饭，先记下。', \(entryMs), 'Asia/Shanghai', 28800, \(entryMs));
+            INSERT INTO events VALUES ('00000000-0000-0000-0000-000000000012', '00000000-0000-0000-0000-000000000011', '午饭，先记下。', \(entryMs), 'Asia/Shanghai', 28800, \(entryMs), 1);
+            INSERT INTO receipts VALUES ('00000000-0000-0000-0000-000000000013', '00000000-0000-0000-0000-000000000011', '00000000-0000-0000-0000-000000000012', 'legacy-pa29-1', 'saved_locally', \(entryMs));
+            """
+        let execRC = ddl.withCString { sql in
+            sqlite3_exec(rawDB, sql, nil, nil, nil)
         }
-        var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
-        let dropRC = "DROP TABLE photo_recommendations; DROP TABLE photo_hidden_days;".withCString { sql in
-            sqlite3_exec(db, sql, nil, nil, nil)
-        }
-        XCTAssertEqual(dropRC, SQLITE_OK)
-        sqlite3_close(db)
+        XCTAssertEqual(execRC, SQLITE_OK)
+        sqlite3_close(rawDB)
+        rawDB = nil
 
         let reopened = try SQLiteTimelineStore(storageURL: url, clock: shanghaiClock)
-        XCTAssertEqual(try reopened.fetchEntries().count, 2, "旧档案原文保持不变")
+        XCTAssertEqual(try reopened.fetchEntries().count, 1, "旧档案原文保持不变")
+        XCTAssertEqual(try reopened.fetchEntries().first?.rawText, "午饭，先记下。")
         XCTAssertTrue(try reopened.fetchPhotoRecommendations().isEmpty)
         let fake = try makeStandardFake(state: .authorized)
         let vm = PhotoReviewViewModel(store: reopened, photoLibrary: fake, clock: shanghaiClock)
@@ -863,11 +880,46 @@ final class PhotoReviewTests: XCTestCase {
             return XCTFail("旧档案升级后应能生成推荐")
         }
         XCTAssertEqual(rec.photoLocalIdentifier, "near-photo")
+        XCTAssertEqual(rec.reason, .timeNearest)
         await vm.generateRecommendationIfNeeded(for: day25)
         XCTAssertTrue(vm.hideDay(day25))
         let thirdOpen = try SQLiteTimelineStore(storageURL: url, clock: shanghaiClock)
         XCTAssertTrue(try thirdOpen.fetchHiddenPhotoDays().contains(day25))
         XCTAssertEqual(try thirdOpen.fetchPhotoRecommendations().map(\.day), [day26])
+    }
+
+    @MainActor
+    func testSelection_TwoFavoritesResolveByTimeProximityComposedReason() async throws {
+        let nearFavorite = PhotoAssetCandidate(
+            localIdentifier: "near-fav",
+            creationDate: try reviewDate(2026, 12, 26, 12, 30, timeZone: shanghai),
+            pixelWidth: 640,
+            pixelHeight: 480,
+            isFavorite: true
+        )
+        let farFavorite = PhotoAssetCandidate(
+            localIdentifier: "far-fav",
+            creationDate: try reviewDate(2026, 12, 26, 20, 0, timeZone: shanghai),
+            pixelWidth: 640,
+            pixelHeight: 480,
+            isFavorite: true
+        )
+        let store = try SQLiteTimelineStore(storageURL: storeURL(), clock: shanghaiClock)
+        let entry = try store.saveCapture(
+            rawText: "午饭",
+            requestId: "select-two-favorites",
+            occurrence: .instant(try reviewDate(2026, 12, 26, 12, 34, timeZone: shanghai))
+        ).entry
+        let selection = await PhotoRecommendationEngine.selectRepresentative(
+            for: day26,
+            assets: [farFavorite, nearFavorite],
+            entries: [entry],
+            timeZone: shanghai,
+            thumbnailLoader: { _, _ in nil }
+        )
+        XCTAssertEqual(selection?.photoLocalIdentifier, "near-fav")
+        XCTAssertEqual(selection?.reason, .favoriteTimeNearest)
+        XCTAssertEqual(selection?.reason.displayText, "你收藏的照片，离当天记录最近")
     }
 
     // MARK: - AC3 (revoke clears cache, zero reads, text cards remain)
@@ -900,7 +952,106 @@ final class PhotoReviewTests: XCTestCase {
     }
 
     @MainActor
-    func testAC3_ForegroundRefreshAfterRevocationClearsImmediatelyAndZeroReads() async throws {
+    func testAC3_AuthorizedForegroundRecheckKeepsCacheAndDoesNotReadPhotos() async throws {
+        let store = try SQLiteTimelineStore(storageURL: storeURL(), clock: shanghaiClock)
+        try seedTimelineEntries(store)
+        let fake = try makeStandardFake(state: .authorized)
+        let vm = PhotoReviewViewModel(store: store, photoLibrary: fake, clock: shanghaiClock)
+        _ = await vm.loadReview()
+        await vm.generateRecommendationIfNeeded(for: day26)
+        let fetchBefore = fake.fetchCount
+        let thumbnailsBefore = fake.thumbnailRequests.count
+        guard case .recommended(_, let dataBefore) = vm.card(for: day26)?.photoState else {
+            return XCTFail("12-26 should have a recommended photo card before foreground recheck")
+        }
+        XCTAssertNotNil(dataBefore)
+
+        vm.recheckAuthorization()
+
+        XCTAssertEqual(fake.fetchCount, fetchBefore, "已授权前台检查不得重新读取相册元数据")
+        XCTAssertEqual(fake.thumbnailRequests.count, thumbnailsBefore, "已授权前台检查不得重新读取或清除缩略图")
+        guard case .recommended(_, let dataAfter) = vm.card(for: day26)?.photoState else {
+            return XCTFail("12-26 recommendation card must remain after authorized foreground recheck")
+        }
+        XCTAssertEqual(dataAfter, dataBefore, "已授权前台检查不得清除内存缩略图")
+        XCTAssertEqual(try store.fetchPhotoRecommendations().count, 1)
+    }
+
+    @MainActor
+    func testAC3_AuthorizedLaunchRecheckDoesNotReadPhotosOrClearCache() async throws {
+        let store = try SQLiteTimelineStore(storageURL: storeURL(), clock: shanghaiClock)
+        try seedTimelineEntries(store)
+        try store.savePhotoRecommendation(
+            PhotoRecommendation(
+                day: day26,
+                photoLocalIdentifier: "near-photo",
+                reason: .timeNearest,
+                source: .automatic
+            )
+        )
+        let fake = try makeStandardFake(state: .authorized)
+        let vm = PhotoReviewViewModel(store: store, photoLibrary: fake, clock: shanghaiClock)
+
+        vm.recheckAuthorization()
+
+        XCTAssertEqual(vm.authorizationState, .authorized)
+        XCTAssertEqual(fake.fetchCount, 0, "已授权启动检查不得读取相册")
+        XCTAssertTrue(fake.thumbnailRequests.isEmpty)
+        XCTAssertEqual(try store.fetchPhotoRecommendations().count, 1, "已授权启动检查不得清除推荐缓存")
+        XCTAssertTrue(vm.dayCards.isEmpty, "未打开回顾页前不构建日卡")
+    }
+
+    @MainActor
+    func testAC1_UnauthorizedTextCardsSkipGenerationWithoutRepeatedStoreWrites() async throws {
+        let url = storeURL("unauthorized-no-writes.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: url, clock: shanghaiClock)
+        try seedTimelineEntries(store)
+        let fake = try makeStandardFake(state: .denied)
+        let vm = PhotoReviewViewModel(store: store, photoLibrary: fake, clock: shanghaiClock)
+        _ = await vm.loadReview()
+        XCTAssertEqual(vm.dayCards.map(\.day), [day26, day24])
+        // Seed a stale cached row (as if left from an earlier authorized session) after the initial
+        // load; per-card generation on unauthorized text cards must not write to the store.
+        try store.savePhotoRecommendation(
+            PhotoRecommendation(
+                day: day26,
+                photoLocalIdentifier: "stale-photo",
+                reason: .timeNearest,
+                source: .automatic
+            )
+        )
+
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        var versionBefore: Int64 = -1
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "PRAGMA data_version;", -1, &stmt, nil), SQLITE_OK)
+        if sqlite3_step(stmt) == SQLITE_ROW { versionBefore = sqlite3_column_int64(stmt, 0) }
+        sqlite3_finalize(stmt)
+
+        for _ in 0..<3 {
+            for day in vm.dayCards.map(\.day) {
+                await vm.generateRecommendationIfNeeded(for: day)
+            }
+        }
+
+        XCTAssertEqual(fake.fetchCount, 0, "未授权文字卡不得读取相册")
+        XCTAssertTrue(fake.thumbnailRequests.isEmpty)
+        XCTAssertEqual(try store.fetchPhotoRecommendations().count, 1, "逐卡生成不得触发额外清除事务")
+        var stmtAfter: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "PRAGMA data_version;", -1, &stmtAfter, nil), SQLITE_OK)
+        var versionAfter: Int64 = -2
+        if sqlite3_step(stmtAfter) == SQLITE_ROW { versionAfter = sqlite3_column_int64(stmtAfter, 0) }
+        sqlite3_finalize(stmtAfter)
+        XCTAssertEqual(versionBefore, versionAfter, "未授权文字卡逐卡出现不应提交额外数据库写事务")
+        for card in vm.dayCards {
+            XCTAssertEqual(card.photoState, .textOnly(.unauthorized(.denied)))
+        }
+    }
+
+    @MainActor
+    func testAC3_ForegroundRecheckAfterRevocationClearsImmediatelyAndZeroReads() async throws {
         let store = try SQLiteTimelineStore(storageURL: storeURL(), clock: shanghaiClock)
         try seedTimelineEntries(store)
         let fake = try makeStandardFake(state: .authorized)
@@ -911,7 +1062,7 @@ final class PhotoReviewTests: XCTestCase {
         let thumbReadsBeforeRevoke = fake.thumbnailRequests.count
 
         fake.setState(.denied)
-        await vm.refreshForForeground()
+        vm.recheckAuthorization()
         XCTAssertEqual(vm.authorizationState, .denied)
         XCTAssertTrue(try store.fetchPhotoRecommendations().isEmpty)
         XCTAssertEqual(vm.card(for: day26)?.photoState, .textOnly(.unauthorized(.denied)))
@@ -927,14 +1078,14 @@ final class PhotoReviewTests: XCTestCase {
             PhotoRecommendation(
                 day: day26,
                 photoLocalIdentifier: "stale-photo",
-                reason: "离当天记录最近",
+                reason: .timeNearest,
                 source: .userReplaced
             )
         )
         let fake = try makeStandardFake(state: .denied)
         let vm = PhotoReviewViewModel(store: store, photoLibrary: fake, clock: shanghaiClock)
 
-        vm.clearCacheIfNotAuthorized()
+        vm.recheckAuthorization()
         XCTAssertEqual(vm.authorizationState, .denied)
         XCTAssertTrue(try store.fetchPhotoRecommendations().isEmpty, "启动检查也应立即清推荐缓存")
         XCTAssertEqual(fake.fetchCount, 0, "未授权启动检查不得读取相册")
@@ -951,7 +1102,7 @@ final class PhotoReviewTests: XCTestCase {
             PhotoRecommendation(
                 day: day26,
                 photoLocalIdentifier: "stale-photo",
-                reason: "离当天记录最近",
+                reason: .timeNearest,
                 source: .automatic
             )
         )

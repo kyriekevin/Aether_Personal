@@ -59,35 +59,6 @@ final class PhotoReviewUITests: XCTestCase {
         try? FileManager.default.removeItem(at: fixtureDir.appendingPathComponent("reads.log"))
     }
 
-    private func makeSolidPNG(color: UIColor, size: CGSize = CGSize(width: 640, height: 480)) throws -> Data {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let renderer = UIGraphicsImageRenderer(size: size, format: format)
-        let image = renderer.image { context in
-            color.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
-        }
-        return try XCTUnwrap(image.pngData())
-    }
-
-    private func makeCheckerboardPNG(cell: CGFloat = 16, size: CGSize = CGSize(width: 640, height: 480)) throws -> Data {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let renderer = UIGraphicsImageRenderer(size: size, format: format)
-        let image = renderer.image { context in
-            let columns = Int(size.width / cell)
-            let rows = Int(size.height / cell)
-            for row in 0..<rows {
-                for col in 0..<columns {
-                    let isWhite = (row + col) % 2 == 0
-                    (isWhite ? UIColor.white : UIColor.black).setFill()
-                    context.fill(CGRect(x: CGFloat(col) * cell, y: CGFloat(row) * cell, width: cell, height: cell))
-                }
-            }
-        }
-        return try XCTUnwrap(image.pngData())
-    }
-
     private func addAsset(
         id: String,
         creationDate: String?,
@@ -167,17 +138,6 @@ final class PhotoReviewUITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(identifier: "timeline.entry.card").firstMatch.waitForExistence(timeout: 5))
     }
 
-    @MainActor
-    private func waitForLabel(_ element: XCUIElement, contains text: String, timeout: TimeInterval = 8) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if element.exists && element.label.contains(text) { return true }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-        }
-        return element.exists && element.label.contains(text)
-    }
-
-
     private func fixtureImageFiles() throws -> [String: Data] {
         let urls = try FileManager.default.contentsOfDirectory(at: fixtureDir, includingPropertiesForKeys: nil)
         var result: [String: Data] = [:]
@@ -206,6 +166,68 @@ final class PhotoReviewUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    private func saveScreenshotIfRequested(_ name: String) {
+        guard let dir = ProcessInfo.processInfo.environment["PA29_EVIDENCE_DIR"], !dir.isEmpty else { return }
+        let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")
+        let data = XCUIScreen.main.screenshot().pngRepresentation
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url)
+    }
+
+    @MainActor
+    private func assertUsablePrimaryAction(_ element: XCUIElement, name: String, in app: XCUIApplication) {
+        XCTAssertTrue(element.exists, "\(name) must exist in accessibility large text")
+        XCTAssertTrue(element.waitForExistence(timeout: 5), "\(name) must appear")
+        XCTAssertTrue(element.isHittable, "\(name) must be hittable in accessibility large text")
+        XCTAssertGreaterThanOrEqual(element.frame.height, 44.0, "\(name) touch target must be at least 44pt")
+        XCTAssertGreaterThan(element.frame.width, 0, "\(name) must have visible width")
+        let windowFrame = app.windows.firstMatch.frame
+        XCTAssertGreaterThanOrEqual(element.frame.minX, windowFrame.minX - 1, "\(name) must not be clipped on the leading edge")
+        XCTAssertLessThanOrEqual(element.frame.maxX, windowFrame.maxX + 1, "\(name) must not be clipped on the trailing edge")
+        XCTAssertGreaterThanOrEqual(element.frame.minY, windowFrame.minY - 1, "\(name) must not be clipped at the top")
+        XCTAssertLessThanOrEqual(element.frame.maxY, windowFrame.maxY + 1, "\(name) must not be clipped at the bottom")
+    }
+
+    private func leftMarginBrightness(of image: UIImage) -> Double? {
+        guard let cgImage = image.cgImage else { return nil }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 8, height > 8 else { return nil }
+        let bytesPerPixel = 4
+        var pixels = [UInt8](repeating: 0, count: width * height * bytesPerPixel)
+        let drew = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let baseAddress = buffer.baseAddress,
+                  let context = CGContext(
+                    data: baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * bytesPerPixel,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else {
+                return false
+            }
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drew else { return nil }
+        var total = 0.0
+        var count = 0
+        let sampleX = min(3, width - 1)
+        for y in stride(from: height / 4, to: (height * 3) / 4, by: max(1, height / 64)) {
+            let offset = (y * width + sampleX) * bytesPerPixel
+            let r = Double(pixels[offset]) / 255.0
+            let g = Double(pixels[offset + 1]) / 255.0
+            let b = Double(pixels[offset + 2]) / 255.0
+            total += (r + g + b) / 3.0
+            count += 1
+        }
+        guard count > 0 else { return nil }
+        return total / Double(count)
+    }
+
     // MARK: - AC1: authorized flow recommends one representative photo per day with reason
 
     @MainActor
@@ -214,12 +236,12 @@ final class PhotoReviewUITests: XCTestCase {
         try addAsset(
             id: "near-photo",
             creationDate: iso(2026, 12, 26, 12, 30),
-            imageData: try makeSolidPNG(color: .systemBlue)
+            imageData: PhotoTestImages.solidPNG(color: .systemBlue, width: 640, height: 480)
         )
         try addAsset(
             id: "far-sharp-photo",
             creationDate: iso(2026, 12, 26, 20, 0),
-            imageData: try makeCheckerboardPNG()
+            imageData: PhotoTestImages.checkerboardPNG(width: 640, height: 480, cell: 16)
         )
         try writeManifest()
 
@@ -257,17 +279,17 @@ final class PhotoReviewUITests: XCTestCase {
         try addAsset(
             id: "near-26",
             creationDate: iso(2026, 12, 26, 12, 30),
-            imageData: try makeSolidPNG(color: .systemBlue)
+            imageData: PhotoTestImages.solidPNG(color: .systemBlue, width: 640, height: 480)
         )
         try addAsset(
             id: "far-26",
             creationDate: iso(2026, 12, 26, 20, 0),
-            imageData: try makeCheckerboardPNG()
+            imageData: PhotoTestImages.checkerboardPNG(width: 640, height: 480, cell: 16)
         )
         try addAsset(
             id: "only-25",
             creationDate: iso(2026, 12, 25, 9, 0),
-            imageData: try makeSolidPNG(color: .systemGreen)
+            imageData: PhotoTestImages.solidPNG(color: .systemGreen, width: 640, height: 480)
         )
         try writeManifest()
         let originalFiles = try fixtureImageFiles()
@@ -327,12 +349,12 @@ final class PhotoReviewUITests: XCTestCase {
         try addAsset(
             id: "near-26",
             creationDate: iso(2026, 12, 26, 12, 30),
-            imageData: try makeSolidPNG(color: .systemBlue)
+            imageData: PhotoTestImages.solidPNG(color: .systemBlue, width: 640, height: 480)
         )
         try addAsset(
             id: "far-26",
             creationDate: iso(2026, 12, 26, 20, 0),
-            imageData: try makeCheckerboardPNG()
+            imageData: PhotoTestImages.checkerboardPNG(width: 640, height: 480, cell: 16)
         )
         try writeManifest()
 
@@ -401,7 +423,7 @@ final class PhotoReviewUITests: XCTestCase {
         try addAsset(
             id: "denied-photo-a",
             creationDate: iso(2026, 12, 26, 12, 30),
-            imageData: try makeSolidPNG(color: .systemBlue)
+            imageData: PhotoTestImages.solidPNG(color: .systemBlue, width: 640, height: 480)
         )
         try writeManifest()
 
@@ -419,5 +441,63 @@ final class PhotoReviewUITests: XCTestCase {
         XCTAssertEqual(app.images.matching(identifier: "review.photo.image").count, 0, "未授权时不得显示照片")
         XCTAssertEqual(app.staticTexts.matching(identifier: "review.photo.reason").count, 0, "未授权时不得显示推荐原因")
         XCTAssertEqual(readsLogText(), "", "未授权时不得读取相册或缩略图")
+    }
+
+    // MARK: - AX: Accessibility Extra-Extra-Large + Dark Mode keeps review primary actions usable
+
+    @MainActor
+    func testAX_LargeTextDarkModePrimaryActionsUsable() throws {
+        try writeAuthorization("notDetermined")
+        try addAsset(
+            id: "ax-near-26",
+            creationDate: iso(2026, 12, 26, 12, 30),
+            imageData: PhotoTestImages.solidPNG(color: .systemBlue, width: 640, height: 480)
+        )
+        try addAsset(
+            id: "ax-far-26",
+            creationDate: iso(2026, 12, 26, 20, 0),
+            imageData: PhotoTestImages.checkerboardPNG(width: 640, height: 480, cell: 16)
+        )
+        try writeManifest()
+
+        let app = makeApp(resetStore: true)
+        app.launchArguments += [
+            "-UIPreferredContentSizeCategoryName",
+            "UICTContentSizeCategoryAccessibilityExtraExtraLarge"
+        ]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["时光"].waitForExistence(timeout: 10))
+        enterEntry("大字与深色模式也能回顾", in: app)
+
+        // Screen must actually be in dark mode; left content margin is systemGroupedBackground.
+        let darkBrightness = try XCTUnwrap(leftMarginBrightness(of: XCUIScreen.main.screenshot().image))
+        XCTAssertLessThan(darkBrightness, 0.35, "Expected dark appearance; left margin brightness was \(darkBrightness)")
+
+        let reviewEntry = app.buttons["timeline.openReview"].firstMatch
+        assertUsablePrimaryAction(reviewEntry, name: "timeline.openReview", in: app)
+        saveScreenshotIfRequested("ax_01_timeline_dark_large")
+
+        reviewEntry.tap()
+        XCTAssertTrue(app.navigationBars["回顾"].waitForExistence(timeout: 10))
+
+        let authorize = app.buttons["review.authorizeButton"]
+        XCTAssertTrue(authorize.waitForExistence(timeout: 10))
+        assertUsablePrimaryAction(authorize, name: "review.authorizeButton", in: app)
+        XCTAssertTrue(app.staticTexts["review.textCard.title"].firstMatch.waitForExistence(timeout: 8))
+        saveScreenshotIfRequested("ax_02_review_unauthorized_dark_large")
+
+        authorize.tap()
+        XCTAssertTrue(waitForStaticText(containing: "推荐原因：离当天记录最近", in: app, timeout: 10))
+        XCTAssertTrue(app.images["review.photo.image"].firstMatch.waitForExistence(timeout: 8))
+
+        let replace = app.buttons["review.replaceButton.2026-12-26"]
+        scrollUntilHittable(replace, in: app)
+        assertUsablePrimaryAction(replace, name: "review.replaceButton.2026-12-26", in: app)
+        saveScreenshotIfRequested("ax_03_review_authorized_dark_large")
+
+        let hide = app.buttons["review.hideButton.2026-12-26"]
+        scrollUntilHittable(hide, in: app)
+        assertUsablePrimaryAction(hide, name: "review.hideButton.2026-12-26", in: app)
+        saveScreenshotIfRequested("ax_04_review_authorized_actions_dark_large")
     }
 }

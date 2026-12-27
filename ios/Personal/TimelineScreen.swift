@@ -38,6 +38,10 @@ struct TimelineScreen: View {
                     VStack(alignment: .leading, spacing: 12) {
                         composerCard
 
+                        if let photoReviewViewModel {
+                            reviewEntryRow(viewModel: photoReviewViewModel)
+                        }
+
                         if let storageError = viewModel.storageErrorMessage {
                             storageErrorCard(message: storageError)
                         }
@@ -84,16 +88,6 @@ struct TimelineScreen: View {
                         .accessibilityIdentifier("timeline.openSavedLinks")
                     }
                 }
-                if let photoReviewViewModel {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        NavigationLink {
-                            ReviewScreen(viewModel: photoReviewViewModel)
-                        } label: {
-                            Label("回顾", systemImage: "photo.on.rectangle")
-                        }
-                        .accessibilityIdentifier("timeline.openReview")
-                    }
-                }
             }
             .navigationDestination(for: UUID.self) { entryId in
                 EntryDetailScreen(viewModel: viewModel, entryId: entryId)
@@ -113,6 +107,36 @@ struct TimelineScreen: View {
                 )
             }
         }
+    }
+
+    private func reviewEntryRow(viewModel photoReviewViewModel: PhotoReviewViewModel) -> some View {
+        NavigationLink {
+            ReviewScreen(viewModel: photoReviewViewModel)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "photo.on.rectangle")
+                    .accessibilityHidden(true)
+                Text("回顾")
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.indigo)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("timeline.openReview")
+        .accessibilityLabel("回顾")
     }
 
     private var composerCard: some View {

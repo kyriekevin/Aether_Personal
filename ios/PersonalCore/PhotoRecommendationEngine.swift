@@ -2,9 +2,9 @@ import Foundation
 
 public struct PhotoRecommendationSelection: Equatable, Sendable {
     public let photoLocalIdentifier: String
-    public let reason: String
+    public let reason: PhotoRecommendationReasonCode
 
-    public init(photoLocalIdentifier: String, reason: String) {
+    public init(photoLocalIdentifier: String, reason: PhotoRecommendationReasonCode) {
         self.photoLocalIdentifier = photoLocalIdentifier
         self.reason = reason
     }
@@ -28,6 +28,57 @@ public enum PhotoRecommendationEngine {
         let pixelCount: Int?
         var sharpness: Double?
     }
+
+    /// One ordered definition of the selection criteria, shared by the metadata sort (sharpness is
+    /// still nil there, so that criterion ties), the final sort, and reason generation.
+    private enum SelectionCriterion: CaseIterable {
+        case favorite
+        case timeProximity
+        case sharpness
+        case resolution
+        case stableIdentifier
+
+        /// `true` when `lhs` sorts before `rhs`, `false` when after, `nil` when this criterion
+        /// treats them as tied and the next criterion decides.
+        func precedes(_ lhs: Candidate, _ rhs: Candidate) -> Bool? {
+            switch self {
+            case .favorite:
+                guard lhs.asset.isFavorite != rhs.asset.isFavorite else { return nil }
+                return lhs.asset.isFavorite
+            case .timeProximity:
+                guard let lhsTime = lhs.timeDistance,
+                      let rhsTime = rhs.timeDistance,
+                      lhsTime != rhsTime else {
+                    return nil
+                }
+                return lhsTime < rhsTime
+            case .sharpness:
+                switch (lhs.sharpness, rhs.sharpness) {
+                case let (lhsScore?, rhsScore?) where lhsScore != rhsScore:
+                    return lhsScore > rhsScore
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                default:
+                    return nil
+                }
+            case .resolution:
+                if let lhsPixels = lhs.pixelCount, let rhsPixels = rhs.pixelCount, lhsPixels != rhsPixels {
+                    return lhsPixels > rhsPixels
+                }
+                if (lhs.pixelCount != nil) != (rhs.pixelCount != nil) {
+                    return lhs.pixelCount != nil
+                }
+                return nil
+            case .stableIdentifier:
+                guard lhs.asset.localIdentifier != rhs.asset.localIdentifier else { return nil }
+                return lhs.asset.localIdentifier < rhs.asset.localIdentifier
+            }
+        }
+    }
+
+    private static let orderedCriteria = SelectionCriterion.allCases
 
     /// Assets whose creation date falls on `day` in the local time zone. Assets without a creation
     /// date are never assigned to a guessed day.
@@ -69,7 +120,7 @@ public enum PhotoRecommendationEngine {
                 sharpness: nil
             )
         }
-        candidates.sort(by: metadataBefore)
+        candidates.sort(by: orderedBefore)
         var shortlist = Array(candidates.prefix(shortlistLimit))
 
         let scores: [String: Double] = await withTaskGroup(
@@ -97,101 +148,55 @@ public enum PhotoRecommendationEngine {
             shortlist[index].sharpness = scores[shortlist[index].asset.localIdentifier]
         }
 
-        let ordered = shortlist.sorted(by: finalBefore)
+        let ordered = shortlist.sorted(by: orderedBefore)
         guard let winner = ordered.first else { return nil }
-        let reason = reasonText(for: winner, runnerUp: ordered.dropFirst().first)
+        let reason = reasonCode(for: winner, runnerUp: ordered.dropFirst().first)
         return PhotoRecommendationSelection(
             photoLocalIdentifier: winner.asset.localIdentifier,
             reason: reason
         )
     }
 
-    private static func metadataBefore(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
-        if lhs.asset.isFavorite != rhs.asset.isFavorite {
-            return lhs.asset.isFavorite
-        }
-        if let lhsTime = lhs.timeDistance, let rhsTime = rhs.timeDistance, lhsTime != rhsTime {
-            return lhsTime < rhsTime
-        }
-        if let lhsPixels = lhs.pixelCount, let rhsPixels = rhs.pixelCount, lhsPixels != rhsPixels {
-            return lhsPixels > rhsPixels
-        }
-        if (lhs.pixelCount != nil) != (rhs.pixelCount != nil) {
-            return lhs.pixelCount != nil
-        }
-        return lhs.asset.localIdentifier < rhs.asset.localIdentifier
-    }
-
-    private static func finalBefore(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
-        if lhs.asset.isFavorite != rhs.asset.isFavorite {
-            return lhs.asset.isFavorite
-        }
-        if let lhsTime = lhs.timeDistance, let rhsTime = rhs.timeDistance, lhsTime != rhsTime {
-            return lhsTime < rhsTime
-        }
-        switch (lhs.sharpness, rhs.sharpness) {
-        case let (lhsScore?, rhsScore?):
-            if lhsScore != rhsScore {
-                return lhsScore > rhsScore
+    private static func orderedBefore(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
+        for criterion in orderedCriteria {
+            if let result = criterion.precedes(lhs, rhs) {
+                return result
             }
-        case (_?, nil):
-            return true
-        case (nil, _?):
-            return false
-        default:
-            break
         }
-        if let lhsPixels = lhs.pixelCount, let rhsPixels = rhs.pixelCount, lhsPixels != rhsPixels {
-            return lhsPixels > rhsPixels
-        }
-        if (lhs.pixelCount != nil) != (rhs.pixelCount != nil) {
-            return lhs.pixelCount != nil
-        }
-        return lhs.asset.localIdentifier < rhs.asset.localIdentifier
+        return false
     }
 
-    private static func reasonText(for winner: Candidate, runnerUp: Candidate?) -> String {
+    private static func reasonCode(
+        for winner: Candidate,
+        runnerUp: Candidate?
+    ) -> PhotoRecommendationReasonCode {
         guard let runnerUp else {
-            return winner.asset.isFavorite
-                ? PhotoRecommendationReason.favorite
-                : PhotoRecommendationReason.singlePhoto
+            return winner.asset.isFavorite ? .favorite : .singlePhoto
         }
-        var parts: [String] = []
-        if winner.asset.isFavorite {
-            if !runnerUp.asset.isFavorite {
-                return PhotoRecommendationReason.favorite
+        let favoritePrefix = winner.asset.isFavorite
+        if favoritePrefix && !runnerUp.asset.isFavorite {
+            return .favorite
+        }
+        for criterion in orderedCriteria {
+            guard criterion.precedes(winner, runnerUp) == true else { continue }
+            switch criterion {
+            case .favorite:
+                // A favorite winner over a non-favorite runner-up returned above.
+                continue
+            case .timeProximity:
+                return favoritePrefix ? .favoriteTimeNearest : .timeNearest
+            case .sharpness:
+                return favoritePrefix ? .favoriteSharpest : .sharpest
+            case .resolution:
+                let bothKnown = winner.pixelCount != nil && runnerUp.pixelCount != nil
+                if favoritePrefix {
+                    return bothKnown ? .favoriteHighestResolution : .favoriteResolutionKnown
+                }
+                return bothKnown ? .highestResolution : .resolutionKnown
+            case .stableIdentifier:
+                return favoritePrefix ? .favoriteStableOrder : .stableOrder
             }
-            parts.append(PhotoRecommendationReason.favorite)
         }
-        if let lhsTime = winner.timeDistance,
-           let rhsTime = runnerUp.timeDistance,
-           lhsTime != rhsTime {
-            parts.append(PhotoRecommendationReason.timeNearest)
-            return parts.joined(separator: "，")
-        }
-        switch (winner.sharpness, runnerUp.sharpness) {
-        case let (lhsScore?, rhsScore?):
-            if lhsScore != rhsScore {
-                parts.append(PhotoRecommendationReason.sharpest)
-                return parts.joined(separator: "，")
-            }
-        case (_?, nil):
-            parts.append(PhotoRecommendationReason.sharpest)
-            return parts.joined(separator: "，")
-        default:
-            break
-        }
-        if let lhsPixels = winner.pixelCount,
-           let rhsPixels = runnerUp.pixelCount,
-           lhsPixels != rhsPixels {
-            parts.append(PhotoRecommendationReason.highestResolution)
-            return parts.joined(separator: "，")
-        }
-        if winner.pixelCount != nil && runnerUp.pixelCount == nil {
-            parts.append(PhotoRecommendationReason.resolutionKnown)
-            return parts.joined(separator: "，")
-        }
-        parts.append(PhotoRecommendationReason.stableOrder)
-        return parts.joined(separator: "，")
+        return favoritePrefix ? .favorite : .stableOrder
     }
 }

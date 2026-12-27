@@ -2,9 +2,11 @@ import Foundation
 import Photos
 import UIKit
 
-/// On-device PhotoKit adapter. Read-only usage: this type only fetches asset metadata and local
-/// thumbnails. It never calls any PhotoKit change request or modification API, and thumbnail
-/// requests never allow network access (`isNetworkAccessAllowed = false`).
+/// On-device PhotoKit adapter. PhotoKit has no read-only authorization level: `.readWrite` is the
+/// only level that permits reading, and read-only behavior is enforced by using only authorization
+/// queries, `PHAsset.fetchAssets` and `PHImageManager.requestImage`. This type never calls any
+/// PhotoKit change request or modification API, and thumbnail requests never allow network access
+/// (`isNetworkAccessAllowed = false`).
 public final class PhotoKitPhotoLibrary: PhotoLibraryProviding, @unchecked Sendable {
     public init() {}
 

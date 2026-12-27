@@ -1,6 +1,6 @@
 import Foundation
 
-/// Read-only photo-library authorization state presented to the review page.
+/// Photo-library authorization state presented to the review page.
 public enum PhotoAuthorizationState: String, Sendable, Equatable {
     case notDetermined
     case denied
@@ -37,9 +37,20 @@ public enum PhotoAuthorizationState: String, Sendable, Equatable {
         case .restricted:
             return "此设备限制了相册读取，回顾只显示文字卡。"
         case .authorized:
-            return "只在本机读取和处理照片，不上传照片或元数据。"
+            return "只在本机读取和处理照片，不上传照片或其他信息。"
         case .limited:
             return "只读取你选择允许的照片，只在本机处理，不上传。"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .authorized, .limited:
+            return "photo.on.rectangle.angled"
+        case .notDetermined:
+            return "photo.on.rectangle"
+        case .denied, .restricted:
+            return "photo.badge.exclamationmark"
         }
     }
 }
@@ -94,18 +105,67 @@ public enum PhotoRecommendationSource: String, Sendable, Equatable {
     }
 }
 
-/// The only persisted recommendation data: local day, local photo identifier, reason and whether
-/// the user replaced it. No thumbnails, timestamps or other photo metadata are stored.
+/// Stable codes persisted for why a photo was picked. User-facing wording lives in `displayText`
+/// so the archive never stores a presentation string.
+public enum PhotoRecommendationReasonCode: String, Sendable, Equatable, CaseIterable {
+    case favorite = "favorite"
+    case favoriteTimeNearest = "favorite_time_nearest"
+    case favoriteSharpest = "favorite_sharpest"
+    case favoriteHighestResolution = "favorite_highest_resolution"
+    case favoriteResolutionKnown = "favorite_resolution_known"
+    case favoriteStableOrder = "favorite_stable_order"
+    case timeNearest = "time_nearest"
+    case sharpest = "sharpest"
+    case highestResolution = "highest_resolution"
+    case resolutionKnown = "resolution_known"
+    case stableOrder = "stable_order"
+    case singlePhoto = "single_photo"
+    case userReplaced = "user_replaced"
+
+    public var displayText: String {
+        switch self {
+        case .favorite:
+            return "你收藏的照片"
+        case .favoriteTimeNearest:
+            return "你收藏的照片，离当天记录最近"
+        case .favoriteSharpest:
+            return "你收藏的照片，当天画面最清晰"
+        case .favoriteHighestResolution:
+            return "你收藏的照片，当天画面尺寸最大"
+        case .favoriteResolutionKnown:
+            return "你收藏的照片，当天画面尺寸可确认"
+        case .favoriteStableOrder:
+            return "你收藏的照片，当天照片中按稳定顺序选取"
+        case .timeNearest:
+            return "离当天记录最近"
+        case .sharpest:
+            return "当天画面最清晰"
+        case .highestResolution:
+            return "当天画面尺寸最大"
+        case .resolutionKnown:
+            return "当天画面尺寸可确认"
+        case .stableOrder:
+            return "当天照片中按稳定顺序选取"
+        case .singlePhoto:
+            return "当天唯一的照片"
+        case .userReplaced:
+            return "你手动选择的照片"
+        }
+    }
+}
+
+/// The only persisted recommendation data: local day, local photo identifier, reason code and
+/// whether the user replaced it. No thumbnails, timestamps or other photo metadata are stored.
 public struct PhotoRecommendation: Sendable, Equatable, Hashable {
     public let day: EventCalendarDay
     public let photoLocalIdentifier: String
-    public let reason: String
+    public let reason: PhotoRecommendationReasonCode
     public let source: PhotoRecommendationSource
 
     public init(
         day: EventCalendarDay,
         photoLocalIdentifier: String,
-        reason: String,
+        reason: PhotoRecommendationReasonCode,
         source: PhotoRecommendationSource
     ) {
         self.day = day
@@ -113,17 +173,6 @@ public struct PhotoRecommendation: Sendable, Equatable, Hashable {
         self.reason = reason
         self.source = source
     }
-}
-
-public enum PhotoRecommendationReason {
-    public static let favorite = "你收藏的照片"
-    public static let timeNearest = "离当天记录最近"
-    public static let sharpest = "当天画面最清晰"
-    public static let highestResolution = "当天分辨率最高"
-    public static let resolutionKnown = "当天分辨率可确认"
-    public static let stableOrder = "当天照片中按稳定顺序选取"
-    public static let singlePhoto = "当天唯一的照片"
-    public static let userReplaced = "你手动选择的照片"
 }
 
 public protocol PhotoRecommendationStore: Sendable {
@@ -138,16 +187,90 @@ public protocol PhotoRecommendationStore: Sendable {
 /// Combined local archive seam used by the review page.
 public protocol PhotoReviewStore: TimelineStore, PhotoRecommendationStore {}
 
+public struct ReviewPhotoTextCardPresentation: Equatable, Sendable {
+    public let title: String
+    public let detail: String
+    public let iconName: String
+
+    public init(title: String, detail: String, iconName: String) {
+        self.title = title
+        self.detail = detail
+        self.iconName = iconName
+    }
+}
+
 public enum ReviewPhotoTextCardReason: Equatable, Sendable {
     case unauthorized(PhotoAuthorizationState)
     case hidden
     case noPhotos
+
+    public var presentation: ReviewPhotoTextCardPresentation {
+        switch self {
+        case .unauthorized:
+            return ReviewPhotoTextCardPresentation(
+                title: "未开启相册读取，仅显示文字卡",
+                detail: "授权后才会读取本机相册；现在仍可查看当天文字。",
+                iconName: "text.alignleft"
+            )
+        case .hidden:
+            return ReviewPhotoTextCardPresentation(
+                title: "已隐藏这一天的照片推荐",
+                detail: "原相册照片未删除，也不会修改。",
+                iconName: "eye.slash"
+            )
+        case .noPhotos:
+            return ReviewPhotoTextCardPresentation(
+                title: "这一天没有可推荐的照片",
+                detail: "不猜测缺失的照片信息；仍可查看当天文字记录。",
+                iconName: "photo.on.rectangle"
+            )
+        }
+    }
+
+    /// Stable identity for SwiftUI `.task(id:)` when the card state changes.
+    public var stateKey: String {
+        switch self {
+        case .unauthorized(let state):
+            return "text-unauthorized-\(state.rawValue)"
+        case .hidden:
+            return "text-hidden"
+        case .noPhotos:
+            return "text-nophotos"
+        }
+    }
 }
 
 public enum ReviewDayPhotoState: Equatable, Sendable {
     case loading
     case recommended(PhotoRecommendation, thumbnailData: Data?)
     case textOnly(ReviewPhotoTextCardReason)
+
+    /// Stable identity that re-runs the card task only when the day's presentation state changes.
+    public var stateKey: String {
+        switch self {
+        case .loading:
+            return "loading"
+        case .recommended(let recommendation, let data):
+            return data == nil
+                ? "recommended-nil-\(recommendation.photoLocalIdentifier)"
+                : "recommended-\(recommendation.photoLocalIdentifier)"
+        case .textOnly(let reason):
+            return reason.stateKey
+        }
+    }
+
+    /// Text-only cards never need a generation task: unauthorized cards have no photo access,
+    /// hidden days stay hidden, and days without photos have nothing to pick.
+    public var needsGenerationTask: Bool {
+        switch self {
+        case .loading:
+            return true
+        case .recommended(_, let data):
+            return data == nil
+        case .textOnly:
+            return false
+        }
+    }
 }
 
 public struct ReviewDayTextEntry: Identifiable, Equatable, Sendable {

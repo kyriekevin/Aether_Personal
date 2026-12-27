@@ -166,7 +166,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             CREATE TABLE IF NOT EXISTS photo_recommendations (
                 day TEXT PRIMARY KEY NOT NULL,
                 photo_local_identifier TEXT NOT NULL CHECK (length(trim(photo_local_identifier)) > 0),
-                reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+                reason_code TEXT NOT NULL CHECK (length(trim(reason_code)) > 0),
                 source TEXT NOT NULL CHECK (source IN ('automatic', 'user_replaced'))
             );
             CREATE TABLE IF NOT EXISTS photo_hidden_days (
@@ -1750,7 +1750,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         defer { lock.unlock() }
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         let sql = """
-            SELECT day, photo_local_identifier, reason, source
+            SELECT day, photo_local_identifier, reason_code, source
             FROM photo_recommendations
             ORDER BY day;
             """
@@ -1764,7 +1764,8 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             guard let dayText = columnText(stmt, 0),
                   let day = EventCalendarDay(isoString: dayText),
                   let identifier = columnText(stmt, 1),
-                  let reason = columnText(stmt, 2),
+                  let reasonCodeText = columnText(stmt, 2),
+                  let reasonCode = PhotoRecommendationReasonCode(rawValue: reasonCodeText),
                   let sourceText = columnText(stmt, 3),
                   let source = PhotoRecommendationSource(rawValue: sourceText) else {
                 throw TimelineStoreError.storageUnavailable("Invalid photo recommendation row")
@@ -1773,7 +1774,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 PhotoRecommendation(
                     day: day,
                     photoLocalIdentifier: identifier,
-                    reason: reason,
+                    reason: reasonCode,
                     source: source
                 )
             )
@@ -1785,22 +1786,19 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         guard !recommendation.photoLocalIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw TimelineStoreError.invalidPhotoRecommendation("缺少本地照片标识")
         }
-        guard !recommendation.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw TimelineStoreError.invalidPhotoRecommendation("缺少推荐原因")
-        }
         lock.lock()
         defer { lock.unlock() }
         try withTransaction {
             try runStatement(
                 """
                 INSERT OR REPLACE INTO photo_recommendations
-                    (day, photo_local_identifier, reason, source)
+                    (day, photo_local_identifier, reason_code, source)
                 VALUES (?, ?, ?, ?);
                 """,
                 bind: { stmt in
                     sqlite3_bind_text(stmt, 1, recommendation.day.isoString, -1, sqliteTransient)
                     sqlite3_bind_text(stmt, 2, recommendation.photoLocalIdentifier, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 3, recommendation.reason, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 3, recommendation.reason.rawValue, -1, sqliteTransient)
                     sqlite3_bind_text(stmt, 4, recommendation.source.rawValue, -1, sqliteTransient)
                 }
             )

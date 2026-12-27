@@ -4,7 +4,7 @@ import PersonalCore
 
 struct ReviewScreen: View {
     @Bindable var viewModel: PhotoReviewViewModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ScrollView {
@@ -12,7 +12,7 @@ struct ReviewScreen: View {
                 authorizationCard
 
                 if let errorMessage = viewModel.errorMessage {
-                    errorCard(errorMessage)
+                    InlineErrorCard(message: errorMessage, accessibilityIdentifier: "review.error")
                 }
 
                 if viewModel.dayCards.isEmpty {
@@ -34,12 +34,17 @@ struct ReviewScreen: View {
         .task {
             _ = await viewModel.loadReview()
         }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active else { return }
+            // Full reload only while the review page is on screen; app-level foreground checks stay lightweight.
+            Task { _ = await viewModel.loadReview() }
+        }
     }
 
     private var authorizationCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: authorizationIconName)
+                Image(systemName: viewModel.authorizationState.iconName)
                     .foregroundStyle(.indigo)
                     .accessibilityHidden(true)
                 Text(viewModel.authorizationState.displayTitle)
@@ -75,7 +80,7 @@ struct ReviewScreen: View {
                 .accessibilityLabel("授权读取相册")
             } else if viewModel.canRecheckAuthorization {
                 Button {
-                    Task { await viewModel.refreshForForeground() }
+                    Task { _ = await viewModel.loadReview() }
                 } label: {
                     Text("重新检查授权")
                         .font(.headline)
@@ -95,17 +100,6 @@ struct ReviewScreen: View {
         )
     }
 
-    private var authorizationIconName: String {
-        switch viewModel.authorizationState {
-        case .authorized, .limited:
-            return "photo.on.rectangle.angled"
-        case .notDetermined:
-            return "photo.on.rectangle"
-        case .denied, .restricted:
-            return "photo.badge.exclamationmark"
-        }
-    }
-
     private var loadingCard: some View {
         HStack(spacing: 10) {
             ProgressView()
@@ -122,19 +116,6 @@ struct ReviewScreen: View {
         .accessibilityIdentifier("review.loading")
     }
 
-    private func errorCard(_ message: String) -> some View {
-        Label(message, systemImage: "exclamationmark.triangle.fill")
-            .font(.subheadline)
-            .foregroundStyle(.primary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(.systemOrange).opacity(0.14))
-            )
-            .accessibilityIdentifier("review.error")
-    }
 }
 
 private struct ReviewDayCardView: View {
@@ -171,7 +152,8 @@ private struct ReviewDayCardView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("review.dayCard.\(card.day.isoString)")
-        .task(id: generationTrigger) {
+        .task(id: card.photoState.stateKey) {
+            guard card.photoState.needsGenerationTask else { return }
             await viewModel.generateRecommendationIfNeeded(for: card.day)
         }
         .sheet(isPresented: $isReplaceSheetPresented) {
@@ -181,26 +163,6 @@ private struct ReviewDayCardView: View {
                     day: card.day,
                     currentLocalIdentifier: recommendation.photoLocalIdentifier
                 )
-            }
-        }
-    }
-
-    /// Re-runs the automatic generation task when a day moves from text/unauthorized to loading,
-    /// or when a stored recommendation still needs its local thumbnail loaded.
-    private var generationTrigger: String {
-        switch card.photoState {
-        case .loading:
-            return "loading"
-        case .recommended(let recommendation, let data):
-            return data == nil ? "recommended-nil-\(recommendation.photoLocalIdentifier)" : "recommended-\(recommendation.photoLocalIdentifier)"
-        case .textOnly(let reason):
-            switch reason {
-            case .unauthorized(let state):
-                return "text-unauthorized-\(state.rawValue)"
-            case .hidden:
-                return "text-hidden"
-            case .noPhotos:
-                return "text-nophotos"
             }
         }
     }
@@ -217,7 +179,7 @@ private struct ReviewDayCardView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .accessibilityIdentifier("review.photo.image")
                     .accessibilityLabel("每日代表照片")
-                    .accessibilityValue(recommendation.reason)
+                    .accessibilityValue(recommendation.reason.displayText)
             } else {
                 HStack(spacing: 8) {
                     Image(systemName: "photo")
@@ -248,13 +210,13 @@ private struct ReviewDayCardView: View {
                 )
                 .accessibilityIdentifier("review.photo.source")
 
-            Text("推荐原因：\(recommendation.reason)")
+            Text("推荐原因：\(recommendation.reason.displayText)")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("review.photo.reason")
 
-            Text("仅保存本地照片标识与推荐原因，不上传照片。")
+            Text("只在本机保存选中的照片记录和推荐原因，不上传照片。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -305,18 +267,19 @@ private struct ReviewDayCardView: View {
     }
 
     private func textCardSection(_ reason: ReviewPhotoTextCardReason) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let presentation = reason.presentation
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: textCardIconName(reason))
+                Image(systemName: presentation.iconName)
                     .foregroundStyle(.indigo)
                     .accessibilityHidden(true)
-                Text(textCardTitle(reason))
+                Text(presentation.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("review.textCard.title")
             }
-            Text(textCardDetail(reason))
+            Text(presentation.detail)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -330,39 +293,6 @@ private struct ReviewDayCardView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("review.textCard")
-    }
-
-    private func textCardTitle(_ reason: ReviewPhotoTextCardReason) -> String {
-        switch reason {
-        case .unauthorized:
-            return "未开启相册读取，仅显示文字卡"
-        case .hidden:
-            return "已隐藏这一天的照片推荐"
-        case .noPhotos:
-            return "这一天没有可推荐的照片"
-        }
-    }
-
-    private func textCardDetail(_ reason: ReviewPhotoTextCardReason) -> String {
-        switch reason {
-        case .unauthorized:
-            return "授权后才会读取本机相册；现在仍可查看当天文字。"
-        case .hidden:
-            return "原相册照片未删除，也不会修改。"
-        case .noPhotos:
-            return "不猜测缺失的照片信息；仍可查看当天文字记录。"
-        }
-    }
-
-    private func textCardIconName(_ reason: ReviewPhotoTextCardReason) -> String {
-        switch reason {
-        case .unauthorized:
-            return "text.alignleft"
-        case .hidden:
-            return "eye.slash"
-        case .noPhotos:
-            return "photo.on.rectangle"
-        }
     }
 
     @ViewBuilder
@@ -427,16 +357,7 @@ private struct ReviewReplaceSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     if let errorMessage {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(Color(.systemOrange).opacity(0.14))
-                            )
-                            .accessibilityIdentifier("review.replace.error")
+                        InlineErrorCard(message: errorMessage, accessibilityIdentifier: "review.replace.error")
                     }
 
                     if let candidates {

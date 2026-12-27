@@ -89,8 +89,9 @@ struct PersonalApp: App {
             photoLibrary: photoLibrary,
             clock: clock
         )
-        // Clears cached photo identifiers/reasons if access was revoked while the app was closed.
-        photoReviewVM.clearCacheIfNotAuthorized()
+        // Lightweight launch check: clears cached photo identifiers/reasons if access was revoked
+        // while the app was closed; authorized launches do not read the photo library here.
+        photoReviewVM.recheckAuthorization()
 
         _viewModel = State(initialValue: vm)
         _spacesViewModel = State(initialValue: spacesVM)
@@ -111,8 +112,9 @@ struct PersonalApp: App {
                 guard newPhase == .active else { return }
                 // Imports shares saved while the app was in the background.
                 savedLinksViewModel.importPendingShares()
-                // Rechecks photo authorization; revoking downgrades to text cards and clears cache.
-                Task { await photoReviewViewModel.refreshForForeground() }
+                // Lightweight photo authorization recheck: revoking downgrades to text cards and
+                // clears cache; a full review load happens only while the review page is open.
+                photoReviewViewModel.recheckAuthorization()
             }
         }
     }
