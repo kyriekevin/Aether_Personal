@@ -91,4 +91,5 @@ public protocol SavedLinksStore: Sendable {
     func fetchSavedLinks() throws -> [SavedLink]
     func fetchSavedLink(id: UUID) throws -> SavedLink?
     func searchSavedLinks(query: String) throws -> [SavedLink]
+    func deleteSavedLink(id: UUID) throws
 }

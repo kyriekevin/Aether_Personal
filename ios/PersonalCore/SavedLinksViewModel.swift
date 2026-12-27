@@ -65,6 +65,19 @@ public final class SavedLinksViewModel {
         links.first { $0.id == id }
     }
 
+    @discardableResult
+    public func deleteLink(id: UUID) -> Bool {
+        guard let activeStore = ensureStore() else { return false }
+        do {
+            try activeStore.deleteSavedLink(id: id)
+            errorMessage = nil
+            return reloadLinks(from: activeStore)
+        } catch {
+            errorMessage = "无法删除这条收藏，请重试"
+            return false
+        }
+    }
+
     private func ensureStore() -> (any SavedLinksStore)? {
         if let store { return store }
         guard let storeFactory else {

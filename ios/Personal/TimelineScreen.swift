@@ -26,6 +26,8 @@ struct TimelineScreen: View {
     let spendViewModel: SpendViewModel?
     // Optional only so pre-PA-13 harnesses/tests can mount the timeline without screenshot extraction.
     let screenshotViewModel: ScreenshotViewModel?
+    // Optional only so pre-PA-14 harnesses/tests can mount the timeline without places list.
+    let placesViewModel: PlacesViewModel?
     #if DEBUG
     let screenshotFixtureProvider: DebugScreenshotFixtureProvider?
     #endif
@@ -44,6 +46,7 @@ struct TimelineScreen: View {
         matterViewModel: MatterViewModel? = nil,
         spendViewModel: SpendViewModel? = nil,
         screenshotViewModel: ScreenshotViewModel? = nil,
+        placesViewModel: PlacesViewModel? = nil,
         screenshotFixtureProvider: DebugScreenshotFixtureProvider? = nil
     ) {
         self.viewModel = viewModel
@@ -55,6 +58,7 @@ struct TimelineScreen: View {
         self.matterViewModel = matterViewModel
         self.spendViewModel = spendViewModel
         self.screenshotViewModel = screenshotViewModel
+        self.placesViewModel = placesViewModel
         self.screenshotFixtureProvider = screenshotFixtureProvider
     }
     #else
@@ -67,7 +71,8 @@ struct TimelineScreen: View {
         noteParseViewModel: NoteParseViewModel? = nil,
         matterViewModel: MatterViewModel? = nil,
         spendViewModel: SpendViewModel? = nil,
-        screenshotViewModel: ScreenshotViewModel? = nil
+        screenshotViewModel: ScreenshotViewModel? = nil,
+        placesViewModel: PlacesViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
@@ -78,6 +83,7 @@ struct TimelineScreen: View {
         self.matterViewModel = matterViewModel
         self.spendViewModel = spendViewModel
         self.screenshotViewModel = screenshotViewModel
+        self.placesViewModel = placesViewModel
     }
     #endif
 
@@ -153,7 +159,10 @@ struct TimelineScreen: View {
                 if let savedLinksViewModel {
                     ToolbarItem(placement: .topBarTrailing) {
                         NavigationLink {
-                            SavedLinksScreen(viewModel: savedLinksViewModel)
+                            SavedLinksScreen(
+                                viewModel: savedLinksViewModel,
+                                placesViewModel: placesViewModel
+                            )
                         } label: {
                             Label("收藏", systemImage: "bookmark")
                         }
