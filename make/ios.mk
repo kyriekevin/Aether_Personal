@@ -9,9 +9,12 @@ IOS_DERIVED_DATA ?= /private/tmp/personal-pa01-derived-data-$(IOS_WORKTREE_HASH)
 IOS_BUNDLE_ID := local.personal.app
 IOS_DEVICEHUB_APP ?= /Applications/Xcode.app/Contents/Applications/DeviceHub.app
 IOS_AX5_TEST := PersonalUITests/PersonalOfflineUITests/testAC4_AccessibilityExtraExtraLargeSubmitAndVoiceOverStatus
+IOS_PA04_AX_TEST := PersonalUITests/TimelineHistoryUITests/testAC3_AccessibilityLargeTextKeepsPrimaryActionsUsable
 # Optional override for the AC4 Mac-generated package demo; verify-ios leaves this empty and
 # uses the committed shared fixtures in ios/TestFixtures (no installed Spaces binary needed).
 PA03_PACKAGE_DIR ?=
+# Optional output directory for PA-04 demo screenshots; empty during verify-ios.
+PA04_EVIDENCE_DIR ?=
 
 define FIND_SIM_UDID
 xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(IOS_SIM_NAME)'), ''))"
@@ -67,7 +70,7 @@ ios-test-unit: ios-generate ios-ensure-sim
 ios-test-ui: ios-generate ios-ensure-sim
 	@$(REQUIRE_SIM_UDID); \
 	xcrun simctl ui "$$UDID" content_size large; \
-	TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" xcodebuild test \
+	TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" TEST_RUNNER_PA04_EVIDENCE_DIR="$(PA04_EVIDENCE_DIR)" xcodebuild test \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
 		-configuration Debug \
@@ -75,15 +78,17 @@ ios-test-ui: ios-generate ios-ensure-sim
 		-derivedDataPath "$(IOS_DERIVED_DATA)" \
 		-only-testing:PersonalUITests \
 		-skip-testing:$(IOS_AX5_TEST) \
+		-skip-testing:$(IOS_PA04_AX_TEST) \
 		CODE_SIGNING_ALLOWED=NO && \
 	(xcrun simctl ui "$$UDID" content_size accessibility-extra-extra-large; \
-	TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" xcodebuild test-without-building \
+	TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" TEST_RUNNER_PA04_EVIDENCE_DIR="$(PA04_EVIDENCE_DIR)" xcodebuild test-without-building \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
 		-configuration Debug \
 		-destination "platform=iOS Simulator,id=$$UDID" \
 		-derivedDataPath "$(IOS_DERIVED_DATA)" \
 		-only-testing:$(IOS_AX5_TEST) \
+		-only-testing:$(IOS_PA04_AX_TEST) \
 		CODE_SIGNING_ALLOWED=NO; \
 	RC=$$?; \
 	xcrun simctl ui "$$UDID" content_size large; \

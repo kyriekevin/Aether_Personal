@@ -66,7 +66,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 id TEXT PRIMARY KEY NOT NULL,
                 request_id TEXT NOT NULL UNIQUE,
                 raw_text TEXT NOT NULL,
-                occurred_at_ms INTEGER NOT NULL,
+                occurred_at_ms INTEGER,
                 original_tz_id TEXT NOT NULL,
                 original_utc_offset_s INTEGER NOT NULL,
                 received_at_ms INTEGER NOT NULL
@@ -75,12 +75,26 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 id TEXT PRIMARY KEY NOT NULL,
                 capture_id TEXT NOT NULL REFERENCES captures(id),
                 summary TEXT NOT NULL,
-                occurred_at_ms INTEGER NOT NULL,
+                occurred_at_ms INTEGER,
                 original_tz_id TEXT NOT NULL,
                 original_utc_offset_s INTEGER NOT NULL,
                 received_at_ms INTEGER NOT NULL,
-                seq INTEGER NOT NULL
+                seq INTEGER NOT NULL,
+                current_version INTEGER NOT NULL DEFAULT 1
             );
+            CREATE TABLE IF NOT EXISTS event_versions (
+                id TEXT PRIMARY KEY NOT NULL,
+                event_id TEXT NOT NULL REFERENCES events(id),
+                version_number INTEGER NOT NULL,
+                occurred_at_ms INTEGER,
+                original_tz_id TEXT NOT NULL,
+                original_utc_offset_s INTEGER NOT NULL,
+                date_precision TEXT NOT NULL,
+                occurred_day TEXT,
+                created_at_ms INTEGER NOT NULL,
+                UNIQUE(event_id, version_number)
+            );
+            CREATE INDEX IF NOT EXISTS idx_event_versions_event ON event_versions(event_id, version_number);
             CREATE TABLE IF NOT EXISTS receipts (
                 id TEXT PRIMARY KEY NOT NULL,
                 capture_id TEXT NOT NULL REFERENCES captures(id),
@@ -130,9 +144,207 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             CREATE INDEX IF NOT EXISTS idx_space_entries_source ON space_entries(source_id, seq);
             CREATE INDEX IF NOT EXISTS idx_space_search_source ON space_search_index(source_id);
         """)
+        try migrateEventVersionsIfNeeded()
+    }
+
+    /// PA-01/PA-03 databases already contain `events` rows without `current_version` or version history.
+    /// Their legacy shadow columns also declare `occurred_at_ms NOT NULL`, which would force a fabricated
+    /// instant for pure-date/undated saves. Rebuild those tables with a nullable column, add
+    /// `current_version`, and backfill version 1 from each legacy event row.
+    private func migrateEventVersionsIfNeeded() throws {
+        try migrateNullableOccurredAtIfNeeded()
+        let columns = try tableColumnNames("events")
+        if !columns.contains("current_version") {
+            try exec("ALTER TABLE events ADD COLUMN current_version INTEGER NOT NULL DEFAULT 1;")
+        }
+        let missingVersionIds = try eventIdsMissingVersionOne()
+        guard !missingVersionIds.isEmpty else { return }
+        try withTransaction {
+            for eventId in missingVersionIds {
+                guard let legacy = try legacyEventFields(id: eventId) else { continue }
+                let values = OccurrenceRowValues(
+                    occurredAtMs: legacy.occurredAtMs,
+                    timeZone: EventTimeZone(identifier: legacy.timeZoneId, utcOffsetSeconds: legacy.utcOffsetSeconds),
+                    precision: .instant,
+                    occurredDay: nil
+                )
+                try insertVersionRow(
+                    versionId: UUID().uuidString,
+                    eventId: eventId,
+                    versionNumber: 1,
+                    values: values,
+                    createdAtMs: legacy.receivedAtMs
+                )
+            }
+        }
+    }
+
+    private struct ColumnInfo {
+        let name: String
+        let notNull: Bool
+    }
+
+    private func tableColumnInfo(_ table: String) throws -> [ColumnInfo] {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        var columns: [ColumnInfo] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let name = columnText(stmt, 1) {
+                columns.append(ColumnInfo(name: name, notNull: sqlite3_column_int64(stmt, 3) != 0))
+            }
+        }
+        return columns
+    }
+
+    private func migrateNullableOccurredAtIfNeeded() throws {
+        let captureColumns = try tableColumnInfo("captures")
+        let eventColumns = try tableColumnInfo("events")
+        let rebuildCaptures = captureColumns.first(where: { $0.name == "occurred_at_ms" })?.notNull ?? false
+        let rebuildEvents = eventColumns.first(where: { $0.name == "occurred_at_ms" })?.notNull ?? false
+        guard rebuildCaptures || rebuildEvents else { return }
+        let hasCurrentVersion = eventColumns.contains { $0.name == "current_version" }
+
+        // Table rebuild follows SQLite's recommended procedure: foreign keys off outside the transaction,
+        // copy into a new table, drop the old one, rename, and recreate indexes.
+        try exec("PRAGMA foreign_keys = OFF;")
+        try exec("PRAGMA legacy_alter_table = ON;")
+        do {
+            try withTransaction {
+                if rebuildCaptures {
+                    try exec("""
+                        CREATE TABLE captures_migrated (
+                            id TEXT PRIMARY KEY NOT NULL,
+                            request_id TEXT NOT NULL UNIQUE,
+                            raw_text TEXT NOT NULL,
+                            occurred_at_ms INTEGER,
+                            original_tz_id TEXT NOT NULL,
+                            original_utc_offset_s INTEGER NOT NULL,
+                            received_at_ms INTEGER NOT NULL
+                        );
+                        INSERT INTO captures_migrated
+                            (id, request_id, raw_text, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms)
+                            SELECT id, request_id, raw_text, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms
+                            FROM captures;
+                        DROP TABLE captures;
+                        ALTER TABLE captures_migrated RENAME TO captures;
+                        CREATE INDEX IF NOT EXISTS idx_captures_request_id ON captures(request_id);
+                        """)
+                }
+                if rebuildEvents {
+                    let columns = hasCurrentVersion
+                        ? "id, capture_id, summary, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms, seq, current_version"
+                        : "id, capture_id, summary, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms, seq"
+                    try exec("""
+                        CREATE TABLE events_migrated (
+                            id TEXT PRIMARY KEY NOT NULL,
+                            capture_id TEXT NOT NULL REFERENCES captures(id),
+                            summary TEXT NOT NULL,
+                            occurred_at_ms INTEGER,
+                            original_tz_id TEXT NOT NULL,
+                            original_utc_offset_s INTEGER NOT NULL,
+                            received_at_ms INTEGER NOT NULL,
+                            seq INTEGER NOT NULL,
+                            current_version INTEGER NOT NULL DEFAULT 1
+                        );
+                        INSERT INTO events_migrated (\(columns))
+                            SELECT \(columns) FROM events;
+                        DROP TABLE events;
+                        ALTER TABLE events_migrated RENAME TO events;
+                        CREATE INDEX IF NOT EXISTS idx_events_order ON events(occurred_at_ms DESC, seq DESC);
+                        CREATE INDEX IF NOT EXISTS idx_events_seq ON events(seq DESC);
+                        """)
+                }
+            }
+        } catch {
+            try? exec("PRAGMA legacy_alter_table = OFF;")
+            try? exec("PRAGMA foreign_keys = ON;")
+            throw error
+        }
+        try exec("PRAGMA legacy_alter_table = OFF;")
+        try exec("PRAGMA foreign_keys = ON;")
+    }
+
+    private func tableColumnNames(_ table: String) throws -> [String] {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        var names: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let name = columnText(stmt, 1) {
+                names.append(name)
+            }
+        }
+        return names
+    }
+
+    private func eventIdsMissingVersionOne() throws -> [String] {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        let sql = """
+            SELECT e.id
+            FROM events e
+            WHERE NOT EXISTS (
+                SELECT 1 FROM event_versions v WHERE v.event_id = e.id AND v.version_number = 1
+            );
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        var ids: [String] = []
+        while true {
+            let step = sqlite3_step(stmt)
+            if step == SQLITE_ROW {
+                if let id = columnText(stmt, 0) {
+                    ids.append(id)
+                }
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+            }
+        }
+        return ids
+    }
+
+    private func legacyEventFields(id: String) throws -> (occurredAtMs: Int64, timeZoneId: String, utcOffsetSeconds: Int, receivedAtMs: Int64)? {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        let sql = """
+            SELECT occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms
+            FROM events WHERE id = ? LIMIT 1;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+        let step = sqlite3_step(stmt)
+        guard step == SQLITE_ROW,
+              let timeZoneId = columnText(stmt, 1) else {
+            return nil
+        }
+        return (
+            occurredAtMs: sqlite3_column_int64(stmt, 0),
+            timeZoneId: timeZoneId,
+            utcOffsetSeconds: Int(sqlite3_column_int64(stmt, 2)),
+            receivedAtMs: sqlite3_column_int64(stmt, 3)
+        )
     }
 
     public func saveCapture(rawText: String, requestId: String) throws -> SaveReceipt {
+        let now = clock.now()
+        return try saveCapture(rawText: rawText, requestId: requestId, occurrence: .instant(now))
+    }
+
+    public func saveCapture(rawText: String, requestId: String, occurrence: EventOccurrence) throws -> SaveReceipt {
         guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw TimelineStoreError.emptyInput
         }
@@ -142,18 +354,16 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
 
         let now = clock.now()
         let tz = clock.currentTimeZone()
-        let utcOffset = tz.secondsFromGMT(for: now)
-        let occurredAtMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
-        let receivedAtMs = occurredAtMs
+        let receivedAtMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+        let values = Self.occurrenceRowValues(occurrence, timeZone: tz, referenceDate: now)
         let captureId = UUID()
         let eventId = UUID()
+        let versionId = UUID()
         let receiptId = UUID()
         let summary = Self.makeSummary(from: rawText)
 
-        try exec("BEGIN IMMEDIATE TRANSACTION;")
-        do {
+        return try withTransaction {
             if let existing = try queryExistingReceipt(requestId: requestId) {
-                try exec("COMMIT TRANSACTION;")
                 return existing
             }
 
@@ -168,28 +378,36 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                     sqlite3_bind_text(stmt, 1, captureId.uuidString, -1, sqliteTransient)
                     sqlite3_bind_text(stmt, 2, requestId, -1, sqliteTransient)
                     sqlite3_bind_text(stmt, 3, rawText, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 4, occurredAtMs)
-                    sqlite3_bind_text(stmt, 5, tz.identifier, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 6, Int64(utcOffset))
+                    bindOptionalInt64(stmt, 4, values.occurredAtMs)
+                    sqlite3_bind_text(stmt, 5, values.timeZone.identifier, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 6, Int64(values.timeZone.utcOffsetSeconds))
                     sqlite3_bind_int64(stmt, 7, receivedAtMs)
                 }
             )
 
             try runStatement(
                 """
-                INSERT INTO events (id, capture_id, summary, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms, seq)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                INSERT INTO events (id, capture_id, summary, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms, seq, current_version)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1);
                 """,
                 bind: { stmt in
                     sqlite3_bind_text(stmt, 1, eventId.uuidString, -1, sqliteTransient)
                     sqlite3_bind_text(stmt, 2, captureId.uuidString, -1, sqliteTransient)
                     sqlite3_bind_text(stmt, 3, summary, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 4, occurredAtMs)
-                    sqlite3_bind_text(stmt, 5, tz.identifier, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 6, Int64(utcOffset))
+                    bindOptionalInt64(stmt, 4, values.occurredAtMs)
+                    sqlite3_bind_text(stmt, 5, values.timeZone.identifier, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 6, Int64(values.timeZone.utcOffsetSeconds))
                     sqlite3_bind_int64(stmt, 7, receivedAtMs)
                     sqlite3_bind_int64(stmt, 8, nextSeq)
                 }
+            )
+
+            try insertVersionRow(
+                versionId: versionId.uuidString,
+                eventId: eventId.uuidString,
+                versionNumber: 1,
+                values: values,
+                createdAtMs: receivedAtMs
             )
 
             try runStatement(
@@ -211,32 +429,196 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
             }
 
-            try exec("COMMIT TRANSACTION;")
-            applyFileProtection()
-
             let entry = TimelineEntry(
                 id: eventId,
                 captureId: captureId,
                 requestId: requestId,
                 rawText: rawText,
                 summary: summary,
-                occurredAt: Date(timeIntervalSince1970: Double(occurredAtMs) / 1000.0),
-                originalTimeZoneId: tz.identifier,
-                originalUtcOffsetSeconds: utcOffset,
+                occurrence: occurrence,
+                originalOccurrence: occurrence,
+                originalTimeZone: values.timeZone,
                 receivedAt: Date(timeIntervalSince1970: Double(receivedAtMs) / 1000.0),
-                receiptStatus: .savedLocally
+                receiptStatus: .savedLocally,
+                currentVersionNumber: 1,
+                highestVersionNumber: 1
             )
             return SaveReceipt(receiptId: receiptId, entry: entry, wasDeduplicated: false)
+        }
+    }
+
+    public func correctEntryDate(id: UUID, occurrence: EventOccurrence) throws -> TimelineEntry {
+        lock.lock()
+        defer { lock.unlock() }
+        return try withTransaction {
+            guard let existing = try currentEntryLocked(id: id) else {
+                throw TimelineStoreError.entryNotFound
+            }
+            let now = clock.now()
+            let nowMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+            var values = Self.occurrenceRowValues(occurrence, timeZone: existing.resolvedTimeZone, referenceDate: now)
+            // Corrections keep the original captured time zone and pure date precision per version.
+            values.timeZone = occurrence.precision == .instant
+                ? EventTimeZone(identifier: existing.originalTimeZoneId, utcOffsetSeconds: values.timeZone.utcOffsetSeconds)
+                : existing.originalTimeZone
+            let nextVersion = try maxVersionNumberLocked(eventId: id) + 1
+            try insertVersionRow(
+                versionId: UUID().uuidString,
+                eventId: id.uuidString,
+                versionNumber: nextVersion,
+                values: values,
+                createdAtMs: nowMs
+            )
+            try runStatement("UPDATE events SET current_version = ? WHERE id = ?;") { stmt in
+                sqlite3_bind_int64(stmt, 1, Int64(nextVersion))
+                sqlite3_bind_text(stmt, 2, id.uuidString, -1, sqliteTransient)
+            }
+            if faultInjector.consumeFailureIfArmed() {
+                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+            }
+            guard let updated = try currentEntryLocked(id: id) else {
+                throw TimelineStoreError.storageUnavailable("Corrupt timeline entry row in local archive")
+            }
+            return updated
+        }
+    }
+
+    public func undoCorrection(id: UUID) throws -> TimelineEntry {
+        lock.lock()
+        defer { lock.unlock() }
+        return try withTransaction {
+            guard try currentEntryLocked(id: id) != nil else {
+                throw TimelineStoreError.entryNotFound
+            }
+            // Undo only points back to version 1; it never creates a second event or another version row.
+            try runStatement("UPDATE events SET current_version = 1 WHERE id = ?;") { stmt in
+                sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
+            }
+            if faultInjector.consumeFailureIfArmed() {
+                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+            }
+            guard let updated = try currentEntryLocked(id: id) else {
+                throw TimelineStoreError.storageUnavailable("Corrupt timeline entry row in local archive")
+            }
+            return updated
+        }
+    }
+
+    /// Runs `body` inside an immediate transaction, commits on success, rolls back on any error, and
+    /// reapplies file protection after the commit.
+    private func withTransaction<T>(_ body: () throws -> T) throws -> T {
+        try exec("BEGIN IMMEDIATE TRANSACTION;")
+        do {
+            let result = try body()
+            try exec("COMMIT TRANSACTION;")
+            applyFileProtection()
+            return result
         } catch {
             try? exec("ROLLBACK TRANSACTION;")
             throw error
         }
     }
 
+    private func bindOptionalInt64(_ stmt: OpaquePointer, _ index: Int32, _ value: Int64?) {
+        if let value {
+            sqlite3_bind_int64(stmt, index, value)
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private struct OccurrenceRowValues {
+        var occurredAtMs: Int64?
+        var timeZone: EventTimeZone
+        var precision: EventDatePrecision
+        var occurredDay: String?
+    }
+
+    private static func occurrenceRowValues(
+        _ occurrence: EventOccurrence,
+        timeZone: TimeZone,
+        referenceDate: Date
+    ) -> OccurrenceRowValues {
+        switch occurrence {
+        case .instant(let date):
+            return OccurrenceRowValues(
+                occurredAtMs: Int64((date.timeIntervalSince1970 * 1000.0).rounded()),
+                timeZone: EventTimeZone(timeZone: timeZone, at: date),
+                precision: .instant,
+                occurredDay: nil
+            )
+        case .dateOnly(let day):
+            return OccurrenceRowValues(
+                occurredAtMs: nil,
+                timeZone: EventTimeZone(timeZone: timeZone, at: referenceDate),
+                precision: .dateOnly,
+                occurredDay: day.isoString
+            )
+        case .undated:
+            return OccurrenceRowValues(
+                occurredAtMs: nil,
+                timeZone: EventTimeZone(timeZone: timeZone, at: referenceDate),
+                precision: .undated,
+                occurredDay: nil
+            )
+        }
+    }
+
+    private func insertVersionRow(
+        versionId: String,
+        eventId: String,
+        versionNumber: Int,
+        values: OccurrenceRowValues,
+        createdAtMs: Int64
+    ) throws {
+        try runStatement(
+            """
+            INSERT INTO event_versions
+                (id, event_id, version_number, occurred_at_ms, original_tz_id, original_utc_offset_s, date_precision, occurred_day, created_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            bind: { stmt in
+                sqlite3_bind_text(stmt, 1, versionId, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, eventId, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 3, Int64(versionNumber))
+                bindOptionalInt64(stmt, 4, values.occurredAtMs)
+                sqlite3_bind_text(stmt, 5, values.timeZone.identifier, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 6, Int64(values.timeZone.utcOffsetSeconds))
+                sqlite3_bind_text(stmt, 7, values.precision.rawValue, -1, sqliteTransient)
+                if let occurredDay = values.occurredDay {
+                    sqlite3_bind_text(stmt, 8, occurredDay, -1, sqliteTransient)
+                } else {
+                    sqlite3_bind_null(stmt, 8)
+                }
+                sqlite3_bind_int64(stmt, 9, createdAtMs)
+            }
+        )
+    }
+
+    private func maxVersionNumberLocked(eventId: UUID) throws -> Int {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(version_number), 1) FROM event_versions WHERE event_id = ?;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, eventId.uuidString, -1, sqliteTransient)
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        return Int(sqlite3_column_int64(stmt, 0))
+    }
+
+    private func currentEntryLocked(id: UUID) throws -> TimelineEntry? {
+        try queryEntries(whereClause: "WHERE e.id = ?") { stmt in
+            sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
+        }.first
+    }
+
     public func fetchEntries() throws -> [TimelineEntry] {
         lock.lock()
         defer { lock.unlock() }
-        return try queryEntries(whereClause: nil, bind: nil)
+        return TimelineOrdering.sorted(try queryEntries(whereClause: nil, bind: nil))
     }
 
     public func fetchEntry(id: UUID) throws -> TimelineEntry? {
@@ -251,11 +633,17 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         let sql = """
             SELECT e.id, e.capture_id, c.request_id, c.raw_text, e.summary,
-                   e.occurred_at_ms, e.original_tz_id, e.original_utc_offset_s,
-                   e.received_at_ms, r.status
+                   v.occurred_at_ms, v.date_precision, v.occurred_day,
+                   v1.original_tz_id, v1.original_utc_offset_s,
+                   e.received_at_ms, r.status,
+                   e.current_version,
+                   (SELECT COALESCE(MAX(v2.version_number), 1) FROM event_versions v2 WHERE v2.event_id = e.id),
+                   v1.occurred_at_ms, v1.date_precision, v1.occurred_day
             FROM events e
             JOIN captures c ON c.id = e.capture_id
             JOIN receipts r ON r.event_id = e.id
+            JOIN event_versions v ON v.event_id = e.id AND v.version_number = e.current_version
+            JOIN event_versions v1 ON v1.event_id = e.id AND v1.version_number = 1
             \(whereClause ?? "")
             ORDER BY e.occurred_at_ms DESC, e.seq DESC;
             """
@@ -283,9 +671,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     private func queryExistingReceipt(requestId: String) throws -> SaveReceipt? {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         let sql = """
-            SELECT r.id, e.id, e.capture_id, c.request_id, c.raw_text, e.summary,
-                   e.occurred_at_ms, e.original_tz_id, e.original_utc_offset_s,
-                   e.received_at_ms, r.status
+            SELECT r.id, e.id
             FROM receipts r
             JOIN events e ON e.id = r.event_id
             JOIN captures c ON c.id = r.capture_id
@@ -304,10 +690,13 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             if step == SQLITE_DONE { return nil }
             throw TimelineStoreError.storageUnavailable(lastErrorMessage())
         }
-        guard let receiptIdStr = columnText(stmt, 0), let receiptId = UUID(uuidString: receiptIdStr) else {
+        guard let receiptIdStr = columnText(stmt, 0), let receiptId = UUID(uuidString: receiptIdStr),
+              let eventIdStr = columnText(stmt, 1), let eventId = UUID(uuidString: eventIdStr) else {
             throw TimelineStoreError.storageUnavailable("Corrupt receipt row in local archive")
         }
-        let entry = try decodeEntry(from: stmt, startColumn: 1)
+        guard let entry = try currentEntryLocked(id: eventId) else {
+            throw TimelineStoreError.storageUnavailable("Corrupt receipt row in local archive")
+        }
         return SaveReceipt(receiptId: receiptId, entry: entry, wasDeduplicated: true)
     }
 
@@ -318,27 +707,60 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             let requestId = columnText(stmt, startColumn + 2),
             let rawText = columnText(stmt, startColumn + 3),
             let summary = columnText(stmt, startColumn + 4),
-            let tzId = columnText(stmt, startColumn + 6),
-            let statusRaw = columnText(stmt, startColumn + 9),
+            let tzId = columnText(stmt, startColumn + 8),
+            let statusRaw = columnText(stmt, startColumn + 11),
             let status = ReceiptStatus(rawValue: statusRaw)
         else {
             throw TimelineStoreError.storageUnavailable("Corrupt timeline entry row in local archive")
         }
-        let occurredAtMs = sqlite3_column_int64(stmt, startColumn + 5)
-        let utcOffset = Int(sqlite3_column_int64(stmt, startColumn + 7))
-        let receivedAtMs = sqlite3_column_int64(stmt, startColumn + 8)
+        let occurrence = try decodeOccurrence(from: stmt, atMsColumn: startColumn + 5, precisionColumn: startColumn + 6, dayColumn: startColumn + 7)
+        let originalOccurrence = try decodeOccurrence(from: stmt, atMsColumn: startColumn + 14, precisionColumn: startColumn + 15, dayColumn: startColumn + 16)
+        let utcOffset = Int(sqlite3_column_int64(stmt, startColumn + 9))
+        let receivedAtMs = sqlite3_column_int64(stmt, startColumn + 10)
+        let currentVersion = Int(sqlite3_column_int64(stmt, startColumn + 12))
+        let highestVersion = Int(sqlite3_column_int64(stmt, startColumn + 13))
         return TimelineEntry(
             id: id,
             captureId: captureId,
             requestId: requestId,
             rawText: rawText,
             summary: summary,
-            occurredAt: Date(timeIntervalSince1970: Double(occurredAtMs) / 1000.0),
-            originalTimeZoneId: tzId,
-            originalUtcOffsetSeconds: utcOffset,
+            occurrence: occurrence,
+            originalOccurrence: originalOccurrence,
+            originalTimeZone: EventTimeZone(identifier: tzId, utcOffsetSeconds: utcOffset),
             receivedAt: Date(timeIntervalSince1970: Double(receivedAtMs) / 1000.0),
-            receiptStatus: status
+            receiptStatus: status,
+            currentVersionNumber: currentVersion,
+            highestVersionNumber: highestVersion
         )
+    }
+
+    private func decodeOccurrence(
+        from stmt: OpaquePointer,
+        atMsColumn: Int32,
+        precisionColumn: Int32,
+        dayColumn: Int32
+    ) throws -> EventOccurrence {
+        guard let rawPrecision = columnText(stmt, precisionColumn),
+              let precision = EventDatePrecision(rawValue: rawPrecision) else {
+            throw TimelineStoreError.storageUnavailable("Corrupt timeline entry version in local archive")
+        }
+        switch precision {
+        case .instant:
+            guard sqlite3_column_type(stmt, atMsColumn) != SQLITE_NULL else {
+                throw TimelineStoreError.storageUnavailable("Corrupt timeline entry version in local archive")
+            }
+            let ms = sqlite3_column_int64(stmt, atMsColumn)
+            return .instant(Date(timeIntervalSince1970: Double(ms) / 1000.0))
+        case .dateOnly:
+            guard let dayString = columnText(stmt, dayColumn),
+                  let day = EventCalendarDay(isoString: dayString) else {
+                throw TimelineStoreError.storageUnavailable("Corrupt timeline entry version in local archive")
+            }
+            return .dateOnly(day)
+        case .undated:
+            return .undated
+        }
     }
 
     private func queryNextSequence() throws -> Int64 {
