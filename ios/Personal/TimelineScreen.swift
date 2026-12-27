@@ -11,13 +11,20 @@ struct TimelineScreen: View {
     // Optional only so PA-01-only harnesses/tests can mount the timeline without the 空间 entry;
     // the app always passes a SpacesViewModel.
     let spacesViewModel: SpacesViewModel?
+    // Optional only so pre-PA-12 harnesses/tests can mount the timeline without the 收藏 entry.
+    let savedLinksViewModel: SavedLinksViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
     @State private var isOccurrenceSheetPresented = false
 
-    init(viewModel: TimelineViewModel, spacesViewModel: SpacesViewModel? = nil) {
+    init(
+        viewModel: TimelineViewModel,
+        spacesViewModel: SpacesViewModel? = nil,
+        savedLinksViewModel: SavedLinksViewModel? = nil
+    ) {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
+        self.savedLinksViewModel = savedLinksViewModel
     }
 
     var body: some View {
@@ -61,6 +68,16 @@ struct TimelineScreen: View {
                             Label("空间", systemImage: "square.stack.3d.up")
                         }
                         .accessibilityIdentifier("timeline.openSpaces")
+                    }
+                }
+                if let savedLinksViewModel {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink {
+                            SavedLinksScreen(viewModel: savedLinksViewModel)
+                        } label: {
+                            Label("收藏", systemImage: "bookmark")
+                        }
+                        .accessibilityIdentifier("timeline.openSavedLinks")
                     }
                 }
             }

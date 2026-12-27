@@ -13,8 +13,10 @@ private struct FixedLaunchClock: TimelineClock {
 
 @main
 struct PersonalApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var viewModel: TimelineViewModel
     @State private var spacesViewModel: SpacesViewModel
+    @State private var savedLinksViewModel: SavedLinksViewModel
 
     init() {
         #if DEBUG
@@ -34,10 +36,12 @@ struct PersonalApp: App {
         let failCount = Self.intValue(after: "--personal-fail-next-write", in: args) ?? 0
         let faultInjector = WriteFaultInjector(remainingFailures: failCount)
         let clock = Self.resolveClock(arguments: args)
+        let shareQueue = Self.resolveShareQueue(arguments: args)
         #else
         let storeURLResult = Self.resolvePrimaryStoreURL()
         let faultInjector = WriteFaultInjector()
         let clock: any TimelineClock = SystemTimelineClock()
+        let shareQueue = ShareHandoffQueue.defaultQueue()
         #endif
 
         let makeStore: @Sendable () throws -> SQLiteTimelineStore = {
@@ -54,14 +58,39 @@ struct PersonalApp: App {
         let spacesVM = SpacesViewModel(storeFactory: makeStore, clock: clock)
         spacesVM.loadSources()
 
+        let makeSavedLinksStore: @Sendable () throws -> any SavedLinksStore = {
+            let storeURL = try storeURLResult.get()
+            return try SQLiteTimelineStore(
+                storageURL: storeURL,
+                clock: clock,
+                faultInjector: faultInjector
+            )
+        }
+        let savedLinksVM = SavedLinksViewModel(
+            storeFactory: makeSavedLinksStore,
+            queue: shareQueue
+        )
+        // Imports any handoffs the share extension saved while the app was not running.
+        savedLinksVM.loadLinks()
+
         _viewModel = State(initialValue: vm)
         _spacesViewModel = State(initialValue: spacesVM)
+        _savedLinksViewModel = State(initialValue: savedLinksVM)
     }
 
     var body: some Scene {
         WindowGroup {
-            TimelineScreen(viewModel: viewModel, spacesViewModel: spacesViewModel)
-                .tint(.indigo)
+            TimelineScreen(
+                viewModel: viewModel,
+                spacesViewModel: spacesViewModel,
+                savedLinksViewModel: savedLinksViewModel
+            )
+            .tint(.indigo)
+            .onChange(of: scenePhase) { _, newPhase in
+                guard newPhase == .active else { return }
+                // Imports shares saved while the app was in the background.
+                savedLinksViewModel.importPendingShares()
+            }
         }
     }
 
@@ -84,6 +113,13 @@ struct PersonalApp: App {
             return .success(URL(fileURLWithPath: customPath))
         }
         return resolvePrimaryStoreURL()
+    }
+
+    private static func resolveShareQueue(arguments: [String]) -> ShareHandoffQueue? {
+        if let customPath = stringValue(after: "--personal-share-queue-path", in: arguments), !customPath.isEmpty {
+            return ShareHandoffQueue(baseDirectory: URL(fileURLWithPath: customPath, isDirectory: true))
+        }
+        return ShareHandoffQueue.defaultQueue()
     }
 
     private static func resolveClock(arguments: [String]) -> any TimelineClock {

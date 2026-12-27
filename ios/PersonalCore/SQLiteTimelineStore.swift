@@ -154,6 +154,41 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         """)
         try migrateEventVersionsIfNeeded()
         try createLocalResultTablesIfNeeded()
+        try createSavedLinkTablesIfNeeded()
+    }
+
+    /// Saved-link tables are additive: archives created by PA-01/03/04/05 gain empty tables on
+    /// open without touching existing captures, events, versions, receipts, local results or sources.
+    private func createSavedLinkTablesIfNeeded() throws {
+        try exec("""
+            CREATE TABLE IF NOT EXISTS saved_links (
+                id TEXT PRIMARY KEY NOT NULL,
+                url TEXT NOT NULL,
+                source TEXT NOT NULL,
+                received_at_ms INTEGER NOT NULL,
+                imported_at_ms INTEGER NOT NULL,
+                seq INTEGER NOT NULL,
+                CHECK (length(trim(url)) > 0)
+            );
+            CREATE TABLE IF NOT EXISTS saved_link_excerpts (
+                id TEXT PRIMARY KEY NOT NULL,
+                link_id TEXT NOT NULL REFERENCES saved_links(id),
+                request_id TEXT NOT NULL,
+                text TEXT NOT NULL,
+                received_at_ms INTEGER NOT NULL,
+                seq INTEGER NOT NULL,
+                CHECK (length(trim(text)) > 0)
+            );
+            CREATE INDEX IF NOT EXISTS idx_saved_link_excerpts_link ON saved_link_excerpts(link_id, seq);
+            CREATE TABLE IF NOT EXISTS saved_link_requests (
+                request_id TEXT PRIMARY KEY NOT NULL,
+                link_id TEXT NOT NULL REFERENCES saved_links(id),
+                mode TEXT NOT NULL,
+                imported_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_saved_links_url ON saved_links(url);
+            CREATE INDEX IF NOT EXISTS idx_saved_links_seq ON saved_links(seq DESC);
+            """)
     }
 
     /// Local result tables are additive: databases created by PA-01/PA-03/PA-04 gain empty tables on
@@ -872,6 +907,318 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return try queryReceiptsLocked(whereClause: nil, bind: nil)
+    }
+
+    // MARK: - Saved links (PA-12)
+
+    public func importSharedLink(_ handoff: SharedLinkHandoff) throws -> SavedLinkImportOutcome {
+        guard handoff.version == SharedLinkHandoff.currentVersion else {
+            throw TimelineStoreError.invalidSharedLink(ShareHandoffError.unsupportedVersion.displayMessage)
+        }
+        let validatedURL: String
+        do {
+            validatedURL = try SharedLinkValidator.validate(urlText: handoff.url)
+        } catch let error as ShareHandoffError {
+            throw TimelineStoreError.invalidSharedLink(error.displayMessage)
+        }
+        let resolvedSource = SharedLinkPresentation.resolvedSource(from: handoff.source, for: validatedURL)
+        let excerpt = handoff.excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nowMs = Self.toEpochMs(clock.now())
+
+        lock.lock()
+        defer { lock.unlock() }
+        return try withTransaction {
+            if let existingLinkId = try savedLinkRequestLinkIdLocked(requestId: handoff.requestId) {
+                guard let existing = try savedLinkLocked(id: existingLinkId) else {
+                    throw TimelineStoreError.storageUnavailable("Corrupt saved link request row")
+                }
+                return SavedLinkImportOutcome(link: existing, wasReplay: true)
+            }
+
+            var targetLinkId: UUID?
+
+            if handoff.mode == .appendExisting {
+                var existing: SavedLink?
+                if let rawId = handoff.existingLinkId,
+                   let uuid = UUID(uuidString: rawId),
+                   let candidate = try savedLinkLocked(id: uuid),
+                   candidate.url == validatedURL {
+                    existing = candidate
+                } else {
+                    existing = try latestSavedLinkLocked(url: validatedURL)
+                }
+                if let existing {
+                    if !excerpt.isEmpty {
+                        let nextExcerptSeq = try nextSavedLinkExcerptSequenceLocked(linkId: existing.id.uuidString)
+                        try insertSavedLinkExcerptLocked(
+                            linkId: existing.id.uuidString,
+                            requestId: handoff.requestId,
+                            text: excerpt,
+                            receivedAtMs: handoff.createdAtMs,
+                            seq: nextExcerptSeq
+                        )
+                    }
+                    try insertSavedLinkRequestLocked(
+                        requestId: handoff.requestId,
+                        linkId: existing.id.uuidString,
+                        mode: handoff.mode,
+                        importedAtMs: nowMs
+                    )
+                    targetLinkId = existing.id
+                }
+            }
+
+            if targetLinkId == nil {
+                let newId = UUID()
+                let nextSeq = try nextSavedLinkSequenceLocked()
+                try insertSavedLinkLocked(
+                    id: newId,
+                    url: validatedURL,
+                    source: resolvedSource,
+                    receivedAtMs: handoff.createdAtMs,
+                    importedAtMs: nowMs,
+                    seq: nextSeq
+                )
+                if !excerpt.isEmpty {
+                    try insertSavedLinkExcerptLocked(
+                        linkId: newId.uuidString,
+                        requestId: handoff.requestId,
+                        text: excerpt,
+                        receivedAtMs: handoff.createdAtMs,
+                        seq: 1
+                    )
+                }
+                try insertSavedLinkRequestLocked(
+                    requestId: handoff.requestId,
+                    linkId: newId.uuidString,
+                    mode: handoff.mode,
+                    importedAtMs: nowMs
+                )
+                targetLinkId = newId
+            }
+
+            if faultInjector.consumeFailureIfArmed() {
+                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+            }
+
+            guard let linkId = targetLinkId, let saved = try savedLinkLocked(id: linkId) else {
+                throw TimelineStoreError.storageUnavailable("Corrupt saved link row")
+            }
+            return SavedLinkImportOutcome(link: saved, wasReplay: false)
+        }
+    }
+
+    public func fetchSavedLinks() throws -> [SavedLink] {
+        lock.lock()
+        defer { lock.unlock() }
+        return try querySavedLinksLocked(whereClause: nil, bind: nil)
+    }
+
+    public func fetchSavedLink(id: UUID) throws -> SavedLink? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try savedLinkLocked(id: id)
+    }
+
+    public func searchSavedLinks(query: String) throws -> [SavedLink] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let all = try fetchSavedLinks()
+        guard !trimmed.isEmpty else { return all }
+        return all.filter { link in
+            link.url.localizedCaseInsensitiveContains(trimmed)
+                || link.source.localizedCaseInsensitiveContains(trimmed)
+                || link.excerpts.contains { $0.text.localizedCaseInsensitiveContains(trimmed) }
+        }
+    }
+
+    private func savedLinkRequestLinkIdLocked(requestId: String) throws -> UUID? {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT link_id FROM saved_link_requests WHERE request_id = ?;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, requestId, -1, sqliteTransient)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        guard let text = columnText(stmt, 0) else { return nil }
+        return UUID(uuidString: text)
+    }
+
+    private func savedLinkLocked(id: UUID) throws -> SavedLink? {
+        try querySavedLinksLocked(whereClause: "WHERE id = ?") { stmt in
+            sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
+        }.first
+    }
+
+    private func latestSavedLinkLocked(url: String) throws -> SavedLink? {
+        try querySavedLinksLocked(
+            whereClause: "WHERE url = ? ORDER BY seq DESC LIMIT 1",
+            bind: { stmt in
+                sqlite3_bind_text(stmt, 1, url, -1, sqliteTransient)
+            }
+        ).first
+    }
+
+    private func querySavedLinksLocked(
+        whereClause: String?,
+        bind: ((OpaquePointer) -> Void)?
+    ) throws -> [SavedLink] {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        let sql = """
+            SELECT id, url, source, received_at_ms, imported_at_ms, seq
+            FROM saved_links
+            \(whereClause ?? "ORDER BY seq DESC")
+            ;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        bind?(stmt)
+
+        var partials: [(id: UUID, url: String, source: String, receivedAt: Date)] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let idText = columnText(stmt, 0),
+                  let id = UUID(uuidString: idText),
+                  let url = columnText(stmt, 1),
+                  let source = columnText(stmt, 2) else {
+                throw TimelineStoreError.storageUnavailable("Corrupt saved link row in local archive")
+            }
+            let receivedAt = Self.fromEpochMs(sqlite3_column_int64(stmt, 3))
+            partials.append((id, url, source, receivedAt))
+        }
+        return try partials.map { partial in
+            let excerpts = try savedLinkExcerptsLocked(linkId: partial.id.uuidString)
+            return SavedLink(
+                id: partial.id,
+                url: partial.url,
+                source: partial.source,
+                receivedAt: partial.receivedAt,
+                excerpts: excerpts
+            )
+        }
+    }
+
+    private func savedLinkExcerptsLocked(linkId: String) throws -> [SavedLinkExcerpt] {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        let sql = """
+            SELECT id, text, received_at_ms
+            FROM saved_link_excerpts
+            WHERE link_id = ?
+            ORDER BY seq ASC;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, linkId, -1, sqliteTransient)
+        var excerpts: [SavedLinkExcerpt] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let idText = columnText(stmt, 0),
+                  let id = UUID(uuidString: idText),
+                  let text = columnText(stmt, 1) else {
+                throw TimelineStoreError.storageUnavailable("Corrupt saved link excerpt row in local archive")
+            }
+            let receivedAt = Self.fromEpochMs(sqlite3_column_int64(stmt, 2))
+            excerpts.append(SavedLinkExcerpt(id: id, text: text, receivedAt: receivedAt))
+        }
+        return excerpts
+    }
+
+    private func nextSavedLinkSequenceLocked() throws -> Int64 {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(seq), 0) + 1 FROM saved_links;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        return sqlite3_column_int64(stmt, 0)
+    }
+
+    private func nextSavedLinkExcerptSequenceLocked(linkId: String) throws -> Int64 {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(seq), 0) + 1 FROM saved_link_excerpts WHERE link_id = ?;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, linkId, -1, sqliteTransient)
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        return sqlite3_column_int64(stmt, 0)
+    }
+
+    private func insertSavedLinkLocked(
+        id: UUID,
+        url: String,
+        source: String,
+        receivedAtMs: Int64,
+        importedAtMs: Int64,
+        seq: Int64
+    ) throws {
+        try runStatement(
+            """
+            INSERT INTO saved_links (id, url, source, received_at_ms, imported_at_ms, seq)
+            VALUES (?, ?, ?, ?, ?, ?);
+            """,
+            bind: { stmt in
+                sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, url, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 3, source, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 4, receivedAtMs)
+                sqlite3_bind_int64(stmt, 5, importedAtMs)
+                sqlite3_bind_int64(stmt, 6, seq)
+            }
+        )
+    }
+
+    private func insertSavedLinkExcerptLocked(
+        linkId: String,
+        requestId: String,
+        text: String,
+        receivedAtMs: Int64,
+        seq: Int64
+    ) throws {
+        try runStatement(
+            """
+            INSERT INTO saved_link_excerpts (id, link_id, request_id, text, received_at_ms, seq)
+            VALUES (?, ?, ?, ?, ?, ?);
+            """,
+            bind: { stmt in
+                sqlite3_bind_text(stmt, 1, UUID().uuidString, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, linkId, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 3, requestId, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 4, text, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 5, receivedAtMs)
+                sqlite3_bind_int64(stmt, 6, seq)
+            }
+        )
+    }
+
+    private func insertSavedLinkRequestLocked(
+        requestId: String,
+        linkId: String,
+        mode: SharedLinkReshareMode,
+        importedAtMs: Int64
+    ) throws {
+        try runStatement(
+            """
+            INSERT INTO saved_link_requests (request_id, link_id, mode, imported_at_ms)
+            VALUES (?, ?, ?, ?);
+            """,
+            bind: { stmt in
+                sqlite3_bind_text(stmt, 1, requestId, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, linkId, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 3, mode.rawValue, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 4, importedAtMs)
+            }
+        )
     }
 
     private func queryNextLocalResultSequenceLocked() throws -> Int64 {
@@ -1820,3 +2167,5 @@ extension SQLiteTimelineStore: PersonalStore {
         return parts.joined(separator: " ").lowercased()
     }
 }
+
+extension SQLiteTimelineStore: SavedLinksStore {}
