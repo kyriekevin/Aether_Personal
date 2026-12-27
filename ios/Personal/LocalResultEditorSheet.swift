@@ -4,6 +4,7 @@ import PersonalCore
 enum LocalResultEditorMode: Equatable, Identifiable {
     case add
     case edit(LocalResult)
+    case editParseCandidate(NoteParseCandidate)
 
     var id: String {
         switch self {
@@ -11,6 +12,19 @@ enum LocalResultEditorMode: Equatable, Identifiable {
             return "add"
         case .edit(let result):
             return result.id.uuidString
+        case .editParseCandidate(let candidate):
+            return "parse-\(candidate.id.uuidString)"
+        }
+    }
+
+    var editingKind: LocalResultKind? {
+        switch self {
+        case .add:
+            return nil
+        case .edit(let result):
+            return result.kind
+        case .editParseCandidate(let candidate):
+            return candidate.kind
         }
     }
 }
@@ -65,44 +79,44 @@ struct LocalResultEditorSheet: View {
     init(mode: LocalResultEditorMode, onSubmit: @escaping (LocalResultEditorSubmission) -> String?) {
         self.mode = mode
         self.onSubmit = onSubmit
-        switch mode {
-        case .add:
+        switch mode.editingKind {
+        case nil:
             _includeExpense = State(initialValue: true)
             _includeCoffee = State(initialValue: true)
             _includePromise = State(initialValue: true)
             _expenseText = State(initialValue: "")
             _coffeeCups = State(initialValue: 1)
             _promiseText = State(initialValue: "")
-        case .edit(let result):
-            switch result.kind {
-            case .expenseCandidate(let amountCents):
-                _includeExpense = State(initialValue: true)
-                _includeCoffee = State(initialValue: false)
-                _includePromise = State(initialValue: false)
-                _expenseText = State(initialValue: LocalResultKind.yuanInputText(cents: amountCents))
-                _coffeeCups = State(initialValue: 1)
-                _promiseText = State(initialValue: "")
-            case .coffee(let cups):
-                _includeExpense = State(initialValue: false)
-                _includeCoffee = State(initialValue: true)
-                _includePromise = State(initialValue: false)
-                _expenseText = State(initialValue: "")
-                _coffeeCups = State(initialValue: cups)
-                _promiseText = State(initialValue: "")
-            case .promise(let text):
-                _includeExpense = State(initialValue: false)
-                _includeCoffee = State(initialValue: false)
-                _includePromise = State(initialValue: true)
-                _expenseText = State(initialValue: "")
-                _coffeeCups = State(initialValue: 1)
-                _promiseText = State(initialValue: text)
-            }
+        case .expenseCandidate(let amountCents):
+            _includeExpense = State(initialValue: true)
+            _includeCoffee = State(initialValue: false)
+            _includePromise = State(initialValue: false)
+            _expenseText = State(initialValue: LocalResultKind.yuanInputText(cents: amountCents))
+            _coffeeCups = State(initialValue: 1)
+            _promiseText = State(initialValue: "")
+        case .coffee(let cups):
+            _includeExpense = State(initialValue: false)
+            _includeCoffee = State(initialValue: true)
+            _includePromise = State(initialValue: false)
+            _expenseText = State(initialValue: "")
+            _coffeeCups = State(initialValue: cups)
+            _promiseText = State(initialValue: "")
+        case .promise(let text):
+            _includeExpense = State(initialValue: false)
+            _includeCoffee = State(initialValue: false)
+            _includePromise = State(initialValue: true)
+            _expenseText = State(initialValue: "")
+            _coffeeCups = State(initialValue: 1)
+            _promiseText = State(initialValue: text)
         }
     }
 
     private var isAddMode: Bool {
-        if case .add = mode { return true }
-        return false
+        mode.editingKind == nil
+    }
+
+    private var editingCategory: LocalResultCategory? {
+        mode.editingKind?.category
     }
 
     private var navigationTitleText: String {
@@ -111,6 +125,8 @@ struct LocalResultEditorSheet: View {
             return "手动添加本地结果"
         case .edit(let result):
             return "修改\(result.categoryText)"
+        case .editParseCandidate(let candidate):
+            return "修改\(candidate.category.displayTitle)建议"
         }
     }
 
@@ -143,8 +159,8 @@ struct LocalResultEditorSheet: View {
                         } else {
                             collapsedToggle(.promise, isOn: $includePromise)
                         }
-                    } else if case .edit(let result) = mode {
-                        switch result.category {
+                    } else if let category = editingCategory {
+                        switch category {
                         case .expenseCandidate:
                             expenseSection
                         case .coffee:
@@ -360,11 +376,12 @@ struct LocalResultEditorSheet: View {
                 return
             }
             submission = .add(drafts)
-        case .edit(let result):
-            switch result.category {
+        case .edit, .editParseCandidate:
+            guard let category = editingCategory else { return }
+            switch category {
             case .expenseCandidate:
                 guard let cents = LocalResultKind.parseCNYToCents(expenseText) else {
-                    errorMessage = result.category.editorValidationMessage
+                    errorMessage = category.editorValidationMessage
                     return
                 }
                 submission = .edit(.expenseCandidate(amountCents: cents))
@@ -373,7 +390,7 @@ struct LocalResultEditorSheet: View {
             case .promise:
                 let trimmed = promiseText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else {
-                    errorMessage = result.category.editorValidationMessage
+                    errorMessage = category.editorValidationMessage
                     return
                 }
                 submission = .edit(.promise(text: trimmed))

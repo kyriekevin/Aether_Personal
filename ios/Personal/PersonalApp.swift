@@ -19,6 +19,7 @@ struct PersonalApp: App {
     @State private var savedLinksViewModel: SavedLinksViewModel
     @State private var photoReviewViewModel: PhotoReviewViewModel
     @State private var quickCoffeeViewModel: QuickCoffeeViewModel
+    @State private var noteParseViewModel: NoteParseViewModel
 
     init() {
         #if DEBUG
@@ -40,12 +41,16 @@ struct PersonalApp: App {
         let clock = Self.resolveClock(arguments: args)
         let shareQueue = Self.resolveShareQueue(arguments: args)
         let photoLibrary: any PhotoLibraryProviding = Self.resolvePhotoLibrary(arguments: args)
+        let parseChannel: any NoteParseChannel = Self.resolveNoteParseChannel(arguments: args)
+        let parseTimeout: Duration = Self.resolveNoteParseTimeout(arguments: args)
         #else
         let storeURLResult = Self.resolvePrimaryStoreURL()
         let faultInjector = WriteFaultInjector()
         let clock: any TimelineClock = SystemTimelineClock()
         let shareQueue = ShareHandoffQueue.defaultQueue()
         let photoLibrary: any PhotoLibraryProviding = PhotoKitPhotoLibrary()
+        let parseChannel: any NoteParseChannel = UnavailableNoteParseChannel()
+        let parseTimeout: Duration = .seconds(NoteParseProtocol.defaultTimeoutSeconds)
         #endif
 
         let makeStore: @Sendable () throws -> SQLiteTimelineStore = {
@@ -84,11 +89,20 @@ struct PersonalApp: App {
         )
         quickCoffeeVM.loadLogs()
 
+        let noteParseVM = NoteParseViewModel(
+            timelineViewModel: vm,
+            storeFactory: makeStore,
+            channel: parseChannel,
+            clock: clock,
+            timeoutDuration: parseTimeout
+        )
+
         _viewModel = State(initialValue: vm)
         _spacesViewModel = State(initialValue: spacesVM)
         _savedLinksViewModel = State(initialValue: savedLinksVM)
         _photoReviewViewModel = State(initialValue: photoReviewVM)
         _quickCoffeeViewModel = State(initialValue: quickCoffeeVM)
+        _noteParseViewModel = State(initialValue: noteParseVM)
     }
 
     var body: some Scene {
@@ -98,7 +112,8 @@ struct PersonalApp: App {
                 spacesViewModel: spacesViewModel,
                 savedLinksViewModel: savedLinksViewModel,
                 photoReviewViewModel: photoReviewViewModel,
-                quickCoffeeViewModel: quickCoffeeViewModel
+                quickCoffeeViewModel: quickCoffeeViewModel,
+                noteParseViewModel: noteParseViewModel
             )
             .tint(.indigo)
             .onChange(of: scenePhase) { _, newPhase in
@@ -154,6 +169,21 @@ struct PersonalApp: App {
             return DebugPhotoFixtureLibrary(directory: URL(fileURLWithPath: fixtureDir, isDirectory: true))
         }
         return PhotoKitPhotoLibrary()
+    }
+
+    private static func resolveNoteParseChannel(arguments: [String]) -> any NoteParseChannel {
+        if let modeRaw = stringValue(after: "--personal-parse-mode", in: arguments),
+           let mode = DebugNoteParseMode(rawValue: modeRaw) {
+            return DebugNoteParseChannel(mode: mode)
+        }
+        return UnavailableNoteParseChannel()
+    }
+
+    private static func resolveNoteParseTimeout(arguments: [String]) -> Duration {
+        if let ms = intValue(after: "--personal-parse-timeout-ms", in: arguments), ms > 0 {
+            return .milliseconds(ms)
+        }
+        return .seconds(NoteParseProtocol.defaultTimeoutSeconds)
     }
 
     private static func resolveClock(arguments: [String]) -> any TimelineClock {

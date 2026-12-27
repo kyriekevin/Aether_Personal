@@ -5,9 +5,21 @@ import PersonalCore
 struct EntryDetailScreen: View {
     @Bindable var viewModel: TimelineViewModel
     let entryId: UUID
+    let noteParseViewModel: NoteParseViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isCorrectionSheetPresented = false
     @State private var localResultEditor: LocalResultEditorMode?
+    @State private var isParseConsentPresented = false
+
+    init(
+        viewModel: TimelineViewModel,
+        entryId: UUID,
+        noteParseViewModel: NoteParseViewModel? = nil
+    ) {
+        self.viewModel = viewModel
+        self.entryId = entryId
+        self.noteParseViewModel = noteParseViewModel
+    }
 
     private var entry: TimelineEntry? {
         viewModel.entry(id: entryId)
@@ -225,10 +237,24 @@ struct EntryDetailScreen: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("detail.localResults.summary")
 
-            Text("手动把原文拆成支出候选、咖啡和承诺，不调用模型。每项可单独修正、撤销；原文不变。")
+            Text("手动把原文拆成支出候选、咖啡和承诺，或经你同意后分析当前这一条原文。每项可单独修正、撤销；原文不变。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let noteParseViewModel {
+                NoteParseSectionView(
+                    parseViewModel: noteParseViewModel,
+                    entry: entry,
+                    isConsentPromptPresented: $isParseConsentPresented,
+                    onEditCandidate: { candidate in
+                        localResultEditor = .editParseCandidate(candidate)
+                    },
+                    onContinueAfterConsent: {
+                        _ = performContinueParseAfterConsentAction()
+                    }
+                )
+            }
 
             ForEach(results) { result in
                 localResultCard(result)
@@ -439,16 +465,35 @@ struct EntryDetailScreen: View {
                 }
                 return viewModel.localResultErrorMessage ?? "未能保存本地结果，请重试"
             case .edit(let kind):
-                guard case .edit(let result) = mode else {
+                switch mode {
+                case .edit(let result):
+                    if viewModel.editLocalResult(entryId: entryId, LocalResultGuard(result), kind: kind) {
+                        UIAccessibility.post(notification: .announcement, argument: "已保存修改")
+                        return nil
+                    }
+                    return viewModel.localResultErrorMessage ?? "未能保存修改，请重试"
+                case .editParseCandidate(let candidate):
+                    if noteParseViewModel?.editCandidate(entryId: entryId, candidateId: candidate.id, kind: kind) == true {
+                        UIAccessibility.post(notification: .announcement, argument: "已保存建议修改")
+                        return nil
+                    }
+                    return noteParseViewModel?.state(for: entryId).errorMessage ?? "未能保存建议修改，请重试"
+                case .add:
                     return "未能保存修改，请重试"
                 }
-                if viewModel.editLocalResult(entryId: entryId, LocalResultGuard(result), kind: kind) {
-                    UIAccessibility.post(notification: .announcement, argument: "已保存修改")
-                    return nil
-                }
-                return viewModel.localResultErrorMessage ?? "未能保存修改，请重试"
             }
         }
+    }
+
+    /// Triggers single-note parse after explicit user consent and transitions synchronously into
+    /// the visible processing state. Also the measured action for the PA-07 AC6 Release perf test.
+    @MainActor
+    @discardableResult
+    func performContinueParseAfterConsentAction(requestId: String? = nil) -> Task<Void, Never>? {
+        guard let noteParseViewModel else { return nil }
+        let task = noteParseViewModel.startParseAfterConsent(entryId: entryId, requestId: requestId)
+        UIAccessibility.post(notification: .announcement, argument: NoteParseStatus.processing.userMessage)
+        return task
     }
 
     /// Confirms every suggested local result for this entry in one atomic commit and refreshes the

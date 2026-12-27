@@ -421,6 +421,9 @@ public enum TimelineStoreError: Error, Sendable, Equatable {
     case invalidPhotoRecommendation(String)
     case invalidQuickCoffee(String)
     case quickCoffeeNotFound
+    case staleNoteParseSnapshot
+    case noteParseNotFound
+    case invalidNoteParse(String)
 }
 
 public protocol TimelineClock: Sendable {
