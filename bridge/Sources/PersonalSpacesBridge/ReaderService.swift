@@ -3,19 +3,21 @@ import Foundation
 public struct ReaderService {
     public static let snapshotMode: SnapshotMode = .nonTransactionalSnapshot
 
-    private struct SpaceSchemaDetail {
+    struct SpaceSchemaDetail {
         let id: String
         let name: String
         let categories: [CategoryInfo]
+        let rawTypes: [String: JSONValue]
     }
 
-    private struct ResolvedCategoryContext {
+    struct ResolvedCategoryContext {
         let spaceDetail: SpaceSchemaDetail
         let categoryInfo: CategoryInfo
+        let rawType: JSONValue
         let permittedFields: [String]
     }
 
-    private struct RawEntity: Equatable {
+    struct RawEntity: Equatable {
         let id: String
         let type: String
         let title: String
@@ -261,25 +263,14 @@ public struct ReaderService {
             allowedFields: allowedFields
         )
 
-        var verifiedRaw: RawEntity?
-        var roundsUsed = 0
-
-        for round in 1...2 {
-            roundsUsed = round
-            let first = try fetchEntityById(client: client, spaceId: spaceId, categoryKey: categoryKey, entityId: entityId)
-            let second = try fetchEntityById(client: client, spaceId: spaceId, categoryKey: categoryKey, entityId: entityId)
-            if first.id == second.id && first.contentFingerprint() == second.contentFingerprint() {
-                verifiedRaw = second
-                break
-            }
-        }
-
-        guard let raw = verifiedRaw else {
-            throw BridgeError(
-                code: .snapshotUnstable,
-                message: "条目回查快照不稳定：连续两轮复扫内容指纹不一致，已中止且未发布结果"
-            )
-        }
+        let verified = try fetchVerifiedEntityById(
+            client: client,
+            spaceId: spaceId,
+            categoryKey: categoryKey,
+            entityId: entityId
+        )
+        let raw = verified.raw
+        let roundsUsed = verified.rounds
 
         let sourceInstance = sourceInstanceLabel(client: client)
         let entity = projectEntity(
@@ -307,7 +298,7 @@ public struct ReaderService {
 
     // MARK: - Internal Helpers
 
-    private static func resolveAuthorizedCategory(
+    static func resolveAuthorizedCategory(
         client: SpacesMCPClient,
         spaceId: String,
         categoryKey: String,
@@ -344,6 +335,7 @@ public struct ReaderService {
         return ResolvedCategoryContext(
             spaceDetail: spaceDetail,
             categoryInfo: categoryInfo,
+            rawType: spaceDetail.rawTypes[categoryKey] ?? .null,
             permittedFields: permittedFields
         )
     }
@@ -414,9 +406,11 @@ public struct ReaderService {
         let typesArr = obj["types"]?.arrayValue ?? []
 
         var categories: [CategoryInfo] = []
+        var rawTypes: [String: JSONValue] = [:]
         for item in typesArr {
             guard let tObj = item.objectValue,
                   let key = tObj["key"]?.stringValue else { continue }
+            rawTypes[key] = item
             let name = tObj["name"]?.stringValue ?? key
             let count = tObj["count"]?.intValue ?? 0
 
@@ -451,7 +445,7 @@ public struct ReaderService {
             ))
         }
 
-        return SpaceSchemaDetail(id: spaceId, name: spaceName, categories: categories)
+        return SpaceSchemaDetail(id: spaceId, name: spaceName, categories: categories, rawTypes: rawTypes)
     }
 
     /// Scans all pages for a category using deterministic sort, checking total consistency
@@ -554,7 +548,33 @@ public struct ReaderService {
         )
     }
 
-    private static func fetchEntityById(
+    static func fetchVerifiedEntityById(
+        client: SpacesMCPClient,
+        spaceId: String,
+        categoryKey: String,
+        entityId: String
+    ) throws -> (raw: RawEntity, rounds: Int) {
+        var verifiedRaw: RawEntity?
+        var roundsUsed = 0
+        for round in 1...2 {
+            roundsUsed = round
+            let first = try fetchEntityById(client: client, spaceId: spaceId, categoryKey: categoryKey, entityId: entityId)
+            let second = try fetchEntityById(client: client, spaceId: spaceId, categoryKey: categoryKey, entityId: entityId)
+            if first.id == second.id && first.contentFingerprint() == second.contentFingerprint() {
+                verifiedRaw = second
+                break
+            }
+        }
+        guard let raw = verifiedRaw else {
+            throw BridgeError(
+                code: .snapshotUnstable,
+                message: "条目回查快照不稳定：连续两轮复扫内容指纹不一致，已中止且未发布结果"
+            )
+        }
+        return (raw, roundsUsed)
+    }
+
+    static func fetchEntityById(
         client: SpacesMCPClient,
         spaceId: String,
         categoryKey: String,
@@ -606,7 +626,7 @@ public struct ReaderService {
         return raw
     }
 
-    private static func parseRawEntity(_ value: JSONValue) -> RawEntity? {
+    static func parseRawEntity(_ value: JSONValue) -> RawEntity? {
         guard let obj = value.objectValue,
               let id = obj["id"]?.stringValue,
               let type = obj["type"]?.stringValue,
