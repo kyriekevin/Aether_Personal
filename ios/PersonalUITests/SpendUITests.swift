@@ -38,7 +38,7 @@ final class SpendUITests: XCTestCase {
     }
 
     /// Places the synthetic PA-10 finance package into the isolated simulator's Files provider
-    /// storage and app Documents directory (same J12 harness convention as PA-03 SpacePackageUITests).
+    /// storage ("On My iPhone") and app Documents directory (same J12 harness convention as PA-03 SpacePackageUITests).
     private func seedFinanceFixtureIntoFilesStorage() throws {
         let fm = FileManager.default
         let fileName = "pa10-finance-synth.json"
@@ -85,6 +85,8 @@ final class SpendUITests: XCTestCase {
                     continue
                 }
                 if identifier == "local.personal.app" {
+                    let inbox = container.appendingPathComponent("Documents/Inbox", isDirectory: true)
+                    try? fm.removeItem(at: inbox)
                     try copyFixture(into: container.appendingPathComponent("Documents", isDirectory: true))
                 }
             }
@@ -131,6 +133,32 @@ final class SpendUITests: XCTestCase {
     }
 
     @MainActor
+    private func tapBack(
+        toTitle expectedBackLabel: String,
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let navBar = app.navigationBars.firstMatch
+        XCTAssertTrue(navBar.waitForExistence(timeout: 5), "Navigation bar must exist", file: file, line: line)
+        let titledBack = navBar.buttons[expectedBackLabel].firstMatch
+        if titledBack.exists {
+            titledBack.tap()
+            return
+        }
+        let systemBack = navBar.buttons["BackButton"].firstMatch
+        if systemBack.waitForExistence(timeout: 3) {
+            systemBack.tap()
+            return
+        }
+        let localizedBack = navBar.buttons.matching(
+            NSPredicate(format: "identifier == 'BackButton' OR label == %@ OR label == 'Back' OR label == '返回'", expectedBackLabel)
+        ).firstMatch
+        XCTAssertTrue(localizedBack.waitForExistence(timeout: 3), "Back button to \(expectedBackLabel) must exist", file: file, line: line)
+        localizedBack.tap()
+    }
+
+    @MainActor
     private func saveLunchNoteAndConfirm286Candidate(in app: XCUIApplication) {
         let rawText = "午饭我付了 286，另喝一杯冰美式，今晚把照片发给朋友"
         let editor = app.textViews["timeline.composer.input"]
@@ -172,44 +200,93 @@ final class SpendUITests: XCTestCase {
         XCTAssertTrue(confirmBtn.waitForExistence(timeout: 5))
         confirmBtn.tap()
 
-        // Navigate back to Timeline.
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tapBack(toTitle: "时光", in: app)
         XCTAssertTrue(app.buttons["timeline.openSpaces"].waitForExistence(timeout: 5))
     }
 
     @MainActor
     private func chooseFixtureFile(named fileName: String, in app: XCUIApplication) {
-        let deadline = Date().addingTimeInterval(25)
-        var tappedFolder = false
-        let predicate = NSPredicate(format: "label CONTAINS %@", fileName)
+        let baseName = (fileName as NSString).deletingPathExtension
+        let filePredicate = NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", fileName, baseName)
+        let browsePredicate = NSPredicate(format: "label == 'Browse' OR label == '浏览'")
+        let onMyIPhonePredicate = NSPredicate(format: "label CONTAINS 'On My iPhone' OR label CONTAINS '我的 iPhone'")
+        let personalFolderPredicate = NSPredicate(format: "identifier == 'Personal' OR label BEGINSWITH 'Personal'")
+
+        let deadline = Date().addingTimeInterval(35)
+        var browseTapCount = 0
+        var tappedOnMyIPhone = false
+        var tappedPersonalFolder = false
+        var lastNavAction = Date.distantPast
+
         while Date() < deadline {
-            let matchedCell = app.cells.matching(predicate).firstMatch
+            let matchedCell = app.cells.matching(filePredicate).firstMatch
             if matchedCell.exists {
                 matchedCell.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
                 return
             }
-            if !tappedFolder {
-                let inboxCell = app.cells.matching(
-                    NSPredicate(format: "identifier == 'Inbox' OR label BEGINSWITH 'Inbox'")
-                ).firstMatch
-                if inboxCell.exists {
-                    inboxCell.tap()
-                    tappedFolder = true
-                    RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+
+            let now = Date()
+            if now.timeIntervalSince(lastNavAction) >= 0.8 {
+                // 1) If picker opened on Recents/Shared (e.g. "No Recents" on fresh simulator), switch to Browse tab.
+                let browseTab = app.tabBars.buttons.matching(browsePredicate).firstMatch
+                let browseButton = browseTab.exists ? browseTab : app.buttons.matching(browsePredicate).firstMatch
+                let onRecents = app.staticTexts["No Recents"].exists
+                    || app.navigationBars["Recents"].exists
+                    || app.navigationBars["最近项目"].exists
+                if browseButton.exists && (onRecents || browseTapCount == 0) {
+                    browseButton.tap()
+                    browseTapCount += 1
+                    lastNavAction = Date()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.7))
                     continue
                 }
-                let appFolderCell = app.cells.matching(
-                    NSPredicate(format: "identifier == 'Personal' OR label BEGINSWITH 'Personal'")
-                ).firstMatch
-                if appFolderCell.exists {
-                    appFolderCell.tap()
-                    tappedFolder = true
-                    RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+
+                // 2) Inside Browse Locations, open "On My iPhone" / "我的 iPhone".
+                if !tappedOnMyIPhone {
+                    let onMyIPhoneCell = app.cells.matching(onMyIPhonePredicate).firstMatch
+                    let onMyIPhoneText = app.staticTexts.matching(onMyIPhonePredicate).firstMatch
+                    if onMyIPhoneCell.exists {
+                        onMyIPhoneCell.tap()
+                        tappedOnMyIPhone = true
+                        lastNavAction = Date()
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.7))
+                        continue
+                    } else if onMyIPhoneText.exists {
+                        onMyIPhoneText.tap()
+                        tappedOnMyIPhone = true
+                        lastNavAction = Date()
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.7))
+                        continue
+                    }
+                }
+
+                // 3) If inside On My iPhone and only the Personal folder is shown, enter Personal.
+                if !tappedPersonalFolder {
+                    let appFolderCell = app.cells.matching(personalFolderPredicate).firstMatch
+                    if appFolderCell.exists {
+                        appFolderCell.tap()
+                        tappedPersonalFolder = true
+                        lastNavAction = Date()
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.7))
+                        continue
+                    }
+                }
+
+                // 4) Fallback: tap Browse again to pop back to Browse root / Locations if picker was stuck in a subfolder.
+                if browseButton.exists && browseTapCount < 3 {
+                    browseButton.tap()
+                    browseTapCount += 1
+                    tappedOnMyIPhone = false
+                    tappedPersonalFolder = false
+                    lastNavAction = Date()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.7))
                     continue
                 }
             }
+
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
+        print("PA10_PICKER_DEBUG_BEGIN\n\(app.debugDescription)\nPA10_PICKER_DEBUG_END")
         XCTFail("Fixture \(fileName) was not found in the system document picker")
     }
 
@@ -232,7 +309,7 @@ final class SpendUITests: XCTestCase {
 
         // Confirm opens source detail; navigate back to 空间.
         XCTAssertTrue(app.staticTexts["source.entries.count"].waitForExistence(timeout: 10))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tapBack(toTitle: "空间", in: app)
 
         openSpendFromSpaces(in: app)
     }
@@ -282,9 +359,12 @@ final class SpendUITests: XCTestCase {
         assertTouchTarget(linkButton, named: "spend.candidate.linkButton")
         linkButton.tap()
 
+        // Only eligible same-currency actuals appear (e.g., exp-lunch-286 present; void/other-payer/USD excluded!).
         let pickLunch = app1.buttons["spend.linkPicker.row.exp-lunch-286"].firstMatch
         scrollToElement(pickLunch, in: app1, maxSwipes: 10)
         assertTouchTarget(pickLunch, named: "spend.linkPicker.row.exp-lunch-286")
+        XCTAssertFalse(app1.buttons["spend.linkPicker.row.exp-void"].exists)
+        XCTAssertFalse(app1.buttons["spend.linkPicker.row.exp-usd-1"].exists)
         saveScreenshot("ac5_02_link_picker_sheet")
         pickLunch.tap()
 
@@ -297,10 +377,14 @@ final class SpendUITests: XCTestCase {
         scrollToElement(cnyTotal, in: app1, direction: .down, maxSwipes: 15)
         XCTAssertEqual(cnyTotal.label, "¥306.00")
 
-        // 5) Expand CNY breakdown and verify provenance + inclusion/exclusion reasons!
+        // 5) Expand CNY breakdown and verify per-day headers, provenance, and inclusion/exclusion reasons!
         let cnyToggle = app1.buttons["spend.currency.toggle.CNY"].firstMatch
         assertTouchTarget(cnyToggle, named: "spend.currency.toggle.CNY")
         cnyToggle.tap()
+
+        let day26Header = app1.descendants(matching: .any)["spend.dayGroup.header.CNY.2026-12-26"].firstMatch
+        scrollToElement(day26Header, in: app1, maxSwipes: 8)
+        XCTAssertTrue(day26Header.exists)
 
         let lunchReason = app1.staticTexts["spend.audit.reason.exp-lunch-286"].firstMatch
         scrollToElement(lunchReason, in: app1, maxSwipes: 10)
@@ -322,9 +406,13 @@ final class SpendUITests: XCTestCase {
         scrollToElement(refundReason, in: app1, maxSwipes: 10)
         XCTAssertTrue(refundReason.label.contains("报销回款（负值计入）"))
 
+        let day25Header = app1.descendants(matching: .any)["spend.dayGroup.header.CNY.2026-12-25"].firstMatch
+        scrollToElement(day25Header, in: app1, maxSwipes: 10)
+        XCTAssertTrue(day25Header.exists)
+
         // 6) Verify category filter ("餐饮" -> ¥286.00, "购物" -> ¥20.00) with .isSelected trait!
         let diningChip = app1.buttons["spend.filter.category.餐饮"].firstMatch
-        scrollToElement(diningChip, in: app1, direction: .down, maxSwipes: 18)
+        scrollToElement(diningChip, in: app1, direction: .down, maxSwipes: 22)
         assertTouchTarget(diningChip, named: "spend.filter.category.餐饮")
         diningChip.tap()
         XCTAssertTrue(diningChip.isSelected)
@@ -347,7 +435,7 @@ final class SpendUITests: XCTestCase {
         scrollToElement(cnyToggle, in: app1, direction: .up, maxSwipes: 6)
         cnyToggle.tap()
 
-        // 7) Verify anomalies section (3 items) & budget rollup comparison section.
+        // 7) Verify anomalies section (3 items) & budget comparison section.
         let anomalyCount = app1.staticTexts["spend.anomalies.count"].firstMatch
         scrollToElement(anomalyCount, in: app1, maxSwipes: 15)
         XCTAssertEqual(anomalyCount.label, "3 项")
@@ -381,8 +469,8 @@ final class SpendUITests: XCTestCase {
         saveScreenshot("ac5_05_after_detach_source_intact")
 
         // 10) Undo PA-05 expense candidate -> return to 支付核对 -> source 286 & ¥306.00 remain intact!
-        app2.navigationBars.buttons.element(boundBy: 0).tap() // back to 空间
-        app2.navigationBars.buttons.element(boundBy: 0).tap() // back to 时光
+        tapBack(toTitle: "空间", in: app2)
+        tapBack(toTitle: "时光", in: app2)
         let cards2 = app2.buttons.matching(identifier: "timeline.entry.card")
         scrollToElement(cards2.firstMatch, in: app2, direction: .up, maxSwipes: 10)
         if !cards2.firstMatch.exists {
@@ -394,7 +482,7 @@ final class SpendUITests: XCTestCase {
         XCTAssertTrue(undoExpenseBtn.waitForExistence(timeout: 5))
         undoExpenseBtn.tap()
 
-        app2.navigationBars.buttons.element(boundBy: 0).tap() // back to 时光
+        tapBack(toTitle: "时光", in: app2)
         app2.buttons["timeline.openSpaces"].firstMatch.tap()
         openSpendFromSpaces(in: app2)
 
@@ -440,10 +528,19 @@ final class SpendUITests: XCTestCase {
         cnyToggle.tap()
         saveScreenshot("\(screenshotPrefix)_02_expanded_cny_card")
 
+        // Collapse CNY so scrolling down to candidates & budget rollups is quick and reliable at AX5.
+        cnyToggle.tap()
+
         let linkButton = app.buttons["spend.candidate.linkButton"].firstMatch
-        scrollToElement(linkButton, in: app, maxSwipes: 35)
+        scrollToElement(linkButton, in: app, maxSwipes: 20)
         assertTouchTarget(linkButton, named: "spend.candidate.linkButton")
         saveScreenshot("\(screenshotPrefix)_03_candidates_and_anomalies")
+
+        let budgetRow = app.otherElements["spend.budget.row.bud-dining"].firstMatch
+        let budgetText = app.staticTexts.matching(identifier: "spend.budget.row.bud-dining").firstMatch
+        scrollToElement(budgetRow.exists ? budgetRow : budgetText, in: app, maxSwipes: 20)
+        XCTAssertTrue(budgetRow.exists || budgetText.exists)
+        saveScreenshot("\(screenshotPrefix)_04_budget_comparison")
     }
 
     @MainActor

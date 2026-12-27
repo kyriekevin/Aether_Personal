@@ -32,71 +32,11 @@ extension SQLiteTimelineStore: SpendStore {
     public func fetchSpendSourceEntries() throws -> [SpendSourceEntryRecord] {
         lock.lock()
         defer { lock.unlock() }
-        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
-        let sql = """
-            SELECT e.source_id, e.entry_id, e.category_key, e.category_name, e.title, e.status, e.phase,
-                   e.values_json, e.fingerprint, e.observed_at_text,
-                   s.source_instance, s.space_id, s.scope_id, s.space_name
-            FROM space_entries e
-            JOIN space_sources s ON s.id = e.source_id
-            WHERE lower(e.category_key) IN ('expense', 'budget')
-            ORDER BY e.source_id ASC, e.seq ASC;
-            """
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(stmt) }
-
-        var records: [SpendSourceEntryRecord] = []
-        while true {
-            let step = sqlite3_step(stmt)
-            if step == SQLITE_ROW {
-                guard let entryId = columnText(stmt, 1),
-                      let categoryKey = columnText(stmt, 2),
-                      let categoryName = columnText(stmt, 3),
-                      let title = columnText(stmt, 4),
-                      let status = columnText(stmt, 5),
-                      let phase = columnText(stmt, 6),
-                      let valuesJSON = columnText(stmt, 7),
-                      let fingerprint = columnText(stmt, 8),
-                      let observedAtText = columnText(stmt, 9),
-                      let sourceInstance = columnText(stmt, 10),
-                      let spaceId = columnText(stmt, 11),
-                      let scopeId = columnText(stmt, 12),
-                      let spaceName = columnText(stmt, 13) else {
-                    throw TimelineStoreError.storageUnavailable("Corrupt space entry row in local archive")
-                }
-                let valuesData = Data(valuesJSON.utf8)
-                guard let values = Self.fastDecodePackageValues(valuesData) else {
-                    throw TimelineStoreError.storageUnavailable("Corrupt space entry values in local archive")
-                }
-                let entry = StoredSpaceEntry(
-                    id: entryId,
-                    categoryKey: categoryKey,
-                    categoryName: categoryName,
-                    title: title,
-                    status: status,
-                    phase: phase,
-                    values: values,
-                    provenance: SpaceProvenance(
-                        sourceInstance: sourceInstance,
-                        spaceId: spaceId,
-                        scopeId: scopeId,
-                        categoryKey: categoryKey,
-                        entryId: entryId,
-                        fingerprint: fingerprint,
-                        observedAt: observedAtText
-                    )
-                )
-                records.append(SpendSourceEntryRecord(spaceName: spaceName, entry: entry))
-            } else if step == SQLITE_DONE {
-                break
-            } else {
-                throw TimelineStoreError.storageUnavailable(lastErrorMessage())
-            }
-        }
-        return records
+        return try querySpendSourceEntriesLocked(
+            whereClause: "WHERE lower(e.category_key) IN ('expense', 'budget')",
+            orderByClause: "ORDER BY e.source_id ASC, e.seq ASC",
+            bind: nil
+        )
     }
 
     public func fetchSpendCandidateLinks() throws -> [SpendCandidateLink] {
@@ -126,8 +66,24 @@ extension SQLiteTimelineStore: SpendStore {
                 throw TimelineStoreError.invalidSpendLink("只能关联已确认的本机支出候选")
             }
 
-            guard try spendExpenseEntryExistsLocked(sourceId: trimmedSourceId, entryId: trimmedEntryId) else {
+            guard let targetRecord = try fetchSpendExpenseEntryLocked(
+                sourceId: trimmedSourceId,
+                entryId: trimmedEntryId
+            ) else {
                 throw TimelineStoreError.invalidSpendLink("找不到对应的已导入来源支出条目")
+            }
+
+            // Enforce same-currency match and eligible actual classification at the persistence boundary.
+            let eligibility = SpendReconciliationEngine.evaluateLinkEligibility(for: targetRecord)
+            guard eligibility.currency == SpendMoney.defaultCurrency else {
+                throw TimelineStoreError.invalidSpendLink(
+                    "仅可关联同币种（\(SpendMoney.defaultCurrency)）的来源支出条目，当前来源为 \(eligibility.currency)"
+                )
+            }
+            guard eligibility.classification == .includedActual else {
+                throw TimelineStoreError.invalidSpendLink(
+                    "只能关联已核实且计入实际的来源支出条目（不可关联作废、他付、计划、报销或待核对条目）"
+                )
             }
 
             if let existingForSource = try activeSpendLinkForSourceEntryLocked(
@@ -191,15 +147,10 @@ extension SQLiteTimelineStore: SpendStore {
                 return existing
             }
             let nowMs = Self.toEpochMs(clock.now())
-            try runStatement(
-                """
-                UPDATE spend_candidate_links
-                SET source_id = NULL, source_entry_id = NULL, state = 'detached',
-                    revision = revision + 1, updated_at_ms = ?
-                WHERE local_result_id = ?;
-                """
+            try detachSpendLinksLocked(
+                whereClause: "local_result_id = ? AND state = 'linked'",
+                nowMs: nowMs
             ) { stmt in
-                sqlite3_bind_int64(stmt, 1, nowMs)
                 sqlite3_bind_text(stmt, 2, localResultId.uuidString, -1, sqliteTransient)
             }
             if faultInjector.consumeFailureIfArmed() {
@@ -215,15 +166,10 @@ extension SQLiteTimelineStore: SpendStore {
     /// Called inside `undoLocalResult` transaction when a PA-05 expense candidate is undone.
     /// Detaches any active candidate link without touching `space_entries`.
     func detachSpendLinkForUndoneCandidateLocked(localResultId: UUID, nowMs: Int64) throws {
-        try runStatement(
-            """
-            UPDATE spend_candidate_links
-            SET source_id = NULL, source_entry_id = NULL, state = 'detached',
-                revision = revision + 1, updated_at_ms = ?
-            WHERE local_result_id = ? AND state = 'linked';
-            """
+        try detachSpendLinksLocked(
+            whereClause: "local_result_id = ? AND state = 'linked'",
+            nowMs: nowMs
         ) { stmt in
-            sqlite3_bind_int64(stmt, 1, nowMs)
             sqlite3_bind_text(stmt, 2, localResultId.uuidString, -1, sqliteTransient)
         }
     }
@@ -232,15 +178,10 @@ extension SQLiteTimelineStore: SpendStore {
     /// and local candidates never secretly re-bind to another source entry.
     func detachSpendLinksForRevokedSourcesLocked(sourceIds: [String], nowMs: Int64) throws {
         for sourceId in sourceIds {
-            try runStatement(
-                """
-                UPDATE spend_candidate_links
-                SET source_id = NULL, source_entry_id = NULL, state = 'detached',
-                    revision = revision + 1, updated_at_ms = ?
-                WHERE source_id = ? AND state = 'linked';
-                """
+            try detachSpendLinksLocked(
+                whereClause: "source_id = ? AND state = 'linked'",
+                nowMs: nowMs
             ) { stmt in
-                sqlite3_bind_int64(stmt, 1, nowMs)
                 sqlite3_bind_text(stmt, 2, sourceId, -1, sqliteTransient)
             }
         }
@@ -248,24 +189,108 @@ extension SQLiteTimelineStore: SpendStore {
 
     // MARK: - Private Locked Helpers
 
-    private func spendExpenseEntryExistsLocked(sourceId: String, entryId: String) throws -> Bool {
+    private func detachSpendLinksLocked(
+        whereClause: String,
+        nowMs: Int64,
+        bindPredicate: (OpaquePointer) -> Void
+    ) throws {
+        try runStatement(
+            """
+            UPDATE spend_candidate_links
+            SET source_id = NULL, source_entry_id = NULL, state = 'detached',
+                revision = revision + 1, updated_at_ms = ?
+            WHERE \(whereClause);
+            """
+        ) { stmt in
+            sqlite3_bind_int64(stmt, 1, nowMs)
+            bindPredicate(stmt)
+        }
+    }
+
+    private func fetchSpendExpenseEntryLocked(
+        sourceId: String,
+        entryId: String
+    ) throws -> SpendSourceEntryRecord? {
+        try querySpendSourceEntriesLocked(
+            whereClause: "WHERE e.source_id = ? AND e.entry_id = ? AND lower(e.category_key) = 'expense'",
+            orderByClause: "LIMIT 1"
+        ) { stmt in
+            sqlite3_bind_text(stmt, 1, sourceId, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 2, entryId, -1, sqliteTransient)
+        }.first
+    }
+
+    private func querySpendSourceEntriesLocked(
+        whereClause: String,
+        orderByClause: String,
+        bind: ((OpaquePointer) -> Void)?
+    ) throws -> [SpendSourceEntryRecord] {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         let sql = """
-            SELECT 1 FROM space_entries
-            WHERE source_id = ? AND entry_id = ? AND lower(category_key) = 'expense'
-            LIMIT 1;
+            SELECT e.source_id, e.entry_id, e.category_key, e.category_name, e.title, e.status, e.phase,
+                   e.values_json, e.fingerprint, e.observed_at_text,
+                   s.source_instance, s.space_id, s.scope_id, s.space_name
+            FROM space_entries e
+            JOIN space_sources s ON s.id = e.source_id
+            \(whereClause)
+            \(orderByClause);
             """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
             throw TimelineStoreError.storageUnavailable(lastErrorMessage())
         }
         defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, sourceId, -1, sqliteTransient)
-        sqlite3_bind_text(stmt, 2, entryId, -1, sqliteTransient)
-        let step = sqlite3_step(stmt)
-        if step == SQLITE_ROW { return true }
-        if step == SQLITE_DONE { return false }
-        throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        bind?(stmt)
+
+        var records: [SpendSourceEntryRecord] = []
+        while true {
+            let step = sqlite3_step(stmt)
+            if step == SQLITE_ROW {
+                guard let entryId = columnText(stmt, 1),
+                      let categoryKey = columnText(stmt, 2),
+                      let categoryName = columnText(stmt, 3),
+                      let title = columnText(stmt, 4),
+                      let status = columnText(stmt, 5),
+                      let phase = columnText(stmt, 6),
+                      let valuesJSON = columnText(stmt, 7),
+                      let fingerprint = columnText(stmt, 8),
+                      let observedAtText = columnText(stmt, 9),
+                      let sourceInstance = columnText(stmt, 10),
+                      let spaceId = columnText(stmt, 11),
+                      let scopeId = columnText(stmt, 12),
+                      let spaceName = columnText(stmt, 13) else {
+                    throw TimelineStoreError.storageUnavailable("Corrupt space entry row in local archive")
+                }
+                let valuesData = Data(valuesJSON.utf8)
+                guard let values = Self.fastDecodePackageValues(valuesData) else {
+                    throw TimelineStoreError.storageUnavailable("Corrupt space entry values in local archive")
+                }
+                let entry = StoredSpaceEntry(
+                    id: entryId,
+                    categoryKey: categoryKey,
+                    categoryName: categoryName,
+                    title: title,
+                    status: status,
+                    phase: phase,
+                    values: values,
+                    provenance: SpaceProvenance(
+                        sourceInstance: sourceInstance,
+                        spaceId: spaceId,
+                        scopeId: scopeId,
+                        categoryKey: categoryKey,
+                        entryId: entryId,
+                        fingerprint: fingerprint,
+                        observedAt: observedAtText
+                    )
+                )
+                records.append(SpendSourceEntryRecord(spaceName: spaceName, entry: entry))
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+            }
+        }
+        return records
     }
 
     private func spendLinkLocked(localResultId: UUID) throws -> SpendCandidateLink? {

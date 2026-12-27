@@ -46,7 +46,7 @@
     ]
   },
   "entry_count": 12,
-  "content_fingerprint": "0972a7fc701e22c70a6bae169ac186a1a92aa5d4d14555c1ce43e607dbd6d5bb",
+  "content_fingerprint": "b7de88ceee9c31ee61f46ec7f16a909593480db940f56e13264e400c4715ca09",
   "entries": [
     {
       "id": "exp-lunch-286",
@@ -181,7 +181,7 @@
       "space_id": "finance-synth",
       "category_key": "expense",
       "title": "无凭证简记",
-      "status": "done",
+      "status": "已核",
       "phase": "done",
       "values": {
         "date": "2026-12-25",

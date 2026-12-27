@@ -1,11 +1,12 @@
 import Foundation
 
 /// Deterministic, integer-cent finance reconciliation engine aligned with Atlas / Kapi rules.
-/// - Never sums across different currencies (AC4).
+/// - Never sums across different currencies (AC4); groups rows by day boundary with undated separated.
 /// - Never auto-merges by amount; only explicit user-confirmed 1-to-1 links deduplicate a local candidate (AC1).
-/// - Excludes explicitly marked verified reimbursable originals, includes deltas and negative refunds (AC2).
-/// - Flags unknown reimbursement tags, cross-day missing originals, and missing vouchers/unverified rows (AC3).
-/// - Excludes void, unverified, other-payer, and unoccurred plan rows from effective actuals (AC3).
+/// - Excludes explicitly marked verified reimbursable originals, includes paired deltas/overages and
+///   explicit reimbursement refunds (including standalone cross-day refunds) (AC2).
+/// - Flags unknown reimbursement tags, cross-day missing originals on diff/overage, and missing raw evidence/vouchers (AC3).
+/// - Excludes void, other-payer, and unoccurred plan rows from effective actuals (AC3).
 /// - Displays budget rollups strictly for comparison, never added to effective actuals (AC2).
 public enum SpendReconciliationEngine {
     private static let voidMarkers: Set<String> = [
@@ -26,15 +27,14 @@ public enum SpendReconciliationEngine {
     private static let missingVoucherMarkers: Set<String> = [
         "missing_voucher", "缺凭证", "无凭证", "未核实"
     ]
-    private static let verifiedStatusMarkers: Set<String> = [
-        "verified", "reconciled", "已核", "已核实", "已对账"
-    ]
 
     private static let knownOriginalRoles: Set<String> = [
-        "reimbursable_original", "partial_reimbursement", "full_reimbursement", "over_reimbursement"
+        "reimbursable_original", "partial_reimbursement", "full_reimbursement", "over_reimbursement",
+        "pending_reimbursement"
     ]
     private static let knownOriginalTags: Set<String> = [
-        "部分报销", "已报销", "全额报销", "超额报销", "报销原单", "reimbursable_original"
+        "待报销", "部分报销", "已报销", "全部报销", "全额报销", "已全额报销", "超额报销",
+        "报销原单", "reimbursable_original"
     ]
     private static let knownDiffRoles: Set<String> = [
         "reimbursement_diff"
@@ -42,11 +42,17 @@ public enum SpendReconciliationEngine {
     private static let knownDiffTags: Set<String> = [
         "报销差额", "reimbursement_diff"
     ]
+    private static let knownOverageRoles: Set<String> = [
+        "reimbursement_overage"
+    ]
+    private static let knownOverageTags: Set<String> = [
+        "报销溢额", "reimbursement_overage"
+    ]
     private static let knownRefundRoles: Set<String> = [
-        "reimbursement_refund", "reimbursement_income", "reimbursement_overage"
+        "reimbursement_refund", "reimbursement_income"
     ]
     private static let knownRefundTags: Set<String> = [
-        "报销回款", "报销退款", "报销收入", "报销溢额", "reimbursement_refund", "reimbursement_income"
+        "报销回款", "报销退款", "报销收入", "reimbursement_refund", "reimbursement_income"
     ]
     private static let neutralRoles: Set<String> = [
         "none", "normal", "standard"
@@ -54,6 +60,7 @@ public enum SpendReconciliationEngine {
 
     private struct ParsedExpenseCandidate {
         let record: SpendSourceEntryRecord
+        let key: SpendSourceEntryKey
         let date: EventCalendarDay?
         let currency: String
         let category: String
@@ -62,11 +69,47 @@ public enum SpendReconciliationEngine {
         let note: String?
         let originalExpenseId: String?
         let evidenceRef: String?
-        let hasExplicitNullOrEmptyEvidenceKey: Bool
         let reconciliationStatus: String?
         let reimbursementRole: String?
         let recordStatus: String?
         let payer: String?
+    }
+
+    private enum PreliminaryOutcome {
+        case resolved(
+            rawCents: Int,
+            effectiveCents: Int,
+            classification: SpendRowClassification,
+            reason: String,
+            anomalyKind: SpendAnomalyKind?,
+            exclusionKind: SpendExclusionKind?
+        )
+        case pendingDelta(rawCents: Int)
+        case pendingOverage(rawCents: Int)
+    }
+
+    private struct EvaluatedExpense {
+        let parsed: ParsedExpenseCandidate
+        let outcome: PreliminaryOutcome
+    }
+
+    /// Evaluates a single imported source entry's currency and link-eligibility classification
+    /// without double-parsing or duplicating rules.
+    public static func evaluateLinkEligibility(
+        for record: SpendSourceEntryRecord
+    ) -> (currency: String, classification: SpendRowClassification) {
+        let parsed = parseExpense(record)
+        let outcome = preliminaryClassify(parsed)
+        let classification: SpendRowClassification
+        switch outcome {
+        case .resolved(_, _, let resolvedClass, _, _, _):
+            classification = resolvedClass
+        case .pendingDelta:
+            classification = .reimbursementDeltaIncluded
+        case .pendingOverage:
+            classification = .reimbursementRefundIncluded
+        }
+        return (parsed.currency, classification)
     }
 
     public static func reconcile(
@@ -84,33 +127,19 @@ public enum SpendReconciliationEngine {
             $0.category == .expenseCandidate && $0.state == .confirmed
         }
 
-        // Map active links by source key ("sourceId|entryId") -> confirmed candidate.
-        var activeLinkBySourceKey: [String: (LocalResult, SpendCandidateLink)] = [:]
+        // Map active links by typed source key -> confirmed candidate.
+        var activeLinkBySourceKey: [SpendSourceEntryKey: (LocalResult, SpendCandidateLink)] = [:]
         for candidate in confirmedCandidates {
-            if let link = linkByCandidateId[candidate.id],
-               link.isLinked,
-               let sourceId = link.sourceId,
-               let sourceEntryId = link.sourceEntryId {
-                activeLinkBySourceKey["\(sourceId)|\(sourceEntryId)"] = (candidate, link)
+            if let link = linkByCandidateId[candidate.id], let sourceKey = link.sourceKey {
+                activeLinkBySourceKey[sourceKey] = (candidate, link)
             }
         }
 
-        var parsedExpenses: [ParsedExpenseCandidate] = []
-        var budgetRollups: [SpendBudgetRollup] = []
-        parsedExpenses.reserveCapacity(sourceEntries.count)
+        // Pass 1: parse, compute coverage, and run local classification ONCE per expense.
+        var evaluatedExpenses: [EvaluatedExpense] = []
+        var allBudgetRollups: [SpendBudgetRollup] = []
+        evaluatedExpenses.reserveCapacity(sourceEntries.count)
 
-        for record in sourceEntries {
-            let key = record.entry.categoryKey.lowercased()
-            if key == "expense" {
-                parsedExpenses.append(parseExpense(record))
-            } else if key == "budget" {
-                if let rollup = parseBudgetRollup(record) {
-                    budgetRollups.append(rollup)
-                }
-            }
-        }
-
-        // Pre-pass 1: collect coverage dates and verified reimbursable-original references.
         var distinctDays: Set<EventCalendarDay> = []
         var minDay: EventCalendarDay?
         var maxDay: EventCalendarDay?
@@ -118,41 +147,44 @@ public enum SpendReconciliationEngine {
         var hasBeforeBoundary = false
         var verifiedOriginalIds: Set<String> = []
         var verifiedOriginalDaysByCurrency: [String: Set<EventCalendarDay>] = [:]
-        var expenseSourceKeys: Set<String> = []
-        var expenseTitleBySourceKey: [String: String] = [:]
+        var expenseTitleBySourceKey: [SpendSourceEntryKey: String] = [:]
 
-        for item in parsedExpenses {
-            let sourceKey = "\(item.record.entry.sourceId)|\(item.record.entry.id)"
-            expenseSourceKeys.insert(sourceKey)
-            expenseTitleBySourceKey[sourceKey] = item.record.entry.title
+        for record in sourceEntries {
+            let key = record.entry.categoryKey.lowercased()
+            if key == "expense" {
+                let parsed = parseExpense(record)
+                expenseTitleBySourceKey[parsed.key] = record.entry.title
 
-            if let day = item.date {
-                distinctDays.insert(day)
-                if let currentMin = minDay {
-                    if day < currentMin { minDay = day }
+                if let day = parsed.date {
+                    distinctDays.insert(day)
+                    if let currentMin = minDay {
+                        if day < currentMin { minDay = day }
+                    } else {
+                        minDay = day
+                    }
+                    if let currentMax = maxDay {
+                        if day > currentMax { maxDay = day }
+                    } else {
+                        maxDay = day
+                    }
+                    if day < SpendMoney.atlasIncrementalBoundaryDay {
+                        hasBeforeBoundary = true
+                    }
                 } else {
-                    minDay = day
+                    undatedCount += 1
                 }
-                if let currentMax = maxDay {
-                    if day > currentMax { maxDay = day }
-                } else {
-                    maxDay = day
-                }
-                if day < SpendMoney.atlasIncrementalBoundaryDay {
-                    hasBeforeBoundary = true
-                }
-            } else {
-                undatedCount += 1
-            }
 
-            if item.rawAmountCents != nil,
-               nonActualExclusion(for: item) == nil,
-               unknownReimbursementMarker(for: item) == nil,
-               hasVerifiedEvidence(for: item),
-               isExplicitReimbursableOriginal(item) {
-                verifiedOriginalIds.insert(item.record.entry.id)
-                if let day = item.date {
-                    verifiedOriginalDaysByCurrency[item.currency, default: []].insert(day)
+                let outcome = preliminaryClassify(parsed)
+                if case .resolved(_, _, .reimbursableOriginalExcluded, _, _, _) = outcome {
+                    verifiedOriginalIds.insert(record.entry.id)
+                    if let day = parsed.date {
+                        verifiedOriginalDaysByCurrency[parsed.currency, default: []].insert(day)
+                    }
+                }
+                evaluatedExpenses.append(EvaluatedExpense(parsed: parsed, outcome: outcome))
+            } else if key == "budget" {
+                if let rollup = parseBudgetRollup(record) {
+                    allBudgetRollups.append(rollup)
                 }
             }
         }
@@ -165,53 +197,38 @@ public enum SpendReconciliationEngine {
             hasEntriesBeforeBoundary: hasBeforeBoundary
         )
 
-        // Pass 2: classify each imported expense row deterministically.
+        // Pass 2: finalize deferred original-dependent classifications (delta/overage) and build rows.
         var allRows: [SpendAuditRow] = []
-        allRows.reserveCapacity(parsedExpenses.count)
-        var anomalies: [SpendAnomaly] = []
+        allRows.reserveCapacity(evaluatedExpenses.count)
+        var rowBySourceKey: [SpendSourceEntryKey: SpendAuditRow] = [:]
+        rowBySourceKey.reserveCapacity(evaluatedExpenses.count)
         var currencySet: Set<String> = []
         var categorySet: Set<String> = []
 
-        for item in parsedExpenses {
-            let entry = item.record.entry
-            let sourceKey = "\(entry.sourceId)|\(entry.id)"
-            currencySet.insert(item.currency)
-            categorySet.insert(item.category)
+        for evaluated in evaluatedExpenses {
+            let parsed = evaluated.parsed
+            currencySet.insert(parsed.currency)
+            categorySet.insert(parsed.category)
 
-            let linkedPair = activeLinkBySourceKey[sourceKey]
+            let linkedPair = activeLinkBySourceKey[parsed.key]
             let linkedCandidateId = linkedPair?.0.id
             let linkedCandidateSummary = linkedPair.flatMap { entryById[$0.0.entryId]?.summary }
-            let linkedCandidateCents: Int? = linkedPair.flatMap { pair in
-                if case .expenseCandidate(let cents) = pair.0.kind { return cents }
-                return nil
-            }
 
-            let row = classifyExpense(
-                item,
+            let row = finalizeRow(
+                evaluated,
                 verifiedOriginalIds: verifiedOriginalIds,
                 verifiedOriginalDaysByCurrency: verifiedOriginalDaysByCurrency,
                 linkedCandidateId: linkedCandidateId,
-                linkedCandidateSummary: linkedCandidateSummary,
-                linkedCandidateAmountCents: linkedCandidateCents
+                linkedCandidateSummary: linkedCandidateSummary
             )
             allRows.append(row)
-
-            if let anomalyKind = row.anomalyKind {
-                anomalies.append(SpendAnomaly(
-                    id: "row|\(row.id)",
-                    kind: anomalyKind,
-                    title: row.title,
-                    detail: row.reasonText,
-                    currency: row.currency,
-                    amountCents: row.rawAmountCents,
-                    provenanceLine: row.provenanceLine
-                ))
-            }
+            rowBySourceKey[parsed.key] = row
         }
 
         // Pass 3: classify local expense candidates into linked vs unlinked (detect broken links!).
-        var unlinkedCandidates: [SpendLocalCandidate] = []
-        var linkedCandidates: [SpendLocalCandidate] = []
+        var allUnlinkedCandidates: [SpendLocalCandidate] = []
+        var allLinkedCandidates: [SpendLocalCandidate] = []
+        var brokenLinkAnomalies: [SpendAnomaly] = []
 
         for result in confirmedCandidates {
             guard case .expenseCandidate(let cents) = result.kind else { continue }
@@ -220,20 +237,16 @@ public enum SpendReconciliationEngine {
             let entryDay = timelineEntry?.eventDay
             currencySet.insert(SpendMoney.defaultCurrency)
 
-            if let link = linkByCandidateId[result.id],
-               link.isLinked,
-               let sourceId = link.sourceId,
-               let sourceEntryId = link.sourceEntryId {
-                let sourceKey = "\(sourceId)|\(sourceEntryId)"
-                if expenseSourceKeys.contains(sourceKey) {
-                    linkedCandidates.append(SpendLocalCandidate(
+            if let link = linkByCandidateId[result.id], let sourceKey = link.sourceKey {
+                if let targetTitle = expenseTitleBySourceKey[sourceKey] {
+                    allLinkedCandidates.append(SpendLocalCandidate(
                         localResult: result,
                         entrySummary: summaryText,
                         entryDay: entryDay,
                         amountCents: cents,
                         currency: SpendMoney.defaultCurrency,
                         activeLink: link,
-                        linkedSourceTitle: expenseTitleBySourceKey[sourceKey],
+                        linkedSourceTitle: targetTitle,
                         isBrokenLink: false
                     ))
                 } else {
@@ -247,19 +260,19 @@ public enum SpendReconciliationEngine {
                         linkedSourceTitle: nil,
                         isBrokenLink: true
                     )
-                    unlinkedCandidates.append(broken)
-                    anomalies.append(SpendAnomaly(
+                    allUnlinkedCandidates.append(broken)
+                    brokenLinkAnomalies.append(SpendAnomaly(
                         id: "broken-link|\(result.id.uuidString)",
                         kind: .brokenCandidateLink,
                         title: summaryText,
-                        detail: "已关联的来源条目（\(sourceEntryId)）已不可用，未自动改绑同名条目（需核对）",
+                        detail: "已关联的来源条目（\(sourceKey.entryId)）已不可用，未自动改绑同名条目（需核对）",
                         currency: SpendMoney.defaultCurrency,
                         amountCents: cents,
-                        provenanceLine: "本机候选 · 原关联 \(sourceId) / \(sourceEntryId)"
+                        provenanceLine: "本机候选 · 原关联 \(sourceKey.sourceId) / \(sourceKey.entryId)"
                     ))
                 }
             } else {
-                unlinkedCandidates.append(SpendLocalCandidate(
+                allUnlinkedCandidates.append(SpendLocalCandidate(
                     localResult: result,
                     entrySummary: summaryText,
                     entryDay: entryDay,
@@ -272,60 +285,155 @@ public enum SpendReconciliationEngine {
             }
         }
 
-        // Pass 4: apply filters and aggregate strictly per currency (NEVER cross-currency!).
+        // Pass 4: apply active filters consistently to rows, anomalies, candidates, and budget rollups.
         let normalizedFilterCurrency = filter.currency.map { SpendMoney.normalizedCurrency($0) }
-        var filteredRowsByCurrency: [String: [SpendAuditRow]] = [:]
+        let normalizedFilterCategory: String? = {
+            let trimmed = filter.category?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (trimmed?.isEmpty == false) ? trimmed : nil
+        }()
 
-        for row in allRows {
+        func matchesFilters(_ row: SpendAuditRow) -> Bool {
             if let targetCurrency = normalizedFilterCurrency, row.currency != targetCurrency {
-                continue
+                return false
             }
-            if let targetCategory = filter.category, !targetCategory.isEmpty, row.category != targetCategory {
-                continue
+            if let targetCategory = normalizedFilterCategory, row.category != targetCategory {
+                return false
             }
-            guard filter.status.matches(row) else { continue }
+            return filter.status.matches(row)
+        }
+
+        var filteredRowsByCurrency: [String: [SpendAuditRow]] = [:]
+        var filteredAnomalies: [SpendAnomaly] = []
+
+        for row in allRows where matchesFilters(row) {
             filteredRowsByCurrency[row.currency, default: []].append(row)
-        }
-
-        // Ensure a currency with unlinked candidates still appears if currency filter allows it.
-        var unlinkedByCurrency: [String: [SpendLocalCandidate]] = [:]
-        for candidate in unlinkedCandidates {
-            if let targetCurrency = normalizedFilterCurrency, candidate.currency != targetCurrency {
-                continue
+            if let anomalyKind = row.anomalyKind {
+                filteredAnomalies.append(SpendAnomaly(
+                    id: "row|\(row.id)",
+                    kind: anomalyKind,
+                    title: row.title,
+                    detail: row.reasonText,
+                    currency: row.currency,
+                    amountCents: row.rawAmountCents,
+                    provenanceLine: row.provenanceLine
+                ))
             }
-            unlinkedByCurrency[candidate.currency, default: []].append(candidate)
         }
 
+        let unlinkedAllowedByStatus = (filter.status == .all || filter.status == .needsReview)
+        let unlinkedAllowedByCategory = (normalizedFilterCategory == nil)
+
+        var filteredUnlinkedCandidates: [SpendLocalCandidate] = []
+        var unlinkedByCurrency: [String: [SpendLocalCandidate]] = [:]
+        if unlinkedAllowedByStatus && unlinkedAllowedByCategory {
+            for candidate in allUnlinkedCandidates {
+                if let targetCurrency = normalizedFilterCurrency, candidate.currency != targetCurrency {
+                    continue
+                }
+                filteredUnlinkedCandidates.append(candidate)
+                unlinkedByCurrency[candidate.currency, default: []].append(candidate)
+            }
+            for brokenAnomaly in brokenLinkAnomalies {
+                if let targetCurrency = normalizedFilterCurrency, brokenAnomaly.currency != targetCurrency {
+                    continue
+                }
+                filteredAnomalies.append(brokenAnomaly)
+            }
+        }
+
+        let filteredLinkedCandidates = allLinkedCandidates.filter { candidate in
+            guard let sourceKey = candidate.activeLink?.sourceKey,
+                  let linkedRow = rowBySourceKey[sourceKey] else {
+                return false
+            }
+            return matchesFilters(linkedRow)
+        }
+
+        let filteredBudgetRollups = allBudgetRollups.filter { rollup in
+            if let targetCurrency = normalizedFilterCurrency, rollup.currency != targetCurrency {
+                return false
+            }
+            if let targetCategory = normalizedFilterCategory, rollup.category != targetCategory {
+                return false
+            }
+            return true
+        }
+
+        // Aggregate strictly per currency and per calendar day (with undated rows separated).
         let summaryCurrencies = Set(filteredRowsByCurrency.keys)
             .union(unlinkedByCurrency.keys)
-            .sorted { lhs, rhs in
-                if lhs == "CNY" && rhs != "CNY" { return true }
-                if rhs == "CNY" && lhs != "CNY" { return false }
-                return lhs < rhs
-            }
+            .sorted(by: currencySortOrder)
 
         let currencySummaries: [SpendCurrencySummary] = summaryCurrencies.map { currency in
-            let rows = filteredRowsByCurrency[currency] ?? []
+            let rawRows = filteredRowsByCurrency[currency] ?? []
             var effectiveTotal = 0
             var includedCount = 0
             var linkedCount = 0
             var excludedCount = 0
             var anomalyCount = 0
 
-            for row in rows {
-                if row.isIncludedInActual {
+            var datedBuckets: [EventCalendarDay: [SpendAuditRow]] = [:]
+            var undatedRows: [SpendAuditRow] = []
+
+            for row in rawRows {
+                switch row.classification {
+                case .includedActual, .reimbursementDeltaIncluded, .reimbursementRefundIncluded:
                     effectiveTotal += row.effectiveAmountCents
                     includedCount += 1
+                case .needsReviewAnomaly:
+                    anomalyCount += 1
+                case .reimbursableOriginalExcluded, .excludedNonActual:
+                    excludedCount += 1
                 }
                 if row.linkedCandidateId != nil {
                     linkedCount += 1
                 }
-                if row.isExcluded {
-                    excludedCount += 1
+                if let day = row.date {
+                    datedBuckets[day, default: []].append(row)
+                } else {
+                    undatedRows.append(row)
                 }
-                if row.isNeedsReview {
-                    anomalyCount += 1
+            }
+
+            let sortedDays = datedBuckets.keys.sorted(by: >)
+            var dayGroups: [SpendDayGroup] = []
+            dayGroups.reserveCapacity(sortedDays.count + (undatedRows.isEmpty ? 0 : 1))
+            var orderedRows: [SpendAuditRow] = []
+            orderedRows.reserveCapacity(rawRows.count)
+
+            for day in sortedDays {
+                let dayRows = datedBuckets[day] ?? []
+                var dayTotal = 0
+                var dayIncluded = 0
+                for r in dayRows where r.isIncludedInActual {
+                    dayTotal += r.effectiveAmountCents
+                    dayIncluded += 1
                 }
+                dayGroups.append(SpendDayGroup(
+                    day: day,
+                    currency: currency,
+                    effectiveActualCents: dayTotal,
+                    includedRowCount: dayIncluded,
+                    rows: dayRows
+                ))
+                orderedRows.append(contentsOf: dayRows)
+            }
+
+            if !undatedRows.isEmpty {
+                var undatedTotal = 0
+                var undatedIncluded = 0
+                for r in undatedRows where r.isIncludedInActual {
+                    undatedTotal += r.effectiveAmountCents
+                    undatedIncluded += 1
+                }
+                dayGroups.append(SpendDayGroup(
+                    day: nil,
+                    currency: currency,
+                    effectiveActualCents: undatedTotal,
+                    includedRowCount: undatedIncluded,
+                    rows: undatedRows
+                ))
+                orderedRows.append(contentsOf: undatedRows)
             }
 
             let unlinked = unlinkedByCurrency[currency] ?? []
@@ -340,15 +448,12 @@ public enum SpendReconciliationEngine {
                 anomalyRowCount: anomalyCount,
                 unlinkedCandidateCents: unlinkedCents,
                 unlinkedCandidateCount: unlinked.count,
-                rows: rows
+                dayGroups: dayGroups,
+                rows: orderedRows
             )
         }
 
-        let availableCurrencies = currencySet.sorted { lhs, rhs in
-            if lhs == "CNY" && rhs != "CNY" { return true }
-            if rhs == "CNY" && lhs != "CNY" { return false }
-            return lhs < rhs
-        }
+        let availableCurrencies = currencySet.sorted(by: currencySortOrder)
         let availableCategories = categorySet.sorted()
 
         return SpendReconciliationSnapshot(
@@ -357,18 +462,25 @@ public enum SpendReconciliationEngine {
             allRows: allRows,
             availableCurrencies: availableCurrencies,
             availableCategories: availableCategories,
-            unlinkedCandidates: unlinkedCandidates,
-            linkedCandidates: linkedCandidates,
-            anomalies: anomalies,
-            budgetRollups: budgetRollups,
-            totalSourceExpenseCount: parsedExpenses.count
+            unlinkedCandidates: filteredUnlinkedCandidates,
+            linkedCandidates: filteredLinkedCandidates,
+            anomalies: filteredAnomalies,
+            budgetRollups: filteredBudgetRollups,
+            totalSourceExpenseCount: evaluatedExpenses.count
         )
+    }
+
+    private static func currencySortOrder(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs == "CNY" && rhs != "CNY" { return true }
+        if rhs == "CNY" && lhs != "CNY" { return false }
+        return lhs < rhs
     }
 
     // MARK: - Parsing Helpers
 
     private static func parseExpense(_ record: SpendSourceEntryRecord) -> ParsedExpenseCandidate {
-        let values = record.entry.values
+        let entry = record.entry
+        let values = entry.values
         let date = parseCalendarDay(values["date"])
         let currency = SpendMoney.normalizedCurrency(stringValue(values["currency"]))
         let category = stringValue(values["category"]) ?? "未分类"
@@ -385,22 +497,7 @@ public enum SpendReconciliationEngine {
         let tags = parseTags(values["tags"])
         let note = stringValue(values["note"])
         let originalExpenseId = stringValue(values["original_expense_id"])
-        let evidenceRef = stringValue(values["evidence_ref"]) ?? stringValue(values["voucher"])
-        let hasExplicitNullOrEmptyEvidenceKey: Bool
-        if let rawEvidence = values["evidence_ref"] {
-            switch rawEvidence {
-            case .null:
-                hasExplicitNullOrEmptyEvidenceKey = true
-            case .string(let s):
-                let lowered = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                hasExplicitNullOrEmptyEvidenceKey = lowered.isEmpty || lowered == "none" || lowered == "missing"
-            default:
-                hasExplicitNullOrEmptyEvidenceKey = false
-            }
-        } else {
-            hasExplicitNullOrEmptyEvidenceKey = false
-        }
-
+        let evidenceRef = normalizedEvidenceRef(values["evidence_ref"]) ?? normalizedEvidenceRef(values["voucher"])
         let reconciliationStatus = stringValue(values["reconciliation_status"])?.lowercased()
         let reimbursementRole = stringValue(values["reimbursement_role"])?.lowercased()
         let recordStatus = stringValue(values["record_status"])?.lowercased()
@@ -408,6 +505,7 @@ public enum SpendReconciliationEngine {
 
         return ParsedExpenseCandidate(
             record: record,
+            key: SpendSourceEntryKey(sourceId: entry.sourceId, entryId: entry.id),
             date: date,
             currency: currency,
             category: category,
@@ -416,12 +514,20 @@ public enum SpendReconciliationEngine {
             note: note,
             originalExpenseId: originalExpenseId,
             evidenceRef: evidenceRef,
-            hasExplicitNullOrEmptyEvidenceKey: hasExplicitNullOrEmptyEvidenceKey,
             reconciliationStatus: reconciliationStatus,
             reimbursementRole: reimbursementRole,
             recordStatus: recordStatus,
             payer: payer
         )
+    }
+
+    private static func normalizedEvidenceRef(_ value: PackageValue?) -> String? {
+        guard let raw = stringValue(value) else { return nil }
+        let lowered = raw.lowercased()
+        if lowered == "none" || lowered == "missing" || lowered == "null" {
+            return nil
+        }
+        return raw
     }
 
     private static func parseBudgetRollup(_ record: SpendSourceEntryRecord) -> SpendBudgetRollup? {
@@ -462,16 +568,140 @@ public enum SpendReconciliationEngine {
         )
     }
 
-    // MARK: - Classification Rules
+    // MARK: - Single-Pass Preliminary Classification + Finalization
 
-    private static func classifyExpense(
-        _ item: ParsedExpenseCandidate,
+    private static func preliminaryClassify(_ item: ParsedExpenseCandidate) -> PreliminaryOutcome {
+        guard let rawCents = item.rawAmountCents else {
+            return .resolved(
+                rawCents: 0,
+                effectiveCents: 0,
+                classification: .needsReviewAnomaly,
+                reason: "金额无效或缺失，未计入实际（需核对）",
+                anomalyKind: .invalidAmount,
+                exclusionKind: nil
+            )
+        }
+
+        // Step A: Explicit non-actual exclusion statuses (void, other-payer, plan, unverified).
+        if let nonActual = nonActualStatus(for: item) {
+            switch nonActual {
+            case .voided:
+                return .resolved(
+                    rawCents: rawCents,
+                    effectiveCents: 0,
+                    classification: .excludedNonActual,
+                    reason: "作废（未计入实际）",
+                    anomalyKind: nil,
+                    exclusionKind: .voided
+                )
+            case .otherPayer:
+                return .resolved(
+                    rawCents: rawCents,
+                    effectiveCents: 0,
+                    classification: .excludedNonActual,
+                    reason: "他付（未计入实际）",
+                    anomalyKind: nil,
+                    exclusionKind: .otherPayer
+                )
+            case .unoccurredPlan:
+                return .resolved(
+                    rawCents: rawCents,
+                    effectiveCents: 0,
+                    classification: .excludedNonActual,
+                    reason: "未发生计划（未计入实际）",
+                    anomalyKind: nil,
+                    exclusionKind: .unoccurredPlan
+                )
+            case .unverified:
+                return .resolved(
+                    rawCents: rawCents,
+                    effectiveCents: 0,
+                    classification: .needsReviewAnomaly,
+                    reason: "未核对（未计入实际，需核对）",
+                    anomalyKind: .unverifiedStatus,
+                    exclusionKind: nil
+                )
+            }
+        }
+
+        // Step B: Unknown reimbursement tag/role stays conservative and flags anomaly.
+        if let unknownMarker = unknownReimbursementMarker(for: item) {
+            return .resolved(
+                rawCents: rawCents,
+                effectiveCents: 0,
+                classification: .needsReviewAnomaly,
+                reason: "未知报销标签「\(unknownMarker)」，未计入实际（需核对）",
+                anomalyKind: .unknownReimbursementTag,
+                exclusionKind: nil
+            )
+        }
+
+        // Step C: Missing raw reconciliation evidence / voucher.
+        // Bare `status == "已核"` or `reconciliation_status == "verified"` NEVER satisfies this check without an explicit voucher/evidence_ref.
+        if !hasVerifiedEvidence(for: item) {
+            return .resolved(
+                rawCents: rawCents,
+                effectiveCents: 0,
+                classification: .needsReviewAnomaly,
+                reason: "缺原始对账凭证，标为未核实（未计入实际，需核对）",
+                anomalyKind: .missingVoucher,
+                exclusionKind: nil
+            )
+        }
+
+        // Step D: Explicit verified reimbursement rules (Atlas / Kapi).
+        if isExplicitReimbursableOriginal(item) {
+            return .resolved(
+                rawCents: rawCents,
+                effectiveCents: 0,
+                classification: .reimbursableOriginalExcluded,
+                reason: "已明确报销原单（剔除）",
+                anomalyKind: nil,
+                exclusionKind: .reimbursableOriginal
+            )
+        }
+
+        if isReimbursementDelta(item) {
+            return .pendingDelta(rawCents: rawCents)
+        }
+
+        if isReimbursementOverage(item) {
+            return .pendingOverage(rawCents: rawCents)
+        }
+
+        // Standalone or paired explicit reimbursement refund deducts from effective actuals,
+        // preserving true rawAmountCents without overwriting it.
+        if isExplicitReimbursementRefund(item) {
+            let signedRefund = rawCents > 0 ? -rawCents : rawCents
+            return .resolved(
+                rawCents: rawCents,
+                effectiveCents: signedRefund,
+                classification: .reimbursementRefundIncluded,
+                reason: "报销回款（负值计入）",
+                anomalyKind: nil,
+                exclusionKind: nil
+            )
+        }
+
+        // Step E: Verified normal actual expense (including ordinary negative merchant refunds/credits).
+        return .resolved(
+            rawCents: rawCents,
+            effectiveCents: rawCents,
+            classification: .includedActual,
+            reason: rawCents < 0 ? "退款冲减（计入实际）" : "计入实际",
+            anomalyKind: nil,
+            exclusionKind: nil
+        )
+    }
+
+    private static func finalizeRow(
+        _ evaluated: EvaluatedExpense,
         verifiedOriginalIds: Set<String>,
         verifiedOriginalDaysByCurrency: [String: Set<EventCalendarDay>],
         linkedCandidateId: UUID?,
-        linkedCandidateSummary: String?,
-        linkedCandidateAmountCents: Int?
+        linkedCandidateSummary: String?
     ) -> SpendAuditRow {
+        let item = evaluated.parsed
         let entry = item.record.entry
 
         func buildRow(
@@ -483,10 +713,7 @@ public enum SpendReconciliationEngine {
             exclusionKind: SpendExclusionKind? = nil
         ) -> SpendAuditRow {
             SpendAuditRow(
-                sourceId: entry.sourceId,
-                entryId: entry.id,
-                sourceInstance: entry.provenance.sourceInstance,
-                spaceId: entry.provenance.spaceId,
+                provenance: entry.provenance,
                 spaceName: item.record.spaceName,
                 title: entry.title,
                 category: item.category,
@@ -503,98 +730,28 @@ public enum SpendReconciliationEngine {
                 originalExpenseId: item.originalExpenseId,
                 evidenceRef: item.evidenceRef,
                 linkedCandidateId: linkedCandidateId,
-                linkedCandidateSummary: linkedCandidateSummary,
-                linkedCandidateAmountCents: linkedCandidateAmountCents,
-                observedAt: entry.provenance.observedAt
+                linkedCandidateSummary: linkedCandidateSummary
             )
         }
 
-        guard let rawCents = item.rawAmountCents else {
-            return buildRow(
-                rawCents: 0,
-                effectiveCents: 0,
-                classification: .needsReviewAnomaly,
-                reason: "金额无效或缺失，未计入实际（需核对）",
-                anomalyKind: .invalidAmount
-            )
-        }
-
-        // Step A: Explicit non-actual exclusion statuses (void, other-payer, plan, unverified).
-        if let exclusion = nonActualExclusion(for: item) {
-            switch exclusion {
-            case .voided:
-                return buildRow(
-                    rawCents: rawCents,
-                    effectiveCents: 0,
-                    classification: .excludedNonActual,
-                    reason: "作废（未计入实际）",
-                    exclusionKind: .voided
-                )
-            case .otherPayer:
-                return buildRow(
-                    rawCents: rawCents,
-                    effectiveCents: 0,
-                    classification: .excludedNonActual,
-                    reason: "他付（未计入实际）",
-                    exclusionKind: .otherPayer
-                )
-            case .unoccurredPlan:
-                return buildRow(
-                    rawCents: rawCents,
-                    effectiveCents: 0,
-                    classification: .excludedNonActual,
-                    reason: "未发生计划（未计入实际）",
-                    exclusionKind: .unoccurredPlan
-                )
-            case .unverified:
-                return buildRow(
-                    rawCents: rawCents,
-                    effectiveCents: 0,
-                    classification: .needsReviewAnomaly,
-                    reason: "未核对（未计入实际，需核对）",
-                    anomalyKind: .unverifiedStatus,
-                    exclusionKind: .unverified
-                )
-            case .reimbursableOriginal:
-                break
+        switch evaluated.outcome {
+        case .resolved(let rawCents, let effectiveCents, let classification, let baseReason, let anomalyKind, let exclusionKind):
+            let finalReason: String
+            if classification == .includedActual, linkedCandidateId != nil {
+                finalReason = "计入实际 · 已关联候选（不重复加总）"
+            } else {
+                finalReason = baseReason
             }
-        }
-
-        // Step B: Unknown reimbursement tag/role stays conservative and flags anomaly.
-        if let unknownMarker = unknownReimbursementMarker(for: item) {
             return buildRow(
                 rawCents: rawCents,
-                effectiveCents: 0,
-                classification: .needsReviewAnomaly,
-                reason: "未知报销标签「\(unknownMarker)」，未计入实际（需核对）",
-                anomalyKind: .unknownReimbursementTag
+                effectiveCents: effectiveCents,
+                classification: classification,
+                reason: finalReason,
+                anomalyKind: anomalyKind,
+                exclusionKind: exclusionKind
             )
-        }
 
-        // Step C: Missing raw reconciliation evidence / voucher.
-        if !hasVerifiedEvidence(for: item) {
-            return buildRow(
-                rawCents: rawCents,
-                effectiveCents: 0,
-                classification: .needsReviewAnomaly,
-                reason: "缺原始对账凭证，标为未核实（未计入实际，需核对）",
-                anomalyKind: .missingVoucher,
-                exclusionKind: .unverified
-            )
-        }
-
-        // Step D: Explicit verified reimbursement rules (Atlas / Kapi).
-        if isExplicitReimbursableOriginal(item) {
-            return buildRow(
-                rawCents: rawCents,
-                effectiveCents: 0,
-                classification: .reimbursableOriginalExcluded,
-                reason: "已明确报销原单（剔除）",
-                exclusionKind: .reimbursableOriginal
-            )
-        }
-
-        if isReimbursementDelta(item) {
+        case .pendingDelta(let rawCents):
             let hasOriginal = matchesOriginalExpense(
                 item,
                 verifiedOriginalIds: verifiedOriginalIds,
@@ -616,46 +773,41 @@ public enum SpendReconciliationEngine {
                     anomalyKind: .crossDayMissingOriginal
                 )
             }
-        }
 
-        if isReimbursementRefund(item, rawCents: rawCents) {
+        case .pendingOverage(let rawCents):
             let hasOriginal = matchesOriginalExpense(
                 item,
                 verifiedOriginalIds: verifiedOriginalIds,
                 verifiedOriginalDaysByCurrency: verifiedOriginalDaysByCurrency
             )
             if hasOriginal {
-                let signedRefund = rawCents > 0 ? -rawCents : rawCents
+                let signedOverage = rawCents > 0 ? -rawCents : rawCents
                 return buildRow(
-                    rawCents: signedRefund,
-                    effectiveCents: signedRefund,
+                    rawCents: rawCents,
+                    effectiveCents: signedOverage,
                     classification: .reimbursementRefundIncluded,
-                    reason: "报销回款（负值计入）"
+                    reason: "报销溢额（负值计入）"
                 )
             } else {
                 return buildRow(
                     rawCents: rawCents,
                     effectiveCents: 0,
                     classification: .needsReviewAnomaly,
-                    reason: "跨天报销回款缺少原单，未计入实际（需核对）",
+                    reason: "跨天报销溢额缺少原单，未计入实际（需核对）",
                     anomalyKind: .crossDayMissingOriginal
                 )
             }
         }
-
-        // Step E: Verified normal actual expense.
-        let reason = linkedCandidateId != nil
-            ? "计入实际 · 已关联候选（不重复加总）"
-            : "计入实际"
-        return buildRow(
-            rawCents: rawCents,
-            effectiveCents: rawCents,
-            classification: .includedActual,
-            reason: reason
-        )
     }
 
-    private static func nonActualExclusion(for item: ParsedExpenseCandidate) -> SpendExclusionKind? {
+    private enum NonActualStatus {
+        case voided
+        case otherPayer
+        case unoccurredPlan
+        case unverified
+    }
+
+    private static func nonActualStatus(for item: ParsedExpenseCandidate) -> NonActualStatus? {
         let entryStatus = item.record.entry.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let entryPhase = item.record.entry.phase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let loweredTags = Set(item.tags.map { $0.lowercased() })
@@ -696,6 +848,7 @@ public enum SpendReconciliationEngine {
         if let role = item.reimbursementRole, !role.isEmpty {
             let isKnown = knownOriginalRoles.contains(role)
                 || knownDiffRoles.contains(role)
+                || knownOverageRoles.contains(role)
                 || knownRefundRoles.contains(role)
                 || neutralRoles.contains(role)
             if !isKnown {
@@ -709,6 +862,8 @@ public enum SpendReconciliationEngine {
                 || knownOriginalTags.contains(lowered)
                 || knownDiffTags.contains(tag)
                 || knownDiffTags.contains(lowered)
+                || knownOverageTags.contains(tag)
+                || knownOverageTags.contains(lowered)
                 || knownRefundTags.contains(tag)
                 || knownRefundTags.contains(lowered)
             if !isKnown {
@@ -718,29 +873,15 @@ public enum SpendReconciliationEngine {
         return nil
     }
 
+    /// Strict raw-evidence check: requires an explicit non-empty `evidence_ref` or `voucher`.
+    /// Never treats bare `entry.status == "已核"` or `reconciliation_status == "verified"` as verified without raw evidence.
     private static func hasVerifiedEvidence(for item: ParsedExpenseCandidate) -> Bool {
-        if item.hasExplicitNullOrEmptyEvidenceKey {
-            return false
-        }
         if let recon = item.reconciliationStatus {
             if missingVoucherMarkers.contains(recon) || unverifiedStatusMarkers.contains(recon) {
                 return false
             }
-            if verifiedStatusMarkers.contains(recon) {
-                return true
-            }
         }
-        if let ref = item.evidenceRef {
-            let lowered = ref.lowercased()
-            if !lowered.isEmpty && lowered != "none" && lowered != "missing" {
-                return true
-            }
-        }
-        let entryStatus = item.record.entry.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if verifiedStatusMarkers.contains(entryStatus) {
-            return true
-        }
-        return false
+        return item.evidenceRef != nil
     }
 
     private static func isExplicitReimbursableOriginal(_ item: ParsedExpenseCandidate) -> Bool {
@@ -765,7 +906,19 @@ public enum SpendReconciliationEngine {
         return false
     }
 
-    private static func isReimbursementRefund(_ item: ParsedExpenseCandidate, rawCents: Int) -> Bool {
+    private static func isReimbursementOverage(_ item: ParsedExpenseCandidate) -> Bool {
+        if let role = item.reimbursementRole, knownOverageRoles.contains(role) {
+            return true
+        }
+        if item.tags.contains(where: { knownOverageTags.contains($0) || knownOverageTags.contains($0.lowercased()) }) {
+            return true
+        }
+        let title = item.record.entry.title
+        let note = item.note ?? ""
+        return title.contains("报销溢额") || note.contains("报销溢额")
+    }
+
+    private static func isExplicitReimbursementRefund(_ item: ParsedExpenseCandidate) -> Bool {
         if let role = item.reimbursementRole, knownRefundRoles.contains(role) {
             return true
         }
@@ -774,11 +927,8 @@ public enum SpendReconciliationEngine {
         }
         let title = item.record.entry.title
         let note = item.note ?? ""
-        if title.contains("报销回款") || title.contains("报销退款") || title.contains("报销溢额")
-            || note.contains("报销回款") || note.contains("报销退款") || note.contains("报销溢额") {
-            return true
-        }
-        return rawCents < 0
+        return title.contains("报销回款") || title.contains("报销退款") || title.contains("报销收入")
+            || note.contains("报销回款") || note.contains("报销退款") || note.contains("报销收入")
     }
 
     private static func matchesOriginalExpense(

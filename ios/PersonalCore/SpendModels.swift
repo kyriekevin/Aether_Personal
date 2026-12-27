@@ -122,6 +122,18 @@ public enum SpendMoney {
     }
 }
 
+// MARK: - Typed Source Entry Key
+
+public struct SpendSourceEntryKey: Hashable, Sendable, Equatable {
+    public let sourceId: String
+    public let entryId: String
+
+    public init(sourceId: String, entryId: String) {
+        self.sourceId = sourceId
+        self.entryId = entryId
+    }
+}
+
 // MARK: - Candidate Link Persistence Models
 
 public enum SpendCandidateLinkState: String, Sendable, Equatable, Hashable {
@@ -156,6 +168,11 @@ public struct SpendCandidateLink: Identifiable, Sendable, Equatable, Hashable {
 
     public var isLinked: Bool {
         state == .linked && sourceId != nil && sourceEntryId != nil
+    }
+
+    public var sourceKey: SpendSourceEntryKey? {
+        guard isLinked, let sourceId, let sourceEntryId else { return nil }
+        return SpendSourceEntryKey(sourceId: sourceId, entryId: sourceEntryId)
     }
 }
 
@@ -216,20 +233,22 @@ public enum SpendRowClassification: String, Sendable, Equatable, Hashable, CaseI
         }
     }
 
-    public var shortBadgeTitle: String {
+    public var systemImage: String {
+        systemImage(isLinked: false)
+    }
+
+    public func systemImage(isLinked: Bool) -> String {
         switch self {
         case .includedActual:
-            return "计入实际"
+            return isLinked ? "link.circle.fill" : "checkmark.circle.fill"
+        case .reimbursementDeltaIncluded, .reimbursementRefundIncluded:
+            return "arrow.left.arrow.right.circle.fill"
         case .reimbursableOriginalExcluded:
-            return "报销原单剔除"
-        case .reimbursementDeltaIncluded:
-            return "报销差额计入"
-        case .reimbursementRefundIncluded:
-            return "报销回款计入"
+            return "minus.circle.fill"
         case .needsReviewAnomaly:
-            return "需核对异常"
+            return "exclamationmark.triangle.fill"
         case .excludedNonActual:
-            return "已排除"
+            return "slash.circle.fill"
         }
     }
 }
@@ -245,18 +264,14 @@ public enum SpendAnomalyKind: String, Sendable, Equatable, Hashable {
 
 public enum SpendExclusionKind: String, Sendable, Equatable, Hashable {
     case voided = "voided"
-    case unverified = "unverified"
     case otherPayer = "other_payer"
     case unoccurredPlan = "unoccurred_plan"
     case reimbursableOriginal = "reimbursable_original"
 }
 
 public struct SpendAuditRow: Identifiable, Sendable, Equatable, Hashable {
-    public var id: String { "\(sourceId)|\(entryId)" }
-    public let sourceId: String
-    public let entryId: String
-    public let sourceInstance: String
-    public let spaceId: String
+    public var id: String { "\(provenance.sourceId)|\(provenance.entryId)" }
+    public let provenance: SpaceProvenance
     public let spaceName: String
     public let title: String
     public let category: String
@@ -274,14 +289,9 @@ public struct SpendAuditRow: Identifiable, Sendable, Equatable, Hashable {
     public let evidenceRef: String?
     public let linkedCandidateId: UUID?
     public let linkedCandidateSummary: String?
-    public let linkedCandidateAmountCents: Int?
-    public let observedAt: String
 
     public init(
-        sourceId: String,
-        entryId: String,
-        sourceInstance: String,
-        spaceId: String,
+        provenance: SpaceProvenance,
         spaceName: String,
         title: String,
         category: String,
@@ -298,14 +308,9 @@ public struct SpendAuditRow: Identifiable, Sendable, Equatable, Hashable {
         originalExpenseId: String? = nil,
         evidenceRef: String? = nil,
         linkedCandidateId: UUID? = nil,
-        linkedCandidateSummary: String? = nil,
-        linkedCandidateAmountCents: Int? = nil,
-        observedAt: String
+        linkedCandidateSummary: String? = nil
     ) {
-        self.sourceId = sourceId
-        self.entryId = entryId
-        self.sourceInstance = sourceInstance
-        self.spaceId = spaceId
+        self.provenance = provenance
         self.spaceName = spaceName
         self.title = title
         self.category = category
@@ -323,17 +328,23 @@ public struct SpendAuditRow: Identifiable, Sendable, Equatable, Hashable {
         self.evidenceRef = evidenceRef
         self.linkedCandidateId = linkedCandidateId
         self.linkedCandidateSummary = linkedCandidateSummary
-        self.linkedCandidateAmountCents = linkedCandidateAmountCents
-        self.observedAt = observedAt
+    }
+
+    public var sourceId: String { provenance.sourceId }
+    public var entryId: String { provenance.entryId }
+    public var sourceInstance: String { provenance.sourceInstance }
+    public var spaceId: String { provenance.spaceId }
+    public var observedAt: String { provenance.observedAt }
+    public var sourceKey: SpendSourceEntryKey {
+        SpendSourceEntryKey(sourceId: provenance.sourceId, entryId: provenance.entryId)
     }
 
     public var isIncludedInActual: Bool { classification.isIncludedInActual }
-    public var isNeedsReview: Bool { anomalyKind != nil || classification == .needsReviewAnomaly }
+    public var isNeedsReview: Bool { classification == .needsReviewAnomaly }
     public var isExcluded: Bool {
-        classification == .reimbursableOriginalExcluded
-            || classification == .excludedNonActual
-            || exclusionKind != nil
+        classification == .reimbursableOriginalExcluded || classification == .excludedNonActual
     }
+    public var isLinkableActual: Bool { classification == .includedActual }
     public var isReimbursementAdjustment: Bool {
         classification == .reimbursementDeltaIncluded || classification == .reimbursementRefundIncluded
     }
@@ -342,13 +353,10 @@ public struct SpendAuditRow: Identifiable, Sendable, Equatable, Hashable {
         SpendMoney.format(cents: rawAmountCents, currency: currency)
     }
 
-    public var formattedEffectiveAmount: String {
-        SpendMoney.format(cents: effectiveAmountCents, currency: currency)
-    }
-
     public var provenanceLine: String {
         let dayText = date?.isoString ?? "无日期"
-        return "\(sourceInstance) / \(spaceId) / \(entryId) · \(dayText) · \(category)"
+        let fpPrefix = String(provenance.fingerprint.prefix(8))
+        return "\(provenance.sourceInstance) · \(provenance.spaceId)/\(provenance.categoryKey)/\(provenance.entryId) · \(dayText) · 指纹 \(fpPrefix) · 采集 \(provenance.observedAt)"
     }
 }
 
@@ -403,7 +411,7 @@ public struct SpendBudgetRollup: Identifiable, Sendable, Equatable, Hashable {
     }
 }
 
-// MARK: - Coverage Window & Currency Summary
+// MARK: - Coverage Window, Day Group & Currency Summary
 
 public struct SpendCoverageWindow: Sendable, Equatable, Hashable {
     public let startDay: EventCalendarDay?
@@ -429,12 +437,16 @@ public struct SpendCoverageWindow: Sendable, Equatable, Hashable {
     /// Partial-coverage disclosure. Never claims a full month since imported snapshots cannot prove full-ledger coverage.
     public var disclosureText: String {
         guard let startDay, let endDay, distinctDayCount > 0 else {
+            if undatedRowCount > 0 {
+                return "共 \(undatedRowCount) 条无日期流水（缺时间单列，非完整月）"
+            }
             return "尚未导入带日期的消费流水（仅展示本机候选）"
         }
+        let undatedSuffix = undatedRowCount > 0 ? "，另含 \(undatedRowCount) 条无日期流水" : ""
         if startDay == endDay {
-            return "已导入范围：\(startDay.isoString)（共 1 天，非完整月）"
+            return "已导入范围：\(startDay.isoString)（共 1 天\(undatedSuffix)，非完整月）"
         }
-        return "已导入范围：\(startDay.isoString) 至 \(endDay.isoString)（共 \(distinctDayCount) 天，非完整月）"
+        return "已导入范围：\(startDay.isoString) 至 \(endDay.isoString)（共 \(distinctDayCount) 天\(undatedSuffix)，非完整月）"
     }
 
     public var incrementalBoundaryText: String {
@@ -443,6 +455,42 @@ public struct SpendCoverageWindow: Sendable, Equatable, Hashable {
             return "\(base)（含边界前历史条目）"
         }
         return base
+    }
+}
+
+public struct SpendDayGroup: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String { day?.isoString ?? "undated" }
+    public let day: EventCalendarDay?
+    public let currency: String
+    public let effectiveActualCents: Int
+    public let includedRowCount: Int
+    public let rows: [SpendAuditRow]
+
+    public init(
+        day: EventCalendarDay?,
+        currency: String,
+        effectiveActualCents: Int,
+        includedRowCount: Int,
+        rows: [SpendAuditRow]
+    ) {
+        self.day = day
+        self.currency = currency
+        self.effectiveActualCents = effectiveActualCents
+        self.includedRowCount = includedRowCount
+        self.rows = rows
+    }
+
+    public var isUndated: Bool { day == nil }
+
+    public var displayTitle: String {
+        if let day {
+            return "\(day.isoString)（周\(day.weekdayShort)）"
+        }
+        return "无日期"
+    }
+
+    public var formattedEffectiveActual: String {
+        SpendMoney.format(cents: effectiveActualCents, currency: currency)
     }
 }
 
@@ -456,6 +504,7 @@ public struct SpendCurrencySummary: Identifiable, Sendable, Equatable, Hashable 
     public let anomalyRowCount: Int
     public let unlinkedCandidateCents: Int
     public let unlinkedCandidateCount: Int
+    public let dayGroups: [SpendDayGroup]
     public let rows: [SpendAuditRow]
 
     public init(
@@ -467,6 +516,7 @@ public struct SpendCurrencySummary: Identifiable, Sendable, Equatable, Hashable 
         anomalyRowCount: Int,
         unlinkedCandidateCents: Int,
         unlinkedCandidateCount: Int,
+        dayGroups: [SpendDayGroup] = [],
         rows: [SpendAuditRow]
     ) {
         self.currency = currency
@@ -477,6 +527,7 @@ public struct SpendCurrencySummary: Identifiable, Sendable, Equatable, Hashable 
         self.anomalyRowCount = anomalyRowCount
         self.unlinkedCandidateCents = unlinkedCandidateCents
         self.unlinkedCandidateCount = unlinkedCandidateCount
+        self.dayGroups = dayGroups
         self.rows = rows
     }
 

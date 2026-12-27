@@ -15,8 +15,6 @@ public final class SpendViewModel {
     public var expandedCurrencies: Set<String> = []
     public private(set) var errorMessage: String?
     public private(set) var noticeMessage: String?
-    /// True once `reload()` has read from SQLite at least once.
-    public private(set) var hasLoadedOnce = false
 
     private var cachedSourceEntries: [SpendSourceEntryRecord] = []
     private var cachedLocalEntries: [TimelineEntry] = []
@@ -40,16 +38,12 @@ public final class SpendViewModel {
 
     @discardableResult
     public func reload(applying newFilter: SpendFilterCriteria? = nil) -> Bool {
-        guard let activeStore = ensureStore() else {
-            errorMessage = "无法打开本机消费核对档案，请重试"
-            return false
-        }
+        guard let activeStore = requireStore() else { return false }
         do {
             cachedSourceEntries = try activeStore.fetchSpendSourceEntries()
             cachedLocalEntries = try activeStore.fetchEntries()
             cachedLocalResults = try activeStore.fetchAllLocalResults()
             cachedLinks = try activeStore.fetchSpendCandidateLinks()
-            hasLoadedOnce = true
             errorMessage = nil
             if let newFilter {
                 isBatchUpdatingFilter = true
@@ -94,21 +88,20 @@ public final class SpendViewModel {
         filter = SpendFilterCriteria()
     }
 
-    /// Eligible source rows that a local candidate can be manually linked to (same currency,
-    /// not already linked to a different local candidate). Never auto-selects by amount.
+    /// Eligible source rows that a local candidate can be manually linked to:
+    /// same currency, verified included actual (NOT void/other-payer/plan/reimbursement/anomaly),
+    /// and not already linked to a different local candidate. Never auto-selects by amount.
     public func linkableSourceRows(for candidate: SpendLocalCandidate) -> [SpendAuditRow] {
         snapshot.allRows.filter { row in
             row.currency == candidate.currency
+                && row.isLinkableActual
                 && (row.linkedCandidateId == nil || row.linkedCandidateId == candidate.id)
         }
     }
 
     @discardableResult
     public func linkCandidate(_ candidateId: UUID, to row: SpendAuditRow) -> Bool {
-        guard let activeStore = ensureStore() else {
-            errorMessage = "无法打开本机消费核对档案，请重试"
-            return false
-        }
+        guard let activeStore = requireStore() else { return false }
         do {
             _ = try activeStore.linkExpenseCandidate(
                 localResultId: candidateId,
@@ -135,10 +128,7 @@ public final class SpendViewModel {
 
     @discardableResult
     public func detachCandidate(_ candidateId: UUID) -> Bool {
-        guard let activeStore = ensureStore() else {
-            errorMessage = "无法打开本机消费核对档案，请重试"
-            return false
-        }
+        guard let activeStore = requireStore() else { return false }
         do {
             _ = try activeStore.detachExpenseCandidate(localResultId: candidateId)
             errorMessage = nil
@@ -166,16 +156,20 @@ public final class SpendViewModel {
         )
     }
 
-    private func ensureStore() -> (any SpendStore)? {
+    private func requireStore() -> (any SpendStore)? {
         if let existing = store {
             return existing
         }
-        guard let storeFactory else { return nil }
+        guard let storeFactory else {
+            errorMessage = "无法打开本机消费核对档案，请重试"
+            return nil
+        }
         do {
             let opened = try storeFactory()
             store = opened
             return opened
         } catch {
+            errorMessage = "无法打开本机消费核对档案，请重试"
             return nil
         }
     }

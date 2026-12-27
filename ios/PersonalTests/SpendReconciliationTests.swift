@@ -966,9 +966,663 @@ final class SpendReconciliationTests: XCTestCase {
         )
 
         XCTAssertEqual(snapshot.coverage.disclosureText, "已导入范围：2026-12-25 至 2026-12-26（共 2 天，非完整月）")
-        XCTAssertEqual(snapshot.summary(forCurrency: "CNY")?.effectiveActualCents, 30_600)
+        let cny = try XCTUnwrap(snapshot.summary(forCurrency: "CNY"))
+        XCTAssertEqual(cny.effectiveActualCents, 30_600)
+        XCTAssertEqual(cny.dayGroups.map(\.id), ["2026-12-26", "2026-12-25"])
+        XCTAssertEqual(cny.dayGroups.first?.effectiveActualCents, 30_600)
+        XCTAssertEqual(cny.dayGroups.last?.effectiveActualCents, 0)
+        XCTAssertEqual(cny.includedRowCount + cny.anomalyRowCount + cny.excludedRowCount, cny.rows.count)
         XCTAssertEqual(snapshot.summary(forCurrency: "USD")?.effectiveActualCents, 1_250)
         XCTAssertEqual(snapshot.anomalies.count, 3)
         XCTAssertEqual(snapshot.budgetRollups.count, 1)
+
+        // Verify exp-no-voucher has status == "已核" without evidence_ref and is STILL flagged missingVoucher.
+        let noVoucherRow = try XCTUnwrap(cny.rows.first { $0.entryId == "exp-no-voucher" })
+        XCTAssertEqual(noVoucherRow.anomalyKind, .missingVoucher)
+        XCTAssertEqual(noVoucherRow.classification, .needsReviewAnomaly)
+        XCTAssertFalse(noVoucherRow.isExcluded)
+    }
+
+    // MARK: - Review Finding Fixes: Day Groups, Undated Disclosure, Kapi Rules, Strict Evidence, Eligibility & Filter Consistency
+
+    func testPerDayBreakdownUndatedSeparationAndUndatedOnlyCoverageDisclosure() throws {
+        let store = try makeStore(name: "day-groups.sqlite")
+        let pkg = try makeFinancePackage(
+            expenseEntries: [
+                (
+                    id: "d-25",
+                    title: "昨日咖啡",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-25"),
+                        "amount": .int(28),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "evidence_ref": .string("kapi:25#1")
+                    ]
+                ),
+                (
+                    id: "d-26-a",
+                    title: "今日午饭",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(60),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "evidence_ref": .string("kapi:26#1")
+                    ]
+                ),
+                (
+                    id: "d-26-b",
+                    title: "今日地铁",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(8),
+                        "currency": .string("CNY"),
+                        "category": .string("交通"),
+                        "evidence_ref": .string("kapi:26#2")
+                    ]
+                ),
+                (
+                    id: "d-undated",
+                    title: "无日期支出",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "amount": .int(15),
+                        "currency": .string("CNY"),
+                        "category": .string("日用"),
+                        "evidence_ref": .string("kapi:undated#1")
+                    ]
+                )
+            ]
+        )
+        _ = try store.applyPackage(pkg)
+
+        let snapshot = SpendReconciliationEngine.reconcile(
+            sourceEntries: try store.fetchSpendSourceEntries(),
+            localEntries: [],
+            localResults: [],
+            links: []
+        )
+
+        XCTAssertEqual(
+            snapshot.coverage.disclosureText,
+            "已导入范围：2026-12-25 至 2026-12-26（共 2 天，另含 1 条无日期流水，非完整月）"
+        )
+        let cny = try XCTUnwrap(snapshot.summary(forCurrency: "CNY"))
+        XCTAssertEqual(cny.dayGroups.map(\.id), ["2026-12-26", "2026-12-25", "undated"])
+        XCTAssertEqual(cny.dayGroups[0].effectiveActualCents, 6_800)
+        XCTAssertEqual(cny.dayGroups[0].includedRowCount, 2)
+        XCTAssertEqual(cny.dayGroups[1].effectiveActualCents, 2_800)
+        XCTAssertEqual(cny.dayGroups[2].isUndated, true)
+        XCTAssertEqual(cny.dayGroups[2].displayTitle, "无日期")
+        XCTAssertEqual(cny.dayGroups[2].effectiveActualCents, 1_500)
+
+        // Undated-only snapshot must NOT claim no rows were imported.
+        let undatedOnlyStore = try makeStore(name: "undated-only.sqlite")
+        let undatedPkg = try makeFinancePackage(
+            expenseEntries: [
+                (
+                    id: "u-1",
+                    title: "缺日期条目A",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "amount": .int(20),
+                        "currency": .string("CNY"),
+                        "category": .string("日用"),
+                        "evidence_ref": .string("kapi:u1")
+                    ]
+                ),
+                (
+                    id: "u-2",
+                    title: "缺日期条目B",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "amount": .int(30),
+                        "currency": .string("CNY"),
+                        "category": .string("日用"),
+                        "evidence_ref": .string("kapi:u2")
+                    ]
+                )
+            ]
+        )
+        _ = try undatedOnlyStore.applyPackage(undatedPkg)
+        let undatedSnapshot = SpendReconciliationEngine.reconcile(
+            sourceEntries: try undatedOnlyStore.fetchSpendSourceEntries(),
+            localEntries: [],
+            localResults: [],
+            links: []
+        )
+        XCTAssertEqual(undatedSnapshot.coverage.distinctDayCount, 0)
+        XCTAssertEqual(undatedSnapshot.coverage.undatedRowCount, 2)
+        XCTAssertEqual(
+            undatedSnapshot.coverage.disclosureText,
+            "共 2 条无日期流水（缺时间单列，非完整月）"
+        )
+    }
+
+    func testKapiReimbursementRules_KnownOriginalTagsStandaloneRefundMerchantRefundAndUnmatchedDiffOverage() throws {
+        let store = try makeStore(name: "kapi-rules.sqlite")
+        let pkg = try makeFinancePackage(
+            expenseEntries: [
+                // 1. Known original tags: 待报销, 全部报销, 已全额报销 (all excluded, zero unknown-tag anomalies)
+                (
+                    id: "orig-pending",
+                    title: "待报销机票",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-24"),
+                        "amount": .int(800),
+                        "currency": .string("CNY"),
+                        "category": .string("差旅"),
+                        "tags": .array([.string("待报销")]),
+                        "evidence_ref": .string("kapi:24#1")
+                    ]
+                ),
+                (
+                    id: "orig-all",
+                    title: "全部报销酒店",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-24"),
+                        "amount": .int(600),
+                        "currency": .string("CNY"),
+                        "category": .string("差旅"),
+                        "tags": .array([.string("全部报销")]),
+                        "evidence_ref": .string("kapi:24#2")
+                    ]
+                ),
+                (
+                    id: "orig-full-done",
+                    title: "已全额报销打车",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-24"),
+                        "amount": .int(120),
+                        "currency": .string("CNY"),
+                        "category": .string("交通"),
+                        "tags": .array([.string("已全额报销")]),
+                        "evidence_ref": .string("kapi:24#3")
+                    ]
+                ),
+                // 2. Standalone explicit 报销回款 on a later day with NO same-day original -> deducts from actuals
+                (
+                    id: "refund-crossday-neg",
+                    title: "报销回款",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(-40),
+                        "currency": .string("CNY"),
+                        "category": .string("差旅"),
+                        "tags": .array([.string("报销回款")]),
+                        "evidence_ref": .string("kapi:26#ref1")
+                    ]
+                ),
+                // Positive-entered explicit 报销回款 preserves rawAmountCents (+15) while effectiveAmountCents is -15
+                (
+                    id: "refund-crossday-pos-raw",
+                    title: "报销回款（正数录入）",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(15),
+                        "currency": .string("CNY"),
+                        "category": .string("差旅"),
+                        "reimbursement_role": .string("reimbursement_refund"),
+                        "evidence_ref": .string("kapi:26#ref2")
+                    ]
+                ),
+                // 3. Ordinary verified negative merchant refund (NO reimbursement tag/role) -> includedActual, deducts normally
+                (
+                    id: "merchant-base",
+                    title: "超市采购",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(200),
+                        "currency": .string("CNY"),
+                        "category": .string("日用"),
+                        "evidence_ref": .string("kapi:26#buy")
+                    ]
+                ),
+                (
+                    id: "merchant-refund",
+                    title: "商家退货退款",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(-25),
+                        "currency": .string("CNY"),
+                        "category": .string("日用"),
+                        "evidence_ref": .string("kapi:26#ret")
+                    ]
+                ),
+                // 4. Unmatched cross-day 报销差额 & 报销溢额 -> flagged .crossDayMissingOriginal
+                (
+                    id: "orphan-diff",
+                    title: "报销差额",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-25"),
+                        "amount": .int(30),
+                        "currency": .string("CNY"),
+                        "category": .string("差旅"),
+                        "reimbursement_role": .string("reimbursement_diff"),
+                        "evidence_ref": .string("kapi:25#diff")
+                    ]
+                ),
+                (
+                    id: "orphan-overage",
+                    title: "报销溢额",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-25"),
+                        "amount": .int(-12),
+                        "currency": .string("CNY"),
+                        "category": .string("差旅"),
+                        "reimbursement_role": .string("reimbursement_overage"),
+                        "evidence_ref": .string("kapi:25#over")
+                    ]
+                )
+            ]
+        )
+        _ = try store.applyPackage(pkg)
+
+        let snapshot = SpendReconciliationEngine.reconcile(
+            sourceEntries: try store.fetchSpendSourceEntries(),
+            localEntries: [],
+            localResults: [],
+            links: []
+        )
+
+        let cny = try XCTUnwrap(snapshot.summary(forCurrency: "CNY"))
+        let byId = Dictionary(uniqueKeysWithValues: cny.rows.map { ($0.entryId, $0) })
+
+        // 1. All 3 Kapi original tags recognized and excluded (no unknown tag anomaly)
+        XCTAssertEqual(byId["orig-pending"]?.classification, .reimbursableOriginalExcluded)
+        XCTAssertEqual(byId["orig-all"]?.classification, .reimbursableOriginalExcluded)
+        XCTAssertEqual(byId["orig-full-done"]?.classification, .reimbursableOriginalExcluded)
+
+        // 2. Standalone cross-day 报销回款 deducts cleanly and preserves rawAmountCents
+        XCTAssertEqual(byId["refund-crossday-neg"]?.classification, .reimbursementRefundIncluded)
+        XCTAssertEqual(byId["refund-crossday-neg"]?.rawAmountCents, -4_000)
+        XCTAssertEqual(byId["refund-crossday-neg"]?.effectiveAmountCents, -4_000)
+
+        XCTAssertEqual(byId["refund-crossday-pos-raw"]?.classification, .reimbursementRefundIncluded)
+        XCTAssertEqual(byId["refund-crossday-pos-raw"]?.rawAmountCents, 1_500)
+        XCTAssertEqual(byId["refund-crossday-pos-raw"]?.effectiveAmountCents, -1_500)
+
+        // 3. Ordinary negative merchant refund stays includedActual (NOT misclassified as reimbursement refund)
+        XCTAssertEqual(byId["merchant-refund"]?.classification, .includedActual)
+        XCTAssertEqual(byId["merchant-refund"]?.rawAmountCents, -2_500)
+        XCTAssertEqual(byId["merchant-refund"]?.effectiveAmountCents, -2_500)
+        XCTAssertNil(byId["merchant-refund"]?.anomalyKind)
+
+        // 4. Unmatched cross-day diff and overage remain flagged .crossDayMissingOriginal
+        XCTAssertEqual(byId["orphan-diff"]?.anomalyKind, .crossDayMissingOriginal)
+        XCTAssertEqual(byId["orphan-overage"]?.anomalyKind, .crossDayMissingOriginal)
+        XCTAssertEqual(snapshot.anomalies.count, 2)
+
+        // Effective actual = 200 - 25 (merchant) - 40 - 15 (standalone refunds) = ¥120.00 (12_000 cents)
+        XCTAssertEqual(cny.effectiveActualCents, 12_000)
+        // Mutually exclusive count invariant
+        XCTAssertEqual(cny.includedRowCount + cny.anomalyRowCount + cny.excludedRowCount, cny.rows.count)
+        XCTAssertEqual(cny.includedRowCount, 4)
+        XCTAssertEqual(cny.anomalyRowCount, 2)
+        XCTAssertEqual(cny.excludedRowCount, 3)
+    }
+
+    func testStrictRawEvidenceCheckRejectsBareVerifiedStatusWithoutVoucher() throws {
+        let store = try makeStore(name: "strict-evidence.sqlite")
+        let pkg = try makeFinancePackage(
+            expenseEntries: [
+                (
+                    id: "bare-yihe",
+                    title: "无凭证已核状态",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(75),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "reconciliation_status": .string("verified")
+                    ]
+                ),
+                (
+                    id: "empty-voucher",
+                    title: "空凭证字符串",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(50),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "evidence_ref": .string("   ")
+                    ]
+                ),
+                (
+                    id: "valid-voucher",
+                    title: "有凭证消费",
+                    status: "done",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(42),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "voucher": .string("kapi:26#v1")
+                    ]
+                )
+            ]
+        )
+        _ = try store.applyPackage(pkg)
+
+        let snapshot = SpendReconciliationEngine.reconcile(
+            sourceEntries: try store.fetchSpendSourceEntries(),
+            localEntries: [],
+            localResults: [],
+            links: []
+        )
+
+        let cny = try XCTUnwrap(snapshot.summary(forCurrency: "CNY"))
+        XCTAssertEqual(cny.effectiveActualCents, 4_200)
+        XCTAssertEqual(cny.includedRowCount, 1)
+        XCTAssertEqual(cny.anomalyRowCount, 2)
+        XCTAssertEqual(cny.excludedRowCount, 0)
+        XCTAssertEqual(cny.includedRowCount + cny.anomalyRowCount + cny.excludedRowCount, cny.rows.count)
+
+        let byId = Dictionary(uniqueKeysWithValues: cny.rows.map { ($0.entryId, $0) })
+        XCTAssertEqual(byId["bare-yihe"]?.anomalyKind, .missingVoucher)
+        XCTAssertEqual(byId["empty-voucher"]?.anomalyKind, .missingVoucher)
+        XCTAssertEqual(byId["valid-voucher"]?.classification, .includedActual)
+        // Verify full SpaceProvenance is preserved on SpendAuditRow
+        let validRow = try XCTUnwrap(byId["valid-voucher"])
+        XCTAssertEqual(validRow.provenance.sourceInstance, "spaces-mcp/0.8.0/kapi-synth")
+        XCTAssertEqual(validRow.provenance.spaceId, "finance")
+        XCTAssertEqual(validRow.provenance.categoryKey, "expense")
+        XCTAssertEqual(validRow.provenance.entryId, "valid-voucher")
+        XCTAssertFalse(validRow.provenance.fingerprint.isEmpty)
+        XCTAssertEqual(validRow.provenance.observedAt, "2026-12-26T04:34:00Z")
+        XCTAssertTrue(validRow.provenanceLine.contains(String(validRow.provenance.fingerprint.prefix(8))))
+    }
+
+    func testCandidateLinkingRestrictedToSameCurrencyEligibleActualsInViewModelAndStore() async throws {
+        let store = try makeStore(name: "link-eligibility.sqlite")
+        let pkg = try makeFinancePackage(
+            expenseEntries: [
+                (
+                    id: "eligible-cny",
+                    title: "可关联午饭",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(286),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "evidence_ref": .string("kapi:1")
+                    ]
+                ),
+                (
+                    id: "foreign-usd",
+                    title: "美元订阅",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(20),
+                        "currency": .string("USD"),
+                        "category": .string("软件"),
+                        "evidence_ref": .string("kapi:2")
+                    ]
+                ),
+                (
+                    id: "void-cny",
+                    title: "作废单",
+                    status: "作废",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(286),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "record_status": .string("void"),
+                        "evidence_ref": .string("kapi:3")
+                    ]
+                ),
+                (
+                    id: "other-payer-cny",
+                    title: "他付聚餐",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(286),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "payer": .string("朋友"),
+                        "evidence_ref": .string("kapi:4")
+                    ]
+                ),
+                (
+                    id: "plan-cny",
+                    title: "未发生计划",
+                    status: "计划",
+                    phase: "plan",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(286),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "record_status": .string("unoccurred_plan")
+                    ]
+                ),
+                (
+                    id: "reimb-orig-cny",
+                    title: "报销原单",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(286),
+                        "currency": .string("CNY"),
+                        "category": .string("差旅"),
+                        "tags": .array([.string("部分报销")]),
+                        "evidence_ref": .string("kapi:5")
+                    ]
+                ),
+                (
+                    id: "no-voucher-cny",
+                    title: "缺凭证消费",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(286),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮")
+                    ]
+                )
+            ]
+        )
+        _ = try store.applyPackage(pkg)
+
+        let candidate = try confirmExpenseCandidate(
+            in: store,
+            rawText: "午饭 286",
+            amountCents: 28_600,
+            key: "elig"
+        )
+
+        // ViewModel linkableSourceRows MUST return ONLY eligible-cny!
+        let vm = await MainActor.run { SpendViewModel(store: store) }
+        _ = await MainActor.run { vm.reload() }
+        let firstUnlinked = await MainActor.run { vm.snapshot.unlinkedCandidates.first }
+        let localCand = try XCTUnwrap(firstUnlinked)
+        let linkableIds = await MainActor.run { vm.linkableSourceRows(for: localCand).map(\.entryId) }
+        XCTAssertEqual(linkableIds, ["eligible-cny"])
+
+        // Store persistence boundary MUST reject every non-eligible / mismatched-currency row!
+        for rejectedId in ["foreign-usd", "void-cny", "other-payer-cny", "plan-cny", "reimb-orig-cny", "no-voucher-cny"] {
+            XCTAssertThrowsError(
+                try store.linkExpenseCandidate(
+                    localResultId: candidate.id,
+                    sourceId: pkg.sourceId,
+                    sourceEntryId: rejectedId
+                ),
+                "Store must reject linking candidate to ineligible row \(rejectedId)"
+            ) { error in
+                guard case TimelineStoreError.invalidSpendLink = error else {
+                    return XCTFail("Expected invalidSpendLink for \(rejectedId), got \(error)")
+                }
+            }
+        }
+
+        // Eligible same-currency actual succeeds.
+        let link = try store.linkExpenseCandidate(
+            localResultId: candidate.id,
+            sourceId: pkg.sourceId,
+            sourceEntryId: "eligible-cny"
+        )
+        XCTAssertEqual(link.state, .linked)
+    }
+
+    func testFiltersApplyConsistentlyAcrossSummariesCandidatesAnomaliesAndBudgetRollups() throws {
+        let store = try makeStore(name: "filter-consistency.sqlite")
+        let pkg = try makeFinancePackage(
+            expenseEntries: [
+                (
+                    id: "cny-dining",
+                    title: "午餐",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(100),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "evidence_ref": .string("kapi:1")
+                    ]
+                ),
+                (
+                    id: "cny-anomaly",
+                    title: "缺凭证交通",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(45),
+                        "currency": .string("CNY"),
+                        "category": .string("交通")
+                    ]
+                ),
+                (
+                    id: "usd-soft",
+                    title: "云工具",
+                    status: "已核",
+                    phase: "done",
+                    values: [
+                        "date": .string("2026-12-26"),
+                        "amount": .int(10),
+                        "currency": .string("USD"),
+                        "category": .string("软件"),
+                        "evidence_ref": .string("kapi:2")
+                    ]
+                )
+            ],
+            budgetEntries: [
+                (
+                    id: "bud-cny-dining",
+                    title: "餐饮预算",
+                    status: "active",
+                    phase: "doing",
+                    values: [
+                        "category": .string("餐饮"),
+                        "spent": .int(100),
+                        "currency": .string("CNY")
+                    ]
+                ),
+                (
+                    id: "bud-usd-soft",
+                    title: "软件预算",
+                    status: "active",
+                    phase: "doing",
+                    values: [
+                        "category": .string("软件"),
+                        "spent": .int(10),
+                        "currency": .string("USD")
+                    ]
+                )
+            ]
+        )
+        _ = try store.applyPackage(pkg)
+
+        let linkedCand = try confirmExpenseCandidate(in: store, rawText: "午餐 100", amountCents: 10_000, key: "fc-1")
+        _ = try confirmExpenseCandidate(in: store, rawText: "待核对咖啡 35", amountCents: 3_500, key: "fc-2")
+        _ = try store.linkExpenseCandidate(localResultId: linkedCand.id, sourceId: pkg.sourceId, sourceEntryId: "cny-dining")
+
+        let sourceEntries = try store.fetchSpendSourceEntries()
+        let localEntries = try store.fetchEntries()
+        let localResults = try store.fetchAllLocalResults()
+        let links = try store.fetchSpendCandidateLinks()
+
+        // Filter to USD: only USD summary, USD rollup; zero CNY anomalies/candidates!
+        let usdOnly = SpendReconciliationEngine.reconcile(
+            sourceEntries: sourceEntries,
+            localEntries: localEntries,
+            localResults: localResults,
+            links: links,
+            filter: SpendFilterCriteria(currency: "USD")
+        )
+        XCTAssertEqual(usdOnly.currencySummaries.map(\.currency), ["USD"])
+        XCTAssertEqual(usdOnly.budgetRollups.map(\.entryId), ["bud-usd-soft"])
+        XCTAssertTrue(usdOnly.anomalies.isEmpty)
+        XCTAssertTrue(usdOnly.unlinkedCandidates.isEmpty)
+        XCTAssertTrue(usdOnly.linkedCandidates.isEmpty)
+
+        // Filter to category "餐饮": keeps linked lunch candidate & dining rollup, hides 交通 anomaly and unlinked candidate.
+        let diningOnly = SpendReconciliationEngine.reconcile(
+            sourceEntries: sourceEntries,
+            localEntries: localEntries,
+            localResults: localResults,
+            links: links,
+            filter: SpendFilterCriteria(category: "餐饮")
+        )
+        XCTAssertEqual(diningOnly.budgetRollups.map(\.entryId), ["bud-cny-dining"])
+        XCTAssertTrue(diningOnly.anomalies.isEmpty)
+        XCTAssertEqual(diningOnly.linkedCandidates.count, 1)
+        XCTAssertTrue(diningOnly.unlinkedCandidates.isEmpty)
+
+        // Filter to status .includedActual: hides anomalies and unlinked candidates, keeps linked actual candidate.
+        let includedOnly = SpendReconciliationEngine.reconcile(
+            sourceEntries: sourceEntries,
+            localEntries: localEntries,
+            localResults: localResults,
+            links: links,
+            filter: SpendFilterCriteria(status: .includedActual)
+        )
+        XCTAssertTrue(includedOnly.anomalies.isEmpty)
+        XCTAssertTrue(includedOnly.unlinkedCandidates.isEmpty)
+        XCTAssertEqual(includedOnly.linkedCandidates.count, 1)
     }
 }

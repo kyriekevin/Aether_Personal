@@ -70,12 +70,7 @@ struct SpendScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("spend.coverage.boundary")
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .spendSectionCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("spend.coverage.card")
     }
@@ -115,17 +110,12 @@ struct SpendScreen: View {
 
     private var filterSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("筛选状态")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+            filterChipGroup(title: "筛选状态") {
                 ForEach(SpendStatusFilter.allCases) { status in
-                    let selected = viewModel.filter.status == status
                     filterChip(
                         title: status.title,
                         systemImage: status.systemImage,
-                        isSelected: selected,
+                        isSelected: viewModel.filter.status == status,
                         identifier: "spend.filter.status.\(status.rawValue)"
                     ) {
                         viewModel.setStatusFilter(status)
@@ -134,10 +124,7 @@ struct SpendScreen: View {
             }
 
             if viewModel.snapshot.availableCurrencies.count > 1 {
-                Text("按币种（绝不混币相加）")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                filterChipGroup(title: "按币种（绝不混币相加）") {
                     filterChip(
                         title: "全部币种",
                         systemImage: "banknote",
@@ -160,10 +147,7 @@ struct SpendScreen: View {
             }
 
             if !viewModel.snapshot.availableCategories.isEmpty {
-                Text("按原分类")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                filterChipGroup(title: "按原分类") {
                     filterChip(
                         title: "全部分类",
                         systemImage: "tag",
@@ -185,14 +169,23 @@ struct SpendScreen: View {
                 }
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .spendSectionCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("spend.filter.section")
+    }
+
+    private func filterChipGroup<Content: View>(
+        title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+            WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                content()
+            }
+        }
     }
 
     private func filterChip(
@@ -238,12 +231,7 @@ struct SpendScreen: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
+            .spendSectionCard()
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("spend.emptyState")
         } else {
@@ -299,34 +287,61 @@ struct SpendScreen: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("spend.currency.toggle.\(summary.currency)")
             .accessibilityValue(isExpanded ? "已展开" : "已收起")
-            .accessibilityHint("轻点展开或收起该币种逐笔来源明细与纳入理由")
+            .accessibilityHint("轻点展开或收起该币种按日分列的来源明细与纳入理由")
 
             if isExpanded {
                 Divider()
-                if summary.rows.isEmpty {
+                if summary.dayGroups.isEmpty {
                     Text("该币种当前筛选条件下无来源明细")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } else {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(summary.rows) { row in
-                            auditRowView(row)
-                            if row.id != summary.rows.last?.id {
-                                Divider()
-                            }
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        ForEach(summary.dayGroups) { group in
+                            dayGroupSection(group, currency: summary.currency)
                         }
                     }
                 }
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .spendSectionCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("spend.currency.card.\(summary.currency)")
+    }
+
+    private func dayGroupSection(_ group: SpendDayGroup, currency: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            AdaptiveRow(horizontalAlignment: .firstTextBaseline, horizontalSpacing: 8, verticalSpacing: 4) {
+                Label(
+                    group.isUndated ? "无日期（缺时间单列）" : group.displayTitle,
+                    systemImage: group.isUndated ? "calendar.badge.exclamationmark" : "calendar"
+                )
+                .font(.footnote.weight(.semibold).monospacedDigit())
+                .foregroundStyle(group.isUndated ? Color(.systemOrange) : Color.primary)
+            } trailing: {
+                Text("日小计 \(group.formattedEffectiveActual) · 计入 \(group.includedRowCount) 笔")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(group.isUndated ? Color(.systemOrange).opacity(0.10) : Color(.tertiarySystemGroupedBackground))
+            )
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("spend.dayGroup.header.\(currency).\(group.id)")
+
+            ForEach(group.rows) { row in
+                auditRowView(row)
+                if row.id != group.rows.last?.id {
+                    Divider()
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("spend.dayGroup.\(currency).\(group.id)")
     }
 
     private func auditRowView(_ row: SpendAuditRow) -> some View {
@@ -350,15 +365,22 @@ struct SpendScreen: View {
                         Text("不计入实际")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
+                    } else if row.effectiveAmountCents != row.rawAmountCents {
+                        Text("计入 \(SpendMoney.format(cents: row.effectiveAmountCents, currency: row.currency))")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.indigo)
                     }
                 }
             }
 
-            Label(row.reasonText, systemImage: iconName(for: row))
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(row.isNeedsReview ? Color(.systemOrange) : (row.isIncludedInActual ? Color.indigo : Color.secondary))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("spend.audit.reason.\(row.entryId)")
+            Label(
+                row.reasonText,
+                systemImage: row.classification.systemImage(isLinked: row.linkedCandidateId != nil)
+            )
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(row.isNeedsReview ? Color(.systemOrange) : (row.isIncludedInActual ? Color.indigo : Color.secondary))
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("spend.audit.reason.\(row.entryId)")
 
             if let linkedSummary = row.linkedCandidateSummary {
                 Label("已关联本机候选：\(linkedSummary)（不重复加总）", systemImage: "link.circle.fill")
@@ -378,21 +400,6 @@ struct SpendScreen: View {
         .padding(.vertical, 2)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("spend.audit.row.\(row.entryId)")
-    }
-
-    private func iconName(for row: SpendAuditRow) -> String {
-        switch row.classification {
-        case .includedActual:
-            return row.linkedCandidateId != nil ? "link.circle.fill" : "checkmark.circle.fill"
-        case .reimbursementDeltaIncluded, .reimbursementRefundIncluded:
-            return "arrow.left.arrow.right.circle.fill"
-        case .reimbursableOriginalExcluded:
-            return "minus.circle.fill"
-        case .needsReviewAnomaly:
-            return "exclamationmark.triangle.fill"
-        case .excludedNonActual:
-            return "slash.circle.fill"
-        }
     }
 
     private var candidatesSection: some View {
@@ -501,12 +508,7 @@ struct SpendScreen: View {
                 .accessibilityIdentifier("spend.candidate.linkedCard")
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .spendSectionCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("spend.candidates.section")
     }
@@ -563,12 +565,7 @@ struct SpendScreen: View {
                 }
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .spendSectionCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("spend.anomalies.section")
     }
@@ -579,7 +576,7 @@ struct SpendScreen: View {
             Label("预算参考汇总（仅比较，不叠加）", systemImage: "chart.bar.doc.horizontal")
                 .font(.headline)
 
-            Text("以下为来源自带的分类预算 rollup，仅作参考对照，绝不加总进上方有效实际支出。")
+            Text("以下为来源预算自动统计，仅作参考对照，绝不加总进上方有效实际支出。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -595,23 +592,25 @@ struct SpendScreen: View {
                         AdaptiveRow(horizontalAlignment: .firstTextBaseline, horizontalSpacing: 8, verticalSpacing: 2) {
                             Text("\(rollup.title) · \(rollup.category)")
                                 .font(.subheadline.weight(.semibold))
+                                .fixedSize(horizontal: false, vertical: true)
                         } trailing: {
                             Text("已用 \(rollup.formattedSpent)")
                                 .font(.subheadline.weight(.semibold).monospacedDigit())
                         }
-                        HStack(spacing: 12) {
-                            if let limitText = rollup.formattedLimit {
-                                Text("预算上限 \(limitText)")
+
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 4) {
+                                budgetRollupMetadata(rollup)
                             }
-                            if let txCount = rollup.txCount {
-                                Text("共 \(txCount) 笔")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        } else {
+                            WrappingRowLayout(horizontalSpacing: 12, verticalSpacing: 4) {
+                                budgetRollupMetadata(rollup)
                             }
-                            if let period = rollup.period {
-                                Text("周期 \(period)")
-                            }
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
                         }
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -624,14 +623,25 @@ struct SpendScreen: View {
                 }
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .spendSectionCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("spend.budget.section")
+    }
+
+    @ViewBuilder
+    private func budgetRollupMetadata(_ rollup: SpendBudgetRollup) -> some View {
+        if let limitText = rollup.formattedLimit {
+            Text("预算上限 \(limitText)")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let txCount = rollup.txCount {
+            Text("共 \(txCount) 笔")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let period = rollup.period {
+            Text("周期 \(period)")
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // MARK: - Single Action Path for Release Perf Harness
@@ -654,81 +664,15 @@ struct SpendScreen: View {
     }
 }
 
-// MARK: - Manual 1-to-1 Source Picker Sheet
+// MARK: - Card Style Helper
 
-private struct SpendCandidateLinkSheet: View {
-    let candidate: SpendLocalCandidate
-    let sourceRows: [SpendAuditRow]
-    let onSelect: (SpendAuditRow) -> Void
-    let onCancel: () -> Void
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("待关联候选：\(candidate.entrySummary)")
-                            .font(.headline)
-                        Text("金额 \(candidate.formattedAmount) · 请按来源 ID 与明细手动确认 1 对 1 关联（不会按金额自动合并）")
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(Color(.secondarySystemGroupedBackground))
-                    )
-
-                    ForEach(sourceRows) { row in
-                        VStack(alignment: .leading, spacing: 8) {
-                            AdaptiveRow(horizontalAlignment: .firstTextBaseline, horizontalSpacing: 8, verticalSpacing: 4) {
-                                Text(row.title)
-                                    .font(.subheadline.weight(.semibold))
-                            } trailing: {
-                                Text(row.formattedRawAmount)
-                                    .font(.subheadline.weight(.bold).monospacedDigit())
-                            }
-                            Text(row.provenanceLine)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            Button {
-                                onSelect(row)
-                            } label: {
-                                Label("关联此来源条目", systemImage: "checkmark.circle.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.indigo)
-                            .accessibilityIdentifier("spend.linkPicker.row.\(row.entryId)")
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(Color(.secondarySystemGroupedBackground))
-                        )
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-            }
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle("选择来源支出")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") {
-                        onCancel()
-                    }
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("spend.linkPicker.cancel")
-                }
-            }
-        }
+private extension View {
+    func spendSectionCard() -> some View {
+        padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
     }
 }
