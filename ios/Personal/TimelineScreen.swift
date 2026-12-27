@@ -5,6 +5,7 @@ import PersonalCore
 struct TimelineScreen: View {
     /// At accessibility text sizes a day list up to this many rows renders eagerly so a freshly
     /// saved receipt below the tall header exists without lazy-scroll quirks; longer days stay lazy.
+    private static let eagerRowLimit = 12
     private static let eagerAccessibilityRowLimit = 60
 
     @Bindable var viewModel: TimelineViewModel
@@ -475,12 +476,15 @@ struct TimelineScreen: View {
         }
     }
 
-    /// Large lists stay lazy for memory and day-switch latency. At accessibility text sizes a short
-    /// day list renders eagerly so every row (including a freshly saved receipt below the tall
-    /// composer/calendar/actions) exists for VoiceOver and automation without scrolling quirks.
+    /// Large lists stay lazy for memory and day-switch latency. Short day lists render eagerly at
+    /// any text size so every row (including a freshly saved receipt below the composer/calendar/
+    /// review entry/actions) exists for VoiceOver and automation without scrolling quirks; at
+    /// accessibility text sizes the eager row limit is larger because rows are taller.
     @ViewBuilder
     private func entryList(_ list: [TimelineEntry]) -> some View {
-        if dynamicTypeSize.isAccessibilitySize && list.count <= Self.eagerAccessibilityRowLimit {
+        let rendersEagerly = list.count <= Self.eagerRowLimit
+            || (dynamicTypeSize.isAccessibilitySize && list.count <= Self.eagerAccessibilityRowLimit)
+        if rendersEagerly {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(list) { entryRow($0) }
             }
