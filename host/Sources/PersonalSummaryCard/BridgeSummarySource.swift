@@ -9,11 +9,9 @@ private final class ProcessBox: @unchecked Sendable {
 }
 
 public struct BridgeSummarySource: SummarySource {
-    public let timeoutSeconds: TimeInterval
+    private static let timeoutSeconds: TimeInterval = 4
 
-    public init(timeoutSeconds: TimeInterval = 4) {
-        self.timeoutSeconds = timeoutSeconds
-    }
+    public init() {}
 
     public func fetch(config: SummaryCardConfig, childHome: String) -> FetchOutcome {
         guard FileManager.default.isExecutableFile(atPath: config.bridgePath) else {
@@ -27,9 +25,6 @@ public struct BridgeSummarySource: SummarySource {
         }
         for pair in config.allowedPairs {
             arguments += ["--allow", pair.rawValue]
-        }
-        if !config.clock.isEmpty {
-            arguments += ["--clock", config.clock]
         }
 
         let process = Process()
@@ -58,7 +53,7 @@ public struct BridgeSummarySource: SummarySource {
                 box.process.terminate()
             }
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.timeoutSeconds, execute: timeoutItem)
 
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
         _ = errPipe.fileHandleForReading.readDataToEndOfFile()
@@ -100,6 +95,6 @@ public struct BridgeSummarySource: SummarySource {
                 count: countNumber.intValue
             ))
         }
-        return .snapshot(SummarySnapshot(categories: categories, observedAt: observedAt))
+        return .snapshot(SummarySnapshot(categories: categories, observedAt: ObservationTime(rawValue: observedAt)))
     }
 }

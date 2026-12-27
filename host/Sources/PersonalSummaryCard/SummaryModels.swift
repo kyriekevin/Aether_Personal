@@ -38,36 +38,82 @@ public struct CategorySummary: Equatable, Sendable {
         self.categoryName = categoryName
         self.count = count
     }
+
+    public var pair: SpaceCategoryPair {
+        SpaceCategoryPair(spaceId: spaceId, categoryKey: categoryKey)
+    }
+}
+
+/// Observation time shown on everyday surfaces as a friendly local date/time in the fixed
+/// timezone from PRODUCT.md (Asia/Shanghai); technical ISO values stay out of the UI.
+public struct ObservationTime: Equatable, Sendable {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var displayText: String {
+        guard let date = Self.parse(rawValue) else { return "时间未知" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? TimeZone(secondsFromGMT: 8 * 3600)
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date) + "（Asia/Shanghai）"
+    }
+
+    private static func parse(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        if let date = standard.date(from: trimmed) { return date }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: trimmed)
+    }
 }
 
 public struct SummarySnapshot: Equatable, Sendable {
     public let categories: [CategorySummary]
-    public let observedAt: String
+    public let observedAt: ObservationTime
 
-    public init(categories: [CategorySummary], observedAt: String) {
+    public init(categories: [CategorySummary], observedAt: ObservationTime) {
         self.categories = categories
         self.observedAt = observedAt
+    }
+
+    public func filtered(to allowed: Set<SpaceCategoryPair>) -> SummarySnapshot {
+        SummarySnapshot(
+            categories: categories.filter { allowed.contains($0.pair) },
+            observedAt: observedAt
+        )
     }
 }
 
 public struct SummaryCardConfig: Equatable, Sendable {
+    public enum Key {
+        public static let bridgePath = "bridge_path"
+        public static let spacesBin = "spaces_bin"
+        public static let dataDir = "data_dir"
+        public static let allow = "allow"
+    }
+
     public let bridgePath: String
     public let spacesBin: String
     public let dataDir: String
-    public let clock: String
     public let allowedPairs: [SpaceCategoryPair]
 
     public init(
         bridgePath: String,
         spacesBin: String,
         dataDir: String,
-        clock: String,
         allowedPairs: [SpaceCategoryPair]
     ) {
         self.bridgePath = bridgePath
         self.spacesBin = spacesBin
         self.dataDir = dataDir
-        self.clock = clock
         self.allowedPairs = allowedPairs
     }
 
@@ -82,7 +128,7 @@ public struct SummaryCardConfig: Equatable, Sendable {
             (raw[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        let allowRaw = value("allow")
+        let allowRaw = value(Key.allow)
         if allowRaw.isEmpty {
             return .noPermissions
         }
@@ -97,15 +143,14 @@ public struct SummaryCardConfig: Equatable, Sendable {
         }
         guard !pairs.isEmpty else { return .invalid }
 
-        let bridgePath = value("bridge_path")
-        let dataDir = value("data_dir")
+        let bridgePath = value(Key.bridgePath)
+        let dataDir = value(Key.dataDir)
         guard !bridgePath.isEmpty, !dataDir.isEmpty else { return .invalid }
 
         return .ready(SummaryCardConfig(
             bridgePath: bridgePath,
-            spacesBin: value("spaces_bin"),
+            spacesBin: value(Key.spacesBin),
             dataDir: dataDir,
-            clock: value("clock"),
             allowedPairs: pairs
         ))
     }

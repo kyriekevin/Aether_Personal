@@ -1,10 +1,15 @@
 import Foundation
 
 public final class SummaryService {
-    private let rawConfig: [String: String]
+    private var rawConfig: [String: String]
     private let extensionDataDir: String
     private let source: SummarySource
-    private var cached: SummarySnapshot?
+    private struct CachedSummary {
+        let snapshot: SummarySnapshot
+        let allowedPairs: Set<SpaceCategoryPair>
+    }
+
+    private var cached: CachedSummary?
 
     public init(rawConfig: [String: String], extensionDataDir: String, source: SummarySource) {
         self.rawConfig = rawConfig
@@ -12,12 +17,8 @@ public final class SummaryService {
         self.source = source
     }
 
-    public var hasCachedSummary: Bool {
-        cached != nil
-    }
-
-    public func clearCache() {
-        cached = nil
+    public func updateConfiguration(_ rawConfig: [String: String]) {
+        self.rawConfig = rawConfig
     }
 
     public func render(contribution: String) -> JSONValue {
@@ -32,18 +33,23 @@ public final class SummaryService {
             switch outcome {
             case .snapshot(let snapshot):
                 let allowed = Set(config.allowedPairs)
-                let filtered = snapshot.categories.filter { category in
-                    allowed.contains(SpaceCategoryPair(spaceId: category.spaceId, categoryKey: category.categoryKey))
-                }
-                let safeSnapshot = SummarySnapshot(categories: filtered, observedAt: snapshot.observedAt)
-                cached = safeSnapshot
+                let safeSnapshot = snapshot.filtered(to: allowed)
+                cached = CachedSummary(snapshot: safeSnapshot, allowedPairs: allowed)
                 return .fresh(safeSnapshot)
             case .permissionDenied:
                 cached = nil
                 return .permissionDenied
             case .unavailable:
+                let allowed = Set(config.allowedPairs)
                 if let cached {
-                    return .stale(cached)
+                    let filtered = cached.snapshot.filtered(to: allowed)
+                    if !filtered.categories.isEmpty {
+                        if cached.allowedPairs != allowed {
+                            self.cached = CachedSummary(snapshot: filtered, allowedPairs: allowed)
+                        }
+                        return .stale(filtered)
+                    }
+                    self.cached = nil
                 }
                 return .unavailable
             }

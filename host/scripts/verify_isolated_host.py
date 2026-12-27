@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import secrets
 import shutil
 import signal
@@ -69,6 +70,9 @@ class Verify:
             "PERSONA_HOME": str(self.root / "persona"),
             "PERSONA_LOCAL_NODE": "0",
             "PERSONA_LANG": "en",
+            "HTTP_PROXY": "http://127.0.0.1:9",
+            "HTTPS_PROXY": "http://127.0.0.1:9",
+            "NO_PROXY": "127.0.0.1,localhost",
         }
 
     def redact(self, text: str) -> str:
@@ -221,37 +225,7 @@ class Verify:
                    "isolated Persona hub health/features include extension_ui_slots")
 
     def prepare_fixture(self):
-        fixture = {
-            "format": 1,
-            "seq": 10,
-            "spaces": [{
-                "id": "s1",
-                "name": "合成账本",
-                "types": [
-                    {
-                        "key": "expense",
-                        "name": "支出",
-                        "props": [{"key": "amount", "name": "金额", "kind": "number"}],
-                        "flow": [{"name": "待核", "phase": "todo"}, {"name": "已核", "phase": "done"}],
-                    },
-                    {
-                        "key": "secret",
-                        "name": "隐私备忘",
-                        "props": [{"key": "body", "name": "内容", "kind": "text"}],
-                        "flow": [{"name": "草稿", "phase": "todo"}, {"name": "完成", "phase": "done"}],
-                    },
-                ],
-                "entities": [
-                    {"id": "e2", "type": "expense", "title": "午饭", "status": "已核", "values": {"amount": 286},
-                     "created": "2026-12-26T04:34:00Z", "updated": "2026-12-26T04:34:00Z"},
-                    {"id": "e3", "type": "expense", "title": "午饭", "status": "已核", "values": {"amount": 120},
-                     "created": "2026-12-26T04:35:00Z", "updated": "2026-12-26T04:35:00Z"},
-                    {"id": "e9", "type": "secret", "title": "无关分类绝密标题", "status": "完成",
-                     "values": {"body": "DO_NOT_LEAK"},
-                     "created": "2026-12-26T04:36:00Z", "updated": "2026-12-26T04:36:00Z"},
-                ],
-            }],
-        }
+        fixture = json.loads((SCRIPT_DIR / "synthetic_spaces_fixture.json").read_text(encoding="utf-8"))
         data_dir = self.root / "data"
         fixture_file = data_dir / "spaces.json"
         fixture_file.write_bytes(json.dumps(fixture, ensure_ascii=False, sort_keys=True).encode("utf-8"))
@@ -348,29 +322,54 @@ for line in sys.stdin:
             f"spaces_bin={self.spaces_copy}",
             f"data_dir={self.root / 'data'}",
             "allow=s1:expense",
-            "clock=2026-12-26T04:34:00Z",
         ], label="config-personal-summary")
-        # Supported owner switch: the default macOS extension sandbox denies writes to the
-        # bridge's Swift temporary directory (/var/folders, which Foundation uses regardless of
-        # TMPDIR). The owner may turn the sandbox off for this extension (documented CLI/admin
-        # choice); dev/unsandboxed process extensions are the supported local data handoff path.
+
+        def running_details():
+            st, data, _ = self.api("GET", "/api/v1/extensions/personal-summary/-/")
+            if st != 200 or not isinstance(data, dict):
+                return None
+            if data.get("enabled") is True and data.get("status") == "running" and not data.get("error"):
+                return data
+            return None
+        default_details = self.wait_for(running_details, timeout=40, message="personal-summary running before sandbox switch")
+        self.results["sandbox_default"] = default_details.get("sandbox")
+        st, default_card = self.render("summary-card", {"platform": "web", "ui_version": 10, "size": "compact"})
+        default_view = (default_card or {}).get("view", {})
+        default_text = self.view_text(default_view)
+        self.check("sandbox/stock-config-unavailable",
+                   st == 200 and self.view_values(default_view) == []
+                   and ("暂不可用" in default_text or "未授权" in default_text),
+                   f"stock sandbox config yields unavailable/stale without counts: status={st} values={self.view_values(default_view)} text={default_text[:160]}")
+
+        # Non-default owner switch: the stock macOS extension sandbox denies the PA-02 bridge's
+        # Swift temporary directory (/var/folders, which Foundation uses regardless of TMPDIR).
         self.cli(["sandbox", "personal-summary", "off"], label="sandbox-off-personal-summary")
         self.results["sandbox_note"] = (
-            "default sandbox blocks pa-bridge temp dir under /var/folders; "
-            "owner switch `personad extension sandbox personal-summary off` used in this isolated host"
+            "stock macOS extension sandbox yields unavailable/stale because pa-bridge temp handling is denied; "
+            "non-default owner switch `personad extension sandbox personal-summary off` is required until bridge temp handling changes"
         )
         self.wait_running()
+
         def ready():
             st, data, _ = self.api("GET", "/api/v1/extensions/-/ui")
             if st != 200:
                 return False
             ui = (data or {}).get("ui", [])
             ids = {(u.get("extension"), u.get("id"), u.get("placement")) for u in ui}
-            return ("personal-summary", "summary-card", "overview_card") in ids and \
-                   ("personal-summary", "summary", "nav_page") in ids and \
-                   any(u.get("extension") == "pa23-neighbor" for u in ui)
+            if not (("personal-summary", "summary-card", "overview_card") in ids
+                    and ("personal-summary", "summary", "extension_page") in ids
+                    and any(u.get("extension") == "pa23-neighbor" for u in ui)):
+                return False
+            self.results["ui_list_installed"] = data
+            return True
         self.wait_for(ready, timeout=30, message="installed extension UI contributions")
-        self.results["ui_list_installed"] = self.api("GET", "/api/v1/extensions/-/ui")[1]
+        installed_ui = self.results.get("ui_list_installed", {}).get("ui", [])
+        personal_nav = [u for u in installed_ui if u.get("extension") == "personal-summary" and u.get("placement") == "nav_page"]
+        self.check("extension/no-nav-page", personal_nav == [],
+                   f"personal-summary must not contribute host navigation entries: {personal_nav}")
+        personal_page = [u for u in installed_ui if u.get("extension") == "personal-summary" and u.get("id") == "summary"]
+        self.check("extension/extension-page", len(personal_page) == 1 and personal_page[0].get("placement") == "extension_page",
+                   f"summary page contribution placement: {personal_page}")
 
     # ---------- browser ----------
     def start_chrome(self):
@@ -478,6 +477,28 @@ for line in sys.stdin:
                             parts.append(stat[key])
         return " | ".join(p for p in parts if p)
 
+    def find_friendly_time(self, text):
+        m = re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}（Asia/Shanghai）", text)
+        return m.group(0) if m else None
+
+    def has_raw_iso_time(self, text):
+        return re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", text) is not None
+
+    def has_standalone_token(self, text, token):
+        return token in text.split()
+
+    def overview_steps(self, wait_text=None, screenshot=None, extra=None, expect_card=True):
+        steps = [{"op": "navigate", "url": self.overview_url(), "waitMs": 2500}]
+        if expect_card:
+            steps.append({"op": "waitOverviewCard", "cardText": "Personal 摘要", "cardHref": "/extension/personal-summary", "timeoutMs": 20000})
+        if wait_text:
+            steps.append({"op": "waitText", "text": wait_text, "timeoutMs": 10000})
+        if screenshot:
+            steps.append({"op": "screenshot", "path": str(self.root / screenshot)})
+        if extra:
+            steps.extend(extra)
+        return steps
+
     # ---------- scenarios ----------
     def scenario_ac1(self):
         st, ui, _ = self.api("GET", "/api/v1/extensions/-/ui")
@@ -487,48 +508,83 @@ for line in sys.stdin:
         st, card_data = self.render("summary-card", {"platform": "web", "ui_version": 10, "size": "compact"})
         self.check("AC1/api-card-status", st == 200, f"render card status {st}")
         card_view = card_data.get("view", {})
+        card_text_api = self.view_text(card_view)
+        friendly_time = self.find_friendly_time(card_text_api)
+        self.fresh_friendly_time = friendly_time
         self.check("AC1/api-card-count", self.view_values(card_view) == ["2"],
                    f"card values {self.view_values(card_view)}")
-        self.check("AC1/api-card-time", "2026-12-26T04:34:00Z" in self.view_text(card_view), "card shows observation time")
-        self.check("AC1/api-card-permitted-only", "隐私备忘" not in self.view_text(card_view) and "DO_NOT_LEAK" not in self.view_text(card_view),
-                   "card has no unpermitted category")
+        self.check("AC1/api-card-time", friendly_time is not None and not self.has_raw_iso_time(card_text_api),
+                   f"card shows friendly observation time with timezone: {friendly_time}")
+        self.check("AC1/api-card-permitted-only",
+                   "隐私备忘" not in card_text_api and "DO_NOT_LEAK" not in card_text_api
+                   and "s1:expense" not in card_text_api and "secret" not in card_text_api,
+                   "card has no unpermitted category or technical identifiers")
 
         st, page_data = self.render("summary", {"platform": "web", "ui_version": 10})
         self.check("AC1/api-page-status", st == 200, f"render page status {st}")
         page_view = page_data.get("view", {})
         page_text = self.view_text(page_view)
         self.check("AC1/api-page-count", self.view_values(page_view) == ["2"], f"page values {self.view_values(page_view)}")
-        self.check("AC1/api-page-permitted-only", "隐私备忘" not in page_text and "secret" not in page_text,
-                   "page has only permitted summary")
-        self.check("AC1/api-page-time", "2026-12-26T04:34:00Z" in page_text, "page shows observation time")
+        self.check("AC1/api-page-permitted-only",
+                   "隐私备忘" not in page_text and "secret" not in page_text and "s1:expense" not in page_text
+                   and "DO_NOT_LEAK" not in page_text,
+                   "page has only permitted summary without technical identifiers")
+        self.check("AC1/api-page-time",
+                   self.find_friendly_time(page_text) == friendly_time and not self.has_raw_iso_time(page_text),
+                   "page shows friendly observation time with timezone")
         self.results["ac1_card_view"] = card_view
         self.results["ac1_page_view"] = page_view
 
-        out = self.browser([
-            {"op": "navigate", "url": self.overview_url(), "waitMs": 2500},
-            {"op": "waitOverviewCard", "cardText": "Personal 摘要", "cardHref": "/extension/personal-summary", "timeoutMs": 20000},
-            {"op": "waitText", "text": "支出", "timeoutMs": 10000},
-            {"op": "screenshot", "path": str(self.root / "ac1-overview.png")},
-            {"op": "eval", "name": "cardText", "expr": "(() => { const a = Array.from(document.querySelectorAll('a')).find(a => (a.getAttribute('href')||'').includes('/extension/personal-summary')); if (!a) return ''; let el = a; for (let i = 0; i < 7 && el; i++) { if ((el.innerText||'').includes('支出')) return el.innerText; el = el.parentElement; } return a.innerText || ''; })()"},
-            {"op": "eval", "name": "clicked", "expr": "(() => { const a = Array.from(document.querySelectorAll('a')).find(a => (a.getAttribute('href')||'').includes('/extension/personal-summary')); if (!a) return false; a.click(); return true; })()"},
+        out = self.browser(self.overview_steps(wait_text="支出", screenshot="ac1-overview.png", extra=[
+            {"op": "sidebarLinks", "name": "sidebar"},
+            {"op": "readCardText", "cardHref": "/extension/personal-summary", "contains": "支出"},
+            {"op": "clickCard", "cardHref": "/extension/personal-summary"},
             {"op": "waitUrl", "contains": "/extension/personal-summary", "timeoutMs": 10000},
             {"op": "waitText", "text": "只读摘要", "timeoutMs": 10000},
             {"op": "screenshot", "path": str(self.root / "ac1-page.png")},
-            {"op": "eval", "name": "pageText", "expr": "document.body ? document.body.innerText : ''"},
-        ], "ac1")
-        card_text_from_page = next((r.get("value") for r in out["results"] if r.get("name") == "cardText"), "") or ""
-        page_text_browser = out.get("text") or next((r.get("value") for r in out["results"] if r.get("name") == "pageText"), "") or ""
-        self.check("AC1/browser-card", "支出" in card_text_from_page and "2" in card_text_from_page and "2026-12-26T04:34:00Z" in card_text_from_page,
-                   f"overview card text: {card_text_from_page[:200]}")
-        self.check("AC1/browser-card-permitted-only", "隐私备忘" not in card_text_from_page, "overview card hides unpermitted category")
-        self.check("AC1/browser-open", "/extension/personal-summary" in out.get("href", "") and "只读摘要" in page_text_browser,
+        ]), "ac1")
+        card_text_from_page = next((r.get("cardText") for r in out["results"] if r.get("op") == "readCardText"), "") or ""
+        page_text_browser = out.get("text") or ""
+        sidebar_rows = next((r.get("value") for r in out["results"] if r.get("op") == "sidebarLinks"), []) or []
+        self.results["ac1_sidebar_links"] = sidebar_rows
+        personal_nav_hits = [
+            row for row in sidebar_rows
+            if "Personal 摘要" in (row.get("text") or "") or "/extension/personal-summary" in (row.get("href") or "")
+        ]
+        self.check("AC1/no-host-nav-entry", personal_nav_hits == [],
+                   f"host sidebar/nav has no Personal entry while the card is visible: {personal_nav_hits} (links seen: {len(sidebar_rows)})")
+        self.check("AC1/browser-card",
+                   "支出" in card_text_from_page
+                   and self.has_standalone_token(card_text_from_page, "2")
+                   and self.find_friendly_time(card_text_from_page) is not None
+                   and not self.has_raw_iso_time(card_text_from_page),
+                   f"overview card text: {card_text_from_page[:240]}")
+        self.check("AC1/browser-card-permitted-only",
+                   "隐私备忘" not in card_text_from_page and "DO_NOT_LEAK" not in card_text_from_page,
+                   "overview card hides unpermitted category")
+        self.check("AC1/browser-open",
+                   "/extension/personal-summary" in out.get("href", "") and "只读摘要" in page_text_browser
+                   and "支出" in page_text_browser
+                   and self.has_standalone_token(page_text_browser, "2")
+                   and self.find_friendly_time(page_text_browser) is not None
+                   and not self.has_raw_iso_time(page_text_browser),
                    f"card opened page: {out.get('href')}")
-        self.check("AC1/browser-page-permitted-only", "隐私备忘" not in page_text_browser and "DO_NOT_LEAK" not in page_text_browser,
-                   "opened page shows only permitted summary")
+        self.check("AC1/browser-page-permitted-only",
+                   "隐私备忘" not in page_text_browser and "DO_NOT_LEAK" not in page_text_browser
+                   and "s1:expense" not in page_text_browser and "secret" not in page_text_browser,
+                   "opened page shows only permitted summary without technical identifiers")
         self.results["ac1_browser"] = {"href": out.get("href"), "card_text": card_text_from_page[:600],
                                        "page_text_excerpt": page_text_browser[:1200]}
 
     def scenario_ac2(self):
+        # Warm cache immediately before disconnect and remember the observation time shown then.
+        st, pre_card = self.render("summary-card", {"platform": "web", "ui_version": 10, "size": "compact"})
+        pre_view = pre_card.get("view", {})
+        fresh_time = self.find_friendly_time(self.view_text(pre_view))
+        self.check("AC2/pre-disconnect-fresh",
+                   st == 200 and self.view_values(pre_view) == ["2"] and fresh_time is not None,
+                   f"fresh card before disconnect: values={self.view_values(pre_view)} time={fresh_time}")
+
         # Disconnected: move Spaces binary away after a cached summary.
         hidden = self.root / "tools" / "spaces-hidden"
         os.replace(self.spaces_copy, hidden)
@@ -537,27 +593,41 @@ for line in sys.stdin:
             view = card_data.get("view", {})
             text = self.view_text(view)
             self.check("AC2/disconnected-stale-status", st == 200, f"render status {st}")
-            self.check("AC2/disconnected-stale-old-value", self.view_values(view) == ["2"] and "2026-12-26T04:34:00Z" in text and "暂不可用" in text,
+            self.check("AC2/disconnected-stale-old-value",
+                       self.view_values(view) == ["2"]
+                       and fresh_time in text
+                       and "暂不可用" in text and not self.has_raw_iso_time(text),
                        f"stale card values {self.view_values(view)} text {text[:200]}")
             self.results["ac2_stale_view"] = view
 
-            out = self.browser([
-                {"op": "navigate", "url": self.overview_url(), "waitMs": 2500},
-                {"op": "waitOverviewCard", "cardText": "Personal 摘要", "cardHref": "/extension/personal-summary", "timeoutMs": 20000},
-                {"op": "waitText", "text": "暂不可用", "timeoutMs": 10000},
-                {"op": "screenshot", "path": str(self.root / "ac2-stale-card.png")},
-                {"op": "eval", "name": "cardText", "expr": "(() => { const a = Array.from(document.querySelectorAll('a')).find(a => (a.getAttribute('href')||'').includes('/extension/personal-summary')); if (!a) return ''; let el = a; for (let i = 0; i < 7 && el; i++) { if ((el.innerText||'').includes('支出')) return el.innerText; el = el.parentElement; } return a.innerText || ''; })()"},
-            ], "ac2-stale")
-            card_text = next((r.get("value") for r in out["results"] if r.get("name") == "cardText"), "") or ""
-            self.check("AC2/browser-stale", "暂不可用" in card_text and "2026-12-26T04:34:00Z" in card_text and "2" in card_text,
-                       f"browser stale card: {card_text[:200]}")
+            out = self.browser(self.overview_steps(wait_text="暂不可用", screenshot="ac2-stale-card.png", extra=[
+                {"op": "readCardText", "cardHref": "/extension/personal-summary", "contains": "暂不可用"},
+            ]), "ac2-stale")
+            card_text = next((r.get("cardText") for r in out["results"] if r.get("op") == "readCardText"), "") or ""
+            self.check("AC2/browser-stale",
+                       "暂不可用" in card_text
+                       and self.has_standalone_token(card_text, "2")
+                       and fresh_time in card_text
+                       and not self.has_raw_iso_time(card_text),
+                       f"browser stale card: {card_text[:240]}")
             self.results["ac2_browser_stale_text"] = card_text[:600]
         finally:
             os.replace(hidden, self.spaces_copy)
 
-        # Restore fresh state.
+        # Restore fresh state through the user's refresh action (not a plain re-render).
+        st, refresh_data, _ = self.api("POST", "/api/v1/extensions/personal-summary/-/ui/summary-card", {
+            "context": {"platform": "web", "ui_version": 10, "size": "compact"},
+            "action": "refresh",
+        })
+        self.transcript.append({"label": "action-refresh-card", "status": st, "body": refresh_data})
+        refresh_view = refresh_data.get("view", {}) if isinstance(refresh_data, dict) else {}
+        refresh_text = self.view_text(refresh_view)
+        self.check("AC2/refresh-action-rereads",
+                   st == 200 and self.view_values(refresh_view) == ["2"] and "暂不可用" not in refresh_text,
+                   f"refresh action re-reads bridge and returns a fresh view: status={st} values={self.view_values(refresh_view)}")
         st, card_data = self.render("summary-card", {"platform": "web", "ui_version": 10, "size": "compact"})
-        self.check("AC2/restored-fresh", self.view_values(card_data.get("view", {})) == ["2"] and "暂不可用" not in self.view_text(card_data.get("view", {})),
+        self.check("AC2/restored-fresh",
+                   self.view_values(card_data.get("view", {})) == ["2"] and "暂不可用" not in self.view_text(card_data.get("view", {})),
                    "fresh summary restored after reconnecting")
 
         # Permission denied after a cached summary: chmod 000 data file.
@@ -566,30 +636,43 @@ for line in sys.stdin:
             st, card_data = self.render("summary-card", {"platform": "web", "ui_version": 10, "size": "compact"})
             view = card_data.get("view", {})
             text = self.view_text(view)
-            self.check("AC2/denied-no-number", st == 200 and self.view_values(view) == [] and "支出" not in text and "2026-12-26T04:34:00Z" not in text and "未授权" in text,
+            self.check("AC2/denied-no-number",
+                       st == 200 and self.view_values(view) == []
+                       and "支出" not in text and "隐私备忘" not in text
+                       and self.find_friendly_time(text) is None and not self.has_raw_iso_time(text)
+                       and not self.has_standalone_token(text, "2") and not self.has_standalone_token(text, "1")
+                       and "未授权" in text,
                        f"denied card values {self.view_values(view)} text {text[:200]}")
             st, page_data = self.render("summary", {"platform": "web", "ui_version": 10})
             page_view = page_data.get("view", {})
-            self.check("AC2/denied-page-no-number", st == 200 and self.view_values(page_view) == [] and "未授权" in self.view_text(page_view),
-                       f"denied page values {self.view_values(page_view)}")
+            page_text = self.view_text(page_view)
+            self.check("AC2/denied-page-no-number",
+                       st == 200 and self.view_values(page_view) == []
+                       and "支出" not in page_text and "隐私备忘" not in page_text and "secret" not in page_text
+                       and self.find_friendly_time(page_text) is None and not self.has_raw_iso_time(page_text)
+                       and "未授权" in page_text,
+                       f"denied page values {self.view_values(page_view)} text {page_text[:200]}")
             self.results["ac2_denied_card_view"] = view
 
-            out = self.browser([
-                {"op": "navigate", "url": self.overview_url(), "waitMs": 2500},
-                {"op": "waitOverviewCard", "cardText": "Personal 摘要", "cardHref": "/extension/personal-summary", "timeoutMs": 20000},
-                {"op": "waitText", "text": "未授权", "timeoutMs": 10000},
-                {"op": "screenshot", "path": str(self.root / "ac2-denied-card.png")},
-                {"op": "eval", "name": "cardText", "expr": "(() => { const a = Array.from(document.querySelectorAll('a')).find(a => (a.getAttribute('href')||'').includes('/extension/personal-summary')); if (!a) return ''; let el = a; for (let i = 0; i < 7 && el; i++) { if ((el.innerText||'').includes('未授权')) return el.innerText; el = el.parentElement; } return a.innerText || ''; })()"},
-            ], "ac2-denied")
-            card_text = next((r.get("value") for r in out["results"] if r.get("name") == "cardText"), "") or ""
-            self.check("AC2/browser-denied-no-number", "未授权" in card_text and "2" not in card_text and "支出" not in card_text and "2026-12-26T04:34:00Z" not in card_text,
+            out = self.browser(self.overview_steps(wait_text="未授权", screenshot="ac2-denied-card.png", extra=[
+                {"op": "readCardText", "cardHref": "/extension/personal-summary", "contains": "未授权"},
+            ]), "ac2-denied")
+            card_text = next((r.get("cardText") for r in out["results"] if r.get("op") == "readCardText"), "") or ""
+            self.check("AC2/browser-denied-no-number",
+                       "未授权" in card_text
+                       and not self.has_standalone_token(card_text, "2")
+                       and not self.has_standalone_token(card_text, "1")
+                       and "支出" not in card_text and "隐私备忘" not in card_text
+                       and self.find_friendly_time(card_text) is None and not self.has_raw_iso_time(card_text),
                        f"browser denied card: {card_text[:240]}")
             self.results["ac2_browser_denied_text"] = card_text[:600]
         finally:
             os.chmod(self.fixture_file, 0o600)
 
         st, card_data = self.render("summary-card", {"platform": "web", "ui_version": 10, "size": "compact"})
-        self.check("AC2/restored-after-denied", self.view_values(card_data.get("view", {})) == ["2"] and "未授权" not in self.view_text(card_data.get("view", {})),
+        self.check("AC2/restored-after-denied",
+                   self.view_values(card_data.get("view", {})) == ["2"]
+                   and "未授权" not in self.view_text(card_data.get("view", {})),
                    "fresh summary restored after permission restored")
 
     def extension_list(self):
@@ -644,15 +727,22 @@ for line in sys.stdin:
         self.check("AC3/cache-cleared", files == [],
                    f"extension data dir has no persisted summary/cache files: {files}")
 
-        out = self.browser([
-            {"op": "navigate", "url": self.overview_url(), "waitMs": 2500},
-            {"op": "waitText", "text": "Neighbor Card", "timeoutMs": 15000},
-            {"op": "screenshot", "path": str(self.root / "ac3-disabled-overview.png")},
-            {"op": "eval", "name": "hasPersonal", "expr": "(() => { const t = document.body ? document.body.innerText : ''; return {hasTitle: t.includes('Personal 摘要'), hasExpense: t.includes('支出'), hasNeighbor: t.includes('Neighbor Card')}; })()"},
-        ], "ac3")
+        out = self.browser(self.overview_steps(wait_text="Neighbor Card", screenshot="ac3-disabled-overview.png", extra=[
+            {"op": "containsTexts", "name": "hasPersonal", "texts": {
+                "hasTitle": "Personal 摘要", "hasExpense": "支出", "hasNeighbor": "Neighbor Card"
+            }},
+            {"op": "sidebarLinks", "name": "sidebar"},
+        ], expect_card=False), "ac3")
         state = next((r.get("value") for r in out["results"] if r.get("name") == "hasPersonal"), {}) or {}
-        self.check("AC3/browser-entry-gone", state.get("hasTitle") is False and state.get("hasExpense") is False and state.get("hasNeighbor") is True,
-                   f"browser overview after disable: {state}")
+        sidebar_rows = next((r.get("value") for r in out["results"] if r.get("op") == "sidebarLinks"), []) or []
+        personal_nav_hits = [
+            row for row in sidebar_rows
+            if "Personal 摘要" in (row.get("text") or "") or "/extension/personal-summary" in (row.get("href") or "")
+        ]
+        self.check("AC3/browser-entry-gone",
+                   state.get("hasTitle") is False and state.get("hasExpense") is False
+                   and state.get("hasNeighbor") is True and personal_nav_hits == [],
+                   f"browser overview after disable: {state} nav={personal_nav_hits}")
         self.results["ac3_browser"] = state
 
     def scenario_ac4(self):
@@ -665,30 +755,30 @@ for line in sys.stdin:
         self.wait_for(card_listed, timeout=20, message="card listed after enable")
         self.wait_running()
 
-        out = self.browser([
-            {"op": "navigate", "url": self.overview_url(), "waitMs": 2500},
-            {"op": "waitOverviewCard", "cardText": "Personal 摘要", "cardHref": "/extension/personal-summary", "timeoutMs": 20000},
-            {"op": "waitText", "text": "支出", "timeoutMs": 10000},
-            {"op": "screenshot", "path": str(self.root / "ac4-enabled-overview.png")},
-            {"op": "eval", "name": "clicked", "expr": "(() => { const a = Array.from(document.querySelectorAll('a')).find(a => (a.getAttribute('href')||'').includes('/extension/personal-summary')); if (!a) return false; a.click(); return true; })()"},
+        out = self.browser(self.overview_steps(wait_text="支出", screenshot="ac4-enabled-overview.png", extra=[
+            {"op": "clickCard", "cardHref": "/extension/personal-summary"},
             {"op": "waitUrl", "contains": "/extension/personal-summary", "timeoutMs": 10000},
             {"op": "waitText", "text": "只读摘要", "timeoutMs": 10000},
+            {"op": "clickText", "text": "刷新", "waitMs": 1500},
+            {"op": "waitText", "text": "只读摘要", "timeoutMs": 10000},
             {"op": "screenshot", "path": str(self.root / "ac4-opened-page.png")},
-            {"op": "eval", "name": "pageText", "expr": "document.body ? document.body.innerText : ''"},
-        ], "ac4-open")
-        page_text = out.get("text") or next((r.get("value") for r in out["results"] if r.get("name") == "pageText"), "") or ""
-        self.check("AC4/open", out.get("href", "").find("/extension/personal-summary") >= 0 and "只读摘要" in page_text and "支出" in page_text,
+        ]), "ac4-open")
+        page_text = out.get("text") or ""
+        self.check("AC4/open",
+                   "/extension/personal-summary" in out.get("href", "")
+                   and "只读摘要" in page_text and "支出" in page_text
+                   and self.has_standalone_token(page_text, "2")
+                   and self.find_friendly_time(page_text) is not None
+                   and not self.has_raw_iso_time(page_text)
+                   and "s1:expense" not in page_text,
                    f"opened page after enable: href={out.get('href')}")
 
         p = self.cli(["disable", "personal-summary"], label="ac4-disable")
         self.results["ac4_disable_cli"] = {"exit": p.returncode, "stdout": self.redact(p.stdout)}
         time.sleep(1.5)
-        out2 = self.browser([
-            {"op": "navigate", "url": self.overview_url(), "waitMs": 2500},
-            {"op": "waitText", "text": "Neighbor Card", "timeoutMs": 15000},
-            {"op": "screenshot", "path": str(self.root / "ac4-disabled-overview.png")},
-            {"op": "eval", "name": "state", "expr": "(() => { const t = document.body ? document.body.innerText : ''; return {hasPersonal: t.includes('Personal 摘要'), hasExpense: t.includes('支出')}; })()"},
-        ], "ac4-closed")
+        out2 = self.browser(self.overview_steps(wait_text="Neighbor Card", screenshot="ac4-disabled-overview.png", extra=[
+            {"op": "containsTexts", "name": "state", "texts": {"hasPersonal": "Personal 摘要", "hasExpense": "支出"}},
+        ], expect_card=False), "ac4-closed")
         state = next((r.get("value") for r in out2["results"] if r.get("name") == "state"), {}) or {}
         self.check("AC4/disable", state.get("hasPersonal") is False and state.get("hasExpense") is False,
                    f"overview after disable: {state}")
@@ -708,12 +798,10 @@ for line in sys.stdin:
             return st == 200 and any(u.get("extension") == "personal-summary" and u.get("id") == "summary-card" for u in ui.get("ui", []))
         self.wait_for(card_listed, timeout=20, message="card listed before perf")
         self.wait_running()
-        out = self.browser([
-            {"op": "navigate", "url": self.overview_url(), "waitMs": 2500},
-            {"op": "waitOverviewCard", "cardText": "Personal 摘要", "cardHref": "/extension/personal-summary", "timeoutMs": 20000},
+        out = self.browser(self.overview_steps(extra=[
             {"op": "perfOpenCard", "cardText": "Personal 摘要", "cardHref": "/extension/personal-summary", "markerText": "只读摘要",
              "warmups": 5, "runs": 30, "timeoutMs": 5000, "thresholdMs": budget_ms},
-        ], "ac5-perf")
+        ]), "ac5-perf")
         perf = next((r for r in out["results"] if r.get("op") == "perfOpenCard"), None)
         self.check("AC5/perf-present", perf is not None, "performance result recorded")
         self.results["ac5_perf"] = perf
@@ -837,6 +925,20 @@ for line in sys.stdin:
             self.scenario_ac3()
             self.scenario_ac4()
             self.scenario_ac5(self.args.perf_budget_ms)
+            hub_log_path = self.root / "hub.log"
+            hub_log = hub_log_path.read_text(errors="replace") if hub_log_path.exists() else ""
+            successful_price_reads = [
+                line for line in hub_log.splitlines()
+                if re.search(r"read \d+ priced models from openrouter\.ai", line)
+            ]
+            blocked_price_reads = [line for line in hub_log.splitlines() if "openrouter.ai not read" in line]
+            self.results["outbound_openrouter"] = {
+                "successful_price_reads": successful_price_reads[:5],
+                "blocked_attempts": blocked_price_reads[:5],
+                "mitigation": "isolated hub/assistant env HTTP(S)_PROXY=http://127.0.0.1:9 with NO_PROXY=127.0.0.1,localhost",
+            }
+            self.check("side-effects/openrouter-blocked", not successful_price_reads,
+                       f"no successful openrouter price read in isolated hub log; blocked lines={len(blocked_price_reads)}")
             success = True
         except Exception as e:
             error = f"{type(e).__name__}: {e}"

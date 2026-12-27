@@ -13,7 +13,7 @@
   },
   "contributes": {
     "ui": [
-      {"id": "summary", "title": "Personal 摘要", "placement": "nav_page", "icon": "list"},
+      {"id": "summary", "title": "Personal 摘要", "placement": "extension_page"},
       {"id": "summary-card", "title": "Personal 摘要", "placement": "overview_card", "opens": "summary"}
     ]
   },
@@ -23,7 +23,7 @@
       "bridge_path": {
         "type": "string",
         "title": "只读读桥路径",
-        "description": "pa-bridge 可执行文件的绝对路径",
+        "description": "所有者为本隔离测试扩展配置的本地 pa-bridge 可执行文件绝对路径",
         "maxLength": 1024
       },
       "spaces_bin": {
@@ -43,12 +43,6 @@
         "title": "授权分类",
         "description": "逗号分隔的 <space_id>:<category_key>，只显示这些分类的数量",
         "maxLength": 512
-      },
-      "clock": {
-        "type": "string",
-        "title": "观测时刻（测试）",
-        "description": "可选 ISO-8601 固定观测时刻，用于可复现测试",
-        "maxLength": 64
       }
     }
   }

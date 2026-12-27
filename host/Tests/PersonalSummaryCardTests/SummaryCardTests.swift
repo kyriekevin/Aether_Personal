@@ -23,16 +23,70 @@ final class SummaryCardTests: XCTestCase {
     private let baseConfig: [String: String] = [
         "bridge_path": "/tmp/pa23-test-bridge",
         "data_dir": "/tmp/pa23-test-data",
-        "allow": "s1:expense",
-        "clock": "2026-12-26T04:34:00Z"
+        "allow": "s1:expense"
     ]
 
     private let expense = CategorySummary(spaceId: "s1", categoryKey: "expense", categoryName: "支出", count: 2)
     private let secret = CategorySummary(spaceId: "s1", categoryKey: "secret", categoryName: "隐私备忘", count: 1)
-    private let observedAt = "2026-12-26T04:34:00Z"
+    private let observedAt = ObservationTime(rawValue: "2026-12-26T04:34:00Z")
+    private let friendlyObservedAt = "2026-12-26 12:34（Asia/Shanghai）"
 
     private func snapshot(_ categories: [CategorySummary]) -> SummarySnapshot {
         SummarySnapshot(categories: categories, observedAt: observedAt)
+    }
+
+    private func repoRoot() -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    private func binaryPath(env: String, fallback: String, label: String) -> String? {
+        let path = ProcessInfo.processInfo.environment[env] ?? fallback
+        guard FileManager.default.isExecutableFile(atPath: path) else {
+            XCTFail("\(label) not found at \(path)")
+            return nil
+        }
+        return path
+    }
+
+    private func friendlyTimeMatch(in text: String) -> String? {
+        guard let range = text.range(
+            of: #"\d{4}-\d{2}-\d{2} \d{2}:\d{2}（Asia/Shanghai）"#,
+            options: .regularExpression
+        ) else { return nil }
+        return String(text[range])
+    }
+
+    private func containsRawISOTime(_ text: String) -> Bool {
+        text.range(of: #"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}"#, options: .regularExpression) != nil
+    }
+
+    private func hasStandaloneToken(_ token: String, in text: String) -> Bool {
+        text.split { $0.isWhitespace || $0.isNewline }.contains { String($0) == token }
+    }
+
+    /// Synthetic fixture shared by the real-bridge, protocol-runtime and isolated-host checks.
+    private func loadSyntheticFixture() throws -> [String: Any] {
+        let url = repoRoot().appendingPathComponent("host/scripts/synthetic_spaces_fixture.json")
+        let data = try Data(contentsOf: url)
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    private func makeTempWorkspace(prefix: String) throws -> (root: URL, dataDir: URL, toolsDir: URL, extData: URL, spacesBin: URL) {
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        let dataDir = temp.appendingPathComponent("data", isDirectory: true)
+        let toolsDir = temp.appendingPathComponent("tools", isDirectory: true)
+        let extData = temp.appendingPathComponent("ext-data", isDirectory: true)
+        for dir in [dataDir, toolsDir, extData] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let spacesBin = toolsDir.appendingPathComponent("spaces-darwin-arm64")
+        return (temp, dataDir, toolsDir, extData, spacesBin)
     }
 
     private func makeService(_ outcomes: [FetchOutcome], config: [String: String]? = nil) -> SummaryService {
@@ -93,11 +147,16 @@ final class SummaryCardTests: XCTestCase {
         let card = service.render(contribution: "summary-card")
         XCTAssertEqual(displayedValues(card), ["2"], "card must show the authorized count")
         XCTAssertTrue(viewText(card).contains("支出"), "card must name the authorized category")
-        XCTAssertTrue(viewText(card).contains(observedAt), "card must show observation time")
+        XCTAssertTrue(viewText(card).contains("2026-12-26 12:34（Asia/Shanghai）"), "card must show friendly observation time with timezone")
+        XCTAssertFalse(viewText(card).contains(observedAt.rawValue), "card must not print raw ISO UTC time")
+        XCTAssertFalse(viewText(card).contains("s1:expense"), "card must not print technical identifiers")
 
         let page = service.render(contribution: "summary")
         XCTAssertEqual(displayedValues(page), ["2"], "page must show the authorized count")
-        XCTAssertTrue(viewText(page).contains(observedAt), "page must show observation time")
+        XCTAssertTrue(viewText(page).contains("2026-12-26 12:34（Asia/Shanghai）"), "page must show friendly observation time with timezone")
+        XCTAssertFalse(viewText(page).contains(observedAt.rawValue), "page must not print raw ISO UTC time")
+        XCTAssertFalse(viewText(page).contains("s1:expense"), "page must not print technical identifiers")
+        XCTAssertFalse(viewText(page).contains("expense"), "page must not print technical category keys")
     }
 
     // Slice 2 (AC2): when the source disconnects, the old value with its old observation time is shown.
@@ -111,12 +170,13 @@ final class SummaryCardTests: XCTestCase {
 
         let card = service.render(contribution: "summary-card")
         XCTAssertEqual(displayedValues(card), ["2"], "card must show the cached old count when unavailable")
-        XCTAssertTrue(viewText(card).contains(observedAt), "card must show the old observation time")
+        XCTAssertTrue(viewText(card).contains(friendlyObservedAt), "card must show the old observation time")
+        XCTAssertFalse(viewText(card).contains(observedAt.rawValue), "card must not print raw ISO UTC time")
         XCTAssertTrue(viewText(card).contains("暂不可用"), "card must mark the data unavailable/stale")
 
         let page = service.render(contribution: "summary")
         XCTAssertEqual(displayedValues(page), ["2"], "page must show the cached old count when unavailable")
-        XCTAssertTrue(viewText(page).contains(observedAt), "page must show the old observation time")
+        XCTAssertTrue(viewText(page).contains(friendlyObservedAt), "page must show the old observation time")
         XCTAssertTrue(viewText(page).contains("暂不可用"), "page must mark the data unavailable/stale")
     }
 
@@ -129,24 +189,61 @@ final class SummaryCardTests: XCTestCase {
             .unavailable
         ])
         _ = service.render(contribution: "summary-card")
-        XCTAssertTrue(service.hasCachedSummary)
 
         let card = service.render(contribution: "summary-card")
         XCTAssertEqual(displayedValues(card), [], "denied card must show no count")
         XCTAssertFalse(viewText(card).contains("支出"), "denied card must not show the category summary")
-        XCTAssertFalse(viewText(card).contains(observedAt), "denied card must not show the old summary time")
+        XCTAssertFalse(viewText(card).contains(friendlyObservedAt), "denied card must not show the old summary time")
+        XCTAssertFalse(viewText(card).contains(observedAt.rawValue), "denied card must not show raw time")
         XCTAssertTrue(viewText(card).contains("未授权"), "denied card must explain the permission state")
-        XCTAssertFalse(service.hasCachedSummary, "permission denial must clear the cached summary")
 
         let page = service.render(contribution: "summary")
         XCTAssertEqual(displayedValues(page), [], "denied page must show no count")
         XCTAssertFalse(viewText(page).contains("支出"), "denied page must not show the category summary")
-        XCTAssertFalse(viewText(page).contains(observedAt), "denied page must not show the old summary time")
+        XCTAssertFalse(viewText(page).contains(friendlyObservedAt), "denied page must not show the old summary time")
         XCTAssertTrue(viewText(page).contains("未授权"), "denied page must explain the permission state")
 
         let unavailableAfterDenial = service.render(contribution: "summary-card")
         XCTAssertEqual(displayedValues(unavailableAfterDenial), [], "no stale value may return after a denial")
         XCTAssertTrue(viewText(unavailableAfterDenial).contains("暂不可用"))
+    }
+
+    // Standards H1 (AC2): a cached summary is bound to the authorization scope it was fetched under.
+    func testAC2_narrowedAuthorizationDoesNotLeakCachedCategoryWhenUnavailable() {
+        var broad = baseConfig
+        broad["allow"] = "s1:expense,s1:secret"
+        let service = makeService([
+            .snapshot(snapshot([expense, secret])),
+            .unavailable,
+            .unavailable,
+            .unavailable
+        ], config: broad)
+        let warm = service.render(contribution: "summary-card")
+        XCTAssertEqual(displayedValues(warm), ["2", "1"], "warm cache shows both authorized categories")
+
+        var narrowed = baseConfig
+        narrowed["allow"] = "s1:expense"
+        service.updateConfiguration(narrowed)
+        let card = service.render(contribution: "summary-card")
+        XCTAssertEqual(displayedValues(card), ["2"], "narrowed authorization shows only the still-allowed count")
+        XCTAssertFalse(viewText(card).contains("隐私备忘"), "removed category name must not come from stale cache")
+        XCTAssertFalse(viewText(card).contains("secret"), "removed category key must not come from stale cache")
+        XCTAssertTrue(viewText(card).contains("暂不可用"), "card still marks the data stale")
+
+        let page = service.render(contribution: "summary")
+        XCTAssertEqual(displayedValues(page), ["2"], "narrowed page shows only the still-allowed count")
+        XCTAssertFalse(viewText(page).contains("隐私备忘"))
+        XCTAssertFalse(viewText(page).contains("secret"))
+
+        var unrelated = baseConfig
+        unrelated["allow"] = "s2:notes"
+        service.updateConfiguration(unrelated)
+        let dropped = service.render(contribution: "summary-card")
+        XCTAssertEqual(displayedValues(dropped), [], "stale cache for no longer allowed categories is dropped")
+        XCTAssertFalse(viewText(dropped).contains("支出"))
+        XCTAssertFalse(viewText(dropped).contains("隐私备忘"))
+        XCTAssertFalse(viewText(dropped).contains("2"))
+        XCTAssertTrue(viewText(dropped).contains("暂不可用"))
     }
 
     // Slice 3b (AC2): unavailable without a cached summary and empty permissions show no number.
@@ -188,101 +285,49 @@ final class SummaryCardTests: XCTestCase {
 
     // Slice 5: real bridge CLI against a synthetic isolated fixture (no host, no ~/.persona data).
     func testBridgeSummarySource_realBridgeSyntheticDataGoodDeniedDisconnected() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let bridgePath = ProcessInfo.processInfo.environment["PA_BRIDGE_BIN"]
-            ?? root.appendingPathComponent("bridge/.build/release/pa-bridge").path
-        let spacesSource = ProcessInfo.processInfo.environment["PA_SPACES_BIN"]
-            ?? (NSHomeDirectory() + "/.persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64")
-        guard FileManager.default.isExecutableFile(atPath: bridgePath) else {
-            XCTFail("pa-bridge binary not found at \(bridgePath)")
-            return
-        }
-        guard FileManager.default.isExecutableFile(atPath: spacesSource) else {
-            XCTFail("Spaces binary not found at \(spacesSource)")
-            return
-        }
+        let root = repoRoot()
+        guard let bridgePath = binaryPath(
+            env: "PA_BRIDGE_BIN",
+            fallback: root.appendingPathComponent("bridge/.build/release/pa-bridge").path,
+            label: "pa-bridge binary"
+        ), let spacesSource = binaryPath(
+            env: "PA_SPACES_BIN",
+            fallback: NSHomeDirectory() + "/.persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64",
+            label: "Spaces binary"
+        ) else { return }
 
-        let temp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pa23-bridge-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: temp) }
-        let dataDir = temp.appendingPathComponent("data", isDirectory: true)
-        let toolsDir = temp.appendingPathComponent("tools", isDirectory: true)
-        let extData = temp.appendingPathComponent("ext-data", isDirectory: true)
-        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: toolsDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: extData, withIntermediateDirectories: true)
+        let ws = try makeTempWorkspace(prefix: "pa23-bridge")
+        let wsRoot = ws.root
+        addTeardownBlock { try? FileManager.default.removeItem(at: wsRoot) }
+        try FileManager.default.copyItem(atPath: spacesSource, toPath: ws.spacesBin.path)
 
-        let spacesBin = toolsDir.appendingPathComponent("spaces-darwin-arm64")
-        try FileManager.default.copyItem(atPath: spacesSource, toPath: spacesBin.path)
-
-        let fixture: [String: Any] = [
-            "format": 1,
-            "seq": 10,
-            "spaces": [[
-                "id": "s1",
-                "name": "合成账本",
-                "types": [
-                    [
-                        "key": "expense",
-                        "name": "支出",
-                        "props": [["key": "amount", "name": "金额", "kind": "number"]],
-                        "flow": [["name": "待核", "phase": "todo"], ["name": "已核", "phase": "done"]]
-                    ],
-                    [
-                        "key": "secret",
-                        "name": "隐私备忘",
-                        "props": [["key": "body", "name": "内容", "kind": "text"]],
-                        "flow": [["name": "草稿", "phase": "todo"], ["name": "完成", "phase": "done"]]
-                    ]
-                ],
-                "entities": [
-                    [
-                        "id": "e2", "type": "expense", "title": "午饭", "status": "已核",
-                        "values": ["amount": 286],
-                        "created": "2026-12-26T04:34:00Z", "updated": "2026-12-26T04:34:00Z"
-                    ],
-                    [
-                        "id": "e3", "type": "expense", "title": "午饭", "status": "已核",
-                        "values": ["amount": 120],
-                        "created": "2026-12-26T04:35:00Z", "updated": "2026-12-26T04:35:00Z"
-                    ],
-                    [
-                        "id": "e9", "type": "secret", "title": "无关分类绝密标题", "status": "完成",
-                        "values": ["body": "DO_NOT_LEAK"],
-                        "created": "2026-12-26T04:36:00Z", "updated": "2026-12-26T04:36:00Z"
-                    ]
-                ]
-            ]]
-        ]
-        let fixtureFile = dataDir.appendingPathComponent("spaces.json")
+        let fixtureFile = ws.dataDir.appendingPathComponent("spaces.json")
+        let fixture = try loadSyntheticFixture()
         try JSONSerialization.data(withJSONObject: fixture, options: [.sortedKeys]).write(to: fixtureFile)
         let hashBefore = SHA256.hash(data: try Data(contentsOf: fixtureFile))
             .map { String(format: "%02x", $0) }.joined()
 
         let config: [String: String] = [
             "bridge_path": bridgePath,
-            "spaces_bin": spacesBin.path,
-            "data_dir": dataDir.path,
-            "allow": "s1:expense",
-            "clock": observedAt
+            "spaces_bin": ws.spacesBin.path,
+            "data_dir": ws.dataDir.path,
+            "allow": "s1:expense"
         ]
         let service = SummaryService(
             rawConfig: config,
-            extensionDataDir: extData.path,
+            extensionDataDir: ws.extData.path,
             source: BridgeSummarySource()
         )
 
         let card = service.render(contribution: "summary-card")
+        let cardText = viewText(card)
         XCTAssertEqual(displayedValues(card), ["2"], "real bridge must return the synthetic count 2")
-        XCTAssertTrue(viewText(card).contains("支出"))
-        XCTAssertTrue(viewText(card).contains(observedAt))
-        XCTAssertFalse(viewText(card).contains("隐私备忘"))
-        XCTAssertFalse(viewText(card).contains("DO_NOT_LEAK"))
+        XCTAssertTrue(cardText.contains("支出"))
+        let freshFriendlyTime = friendlyTimeMatch(in: cardText)
+        XCTAssertNotNil(freshFriendlyTime, "card must show friendly observation time")
+        XCTAssertFalse(containsRawISOTime(cardText), "card must not print raw ISO UTC time")
+        XCTAssertFalse(cardText.contains("隐私备忘"))
+        XCTAssertFalse(cardText.contains("DO_NOT_LEAK"))
 
         let page = service.render(contribution: "summary")
         XCTAssertEqual(displayedValues(page), ["2"])
@@ -299,21 +344,23 @@ final class SummaryCardTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fixtureFile.path)
         XCTAssertEqual(displayedValues(deniedCard), [], "permission denial must clear and hide the cached count")
         XCTAssertTrue(viewText(deniedCard).contains("未授权"))
-        XCTAssertFalse(service.hasCachedSummary)
 
         // Disconnected after a cached summary (Spaces binary unavailable).
         let service2 = SummaryService(
             rawConfig: config,
-            extensionDataDir: extData.path,
+            extensionDataDir: ws.extData.path,
             source: BridgeSummarySource()
         )
-        XCTAssertEqual(displayedValues(service2.render(contribution: "summary-card")), ["2"])
-        let hiddenBin = toolsDir.appendingPathComponent("spaces-hidden")
-        try FileManager.default.moveItem(at: spacesBin, to: hiddenBin)
+        let freshAgain = service2.render(contribution: "summary-card")
+        XCTAssertEqual(displayedValues(freshAgain), ["2"])
+        let freshTime = friendlyTimeMatch(in: viewText(freshAgain))
+        XCTAssertNotNil(freshTime)
+        let hiddenBin = ws.toolsDir.appendingPathComponent("spaces-hidden")
+        try FileManager.default.moveItem(at: ws.spacesBin, to: hiddenBin)
         let staleCard = service2.render(contribution: "summary-card")
-        try FileManager.default.moveItem(at: hiddenBin, to: spacesBin)
+        try FileManager.default.moveItem(at: hiddenBin, to: ws.spacesBin)
         XCTAssertEqual(displayedValues(staleCard), ["2"], "disconnect keeps the old value")
-        XCTAssertTrue(viewText(staleCard).contains(observedAt), "disconnect shows the old observation time")
+        XCTAssertTrue(viewText(staleCard).contains(freshTime ?? ""), "disconnect shows the old observation time")
         XCTAssertTrue(viewText(staleCard).contains("暂不可用"))
 
         let hashFinal = SHA256.hash(data: try Data(contentsOf: fixtureFile))
@@ -323,80 +370,38 @@ final class SummaryCardTests: XCTestCase {
 
     // Slice 6: extension protocol 1 runtime seam (real extension executable, no host).
     func testProtocolRuntime_initializeManifestRenderAndPermissionRevocation() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let extensionBin = ProcessInfo.processInfo.environment["PA_HOST_EXTENSION_BIN"]
-            ?? root.appendingPathComponent("host/.build/debug/personal-summary-extension").path
-        let bridgePath = ProcessInfo.processInfo.environment["PA_BRIDGE_BIN"]
-            ?? root.appendingPathComponent("bridge/.build/release/pa-bridge").path
-        let spacesSource = ProcessInfo.processInfo.environment["PA_SPACES_BIN"]
-            ?? (NSHomeDirectory() + "/.persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64")
-        guard FileManager.default.isExecutableFile(atPath: extensionBin) else {
-            XCTFail("extension executable not found at \(extensionBin); run swift build")
-            return
-        }
-        guard FileManager.default.isExecutableFile(atPath: bridgePath) else {
-            XCTFail("pa-bridge binary not found at \(bridgePath)")
-            return
-        }
-        guard FileManager.default.isExecutableFile(atPath: spacesSource) else {
-            XCTFail("Spaces binary not found at \(spacesSource)")
-            return
-        }
+        let root = repoRoot()
+        guard let extensionBin = binaryPath(
+            env: "PA_HOST_EXTENSION_BIN",
+            fallback: root.appendingPathComponent("host/.build/debug/personal-summary-extension").path,
+            label: "extension executable; run swift build"
+        ), let bridgePath = binaryPath(
+            env: "PA_BRIDGE_BIN",
+            fallback: root.appendingPathComponent("bridge/.build/release/pa-bridge").path,
+            label: "pa-bridge binary"
+        ), let spacesSource = binaryPath(
+            env: "PA_SPACES_BIN",
+            fallback: NSHomeDirectory() + "/.persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64",
+            label: "Spaces binary"
+        ) else { return }
 
-        let temp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pa23-proto-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: temp) }
-        let dataDir = temp.appendingPathComponent("data", isDirectory: true)
-        let toolsDir = temp.appendingPathComponent("tools", isDirectory: true)
-        let extData = temp.appendingPathComponent("ext-data", isDirectory: true)
-        for dir in [dataDir, toolsDir, extData] {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
-        let spacesBin = toolsDir.appendingPathComponent("spaces-darwin-arm64")
-        try FileManager.default.copyItem(atPath: spacesSource, toPath: spacesBin.path)
+        let ws = try makeTempWorkspace(prefix: "pa23-proto")
+        let wsRoot = ws.root
+        addTeardownBlock { try? FileManager.default.removeItem(at: wsRoot) }
+        try FileManager.default.copyItem(atPath: spacesSource, toPath: ws.spacesBin.path)
 
-        let fixture: [String: Any] = [
-            "format": 1,
-            "seq": 5,
-            "spaces": [[
-                "id": "s1",
-                "name": "合成账本",
-                "types": [[
-                    "key": "expense",
-                    "name": "支出",
-                    "props": [["key": "amount", "name": "金额", "kind": "number"]],
-                    "flow": [["name": "待核", "phase": "todo"], ["name": "已核", "phase": "done"]]
-                ]],
-                "entities": [
-                    [
-                        "id": "e2", "type": "expense", "title": "午饭", "status": "已核",
-                        "values": ["amount": 286],
-                        "created": "2026-12-26T04:34:00Z", "updated": "2026-12-26T04:34:00Z"
-                    ],
-                    [
-                        "id": "e3", "type": "expense", "title": "晚饭", "status": "已核",
-                        "values": ["amount": 120],
-                        "created": "2026-12-26T04:35:00Z", "updated": "2026-12-26T04:35:00Z"
-                    ]
-                ]
-            ]]
-        ]
-        let fixtureFile = dataDir.appendingPathComponent("spaces.json")
+        let fixtureFile = ws.dataDir.appendingPathComponent("spaces.json")
+        let fixture = try loadSyntheticFixture()
         try JSONSerialization.data(withJSONObject: fixture, options: [.sortedKeys]).write(to: fixtureFile)
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: extensionBin)
         process.environment = [
             "PATH": "/usr/bin:/bin",
-            "HOME": temp.path,
-            "TMPDIR": temp.path,
+            "HOME": ws.root.path,
+            "TMPDIR": ws.root.path,
             "PERSONA_EXTENSION_DIR": root.appendingPathComponent("host/extension").path,
-            "PERSONA_EXTENSION_DATA": extData.path
+            "PERSONA_EXTENSION_DATA": ws.extData.path
         ]
         let inPipe = Pipe()
         let outPipe = Pipe()
@@ -423,17 +428,16 @@ final class SummaryCardTests: XCTestCase {
 
         let config: [String: String] = [
             "bridge_path": bridgePath,
-            "spaces_bin": spacesBin.path,
-            "data_dir": dataDir.path,
-            "allow": "s1:expense",
-            "clock": observedAt
+            "spaces_bin": ws.spacesBin.path,
+            "data_dir": ws.dataDir.path,
+            "allow": "s1:expense"
         ]
         try sendLine([
             "id": 1, "method": "initialize",
             "params": [
                 "protocol": 1,
                 "config": config,
-                "extension": ["id": "personal-summary", "data_dir": extData.path]
+                "extension": ["id": "personal-summary", "data_dir": ws.extData.path]
             ]
         ])
         let initResp = try readResponse()
@@ -451,7 +455,12 @@ final class SummaryCardTests: XCTestCase {
         let contributes = manifest["contributes"] as? [String: Any] ?? [:]
         let ui = contributes["ui"] as? [[String: Any]] ?? []
         XCTAssertTrue(ui.contains { ($0["id"] as? String) == "summary-card" && ($0["placement"] as? String) == "overview_card" && ($0["opens"] as? String) == "summary" })
-        XCTAssertTrue(ui.contains { ($0["id"] as? String) == "summary" && ($0["placement"] as? String) == "nav_page" })
+        XCTAssertTrue(ui.contains { ($0["id"] as? String) == "summary" && ($0["placement"] as? String) == "extension_page" },
+                      "summary page must be an extension_page, not a host navigation entry")
+        XCTAssertFalse(ui.contains { ($0["placement"] as? String) == "nav_page" }, "manifest must not add host navigation entries")
+        let configuration = manifest["configuration"] as? [String: Any] ?? [:]
+        let properties = configuration["properties"] as? [String: Any] ?? [:]
+        XCTAssertNil(properties["clock"], "test clock hook must not be shipped in the manifest schema")
 
         try sendLine([
             "id": 4, "method": "ui.render",
@@ -461,7 +470,10 @@ final class SummaryCardTests: XCTestCase {
         let cardJSON = jsonValue(from: cardResult)
         XCTAssertEqual(displayedValues(cardJSON), ["2"])
         XCTAssertTrue(viewText(cardJSON).contains("支出"))
-        XCTAssertTrue(viewText(cardJSON).contains(observedAt))
+        XCTAssertNotNil(friendlyTimeMatch(in: viewText(cardJSON)), "card must show friendly observation time")
+        XCTAssertFalse(containsRawISOTime(viewText(cardJSON)), "card must not print raw ISO UTC time")
+        XCTAssertFalse(viewText(cardJSON).contains("隐私备忘"))
+        XCTAssertFalse(viewText(cardJSON).contains("DO_NOT_LEAK"))
 
         try sendLine([
             "id": 5, "method": "ui.render",
@@ -482,7 +494,17 @@ final class SummaryCardTests: XCTestCase {
         XCTAssertTrue(viewText(deniedJSON).contains("未授权"))
 
         try sendLine([
-            "id": 7, "method": "ui.render",
+            "id": 7, "method": "ui.action",
+            "params": ["contribution": "summary", "action": "refresh", "context": ["platform": "web", "ui_version": 10]]
+        ])
+        let refreshResp = try readResponse()
+        let refreshResult = refreshResp["result"] as? [String: Any] ?? [:]
+        let refreshedJSON = jsonValue(from: refreshResult["view"] as? [String: Any] ?? [:])
+        XCTAssertEqual(displayedValues(refreshedJSON), ["2"], "refresh action must re-read and return a fresh view")
+        XCTAssertTrue(viewText(refreshedJSON).contains("只读摘要"))
+
+        try sendLine([
+            "id": 8, "method": "ui.render",
             "params": ["contribution": "unknown", "context": [:]]
         ])
         let unknownResp = try readResponse()
@@ -494,11 +516,30 @@ final class SummaryCardTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
+    // Standards m5: card shows every authorized category count instead of silently truncating.
+    func testCardShowsAllAuthorizedCountsWithExplicitOverflow() {
+        let categories = (1...7).map { index in
+            CategorySummary(spaceId: "s1", categoryKey: "c\(index)", categoryName: "分类\(index)", count: index)
+        }
+        let allow = categories.map { "s1:c\($0.count)" }.joined(separator: ",")
+        var config = baseConfig
+        config["allow"] = allow
+        let service = makeService([.snapshot(snapshot(categories))], config: config)
+        let card = service.render(contribution: "summary-card")
+        let text = viewText(card)
+        for index in 1...7 {
+            XCTAssertTrue(text.contains("分类\(index)"), "card must show category \(index) without silent truncation")
+            XCTAssertTrue(hasStandaloneToken(String(index), in: text), "card must show count \(index) without hiding it")
+        }
+        XCTAssertTrue(text.contains("另有 1 个已授权分类：分类7 7"), "overflow must be explicit and still list hidden counts")
+    }
+
     // Free-exploration counterexample: different synthetic input, two allowed categories,
     // duplicate allow entry, zero-count category, and an invalid allow entry.
     func testCounterexample_differentSyntheticInputMultipleAllowAndInvalidAllow() {
         let notes = CategorySummary(spaceId: "s2", categoryKey: "notes", categoryName: "笔记", count: 0)
-        let otherTime = "2026-01-02T08:00:00Z"
+        let otherTime = ObservationTime(rawValue: "2026-01-02T08:00:00Z")
+        let friendlyOtherTime = "2026-01-02 16:00（Asia/Shanghai）"
         var config = baseConfig
         config["allow"] = " s1:expense , s2:notes , s1:expense "
         let service = makeService([
@@ -509,7 +550,8 @@ final class SummaryCardTests: XCTestCase {
         XCTAssertEqual(displayedValues(card), ["2", "0"])
         XCTAssertTrue(viewText(card).contains("支出"))
         XCTAssertTrue(viewText(card).contains("笔记"))
-        XCTAssertTrue(viewText(card).contains(otherTime))
+        XCTAssertTrue(viewText(card).contains(friendlyOtherTime))
+        XCTAssertFalse(viewText(card).contains(otherTime.rawValue))
         XCTAssertFalse(viewText(card).contains("隐私备忘"))
 
         let page = service.render(contribution: "summary")

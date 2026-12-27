@@ -65,11 +65,15 @@ while let line = readLine(strippingNewline: true) {
         let dataDir = (extensionInfo["data_dir"] as? String)
             ?? ProcessInfo.processInfo.environment["PERSONA_EXTENSION_DATA"]
             ?? ""
-        service = SummaryService(
-            rawConfig: loadedConfig,
-            extensionDataDir: dataDir,
-            source: BridgeSummarySource()
-        )
+        if let existing = service {
+            existing.updateConfiguration(loadedConfig)
+        } else {
+            service = SummaryService(
+                rawConfig: loadedConfig,
+                extensionDataDir: dataDir,
+                source: BridgeSummarySource()
+            )
+        }
         send([
             "id": id,
             "result": [
@@ -99,7 +103,22 @@ while let line = readLine(strippingNewline: true) {
         let view = service.render(contribution: contribution)
         send(["id": id, "result": view.toAny()])
     case "ui.action":
-        send(["id": id, "result": [:]])
+        let contribution = params["contribution"] as? String ?? ""
+        let action = params["action"] as? String ?? ""
+        guard let service else {
+            send(errorResponse(id: id, code: "not_initialized", message: "not initialized"))
+            continue
+        }
+        guard contribution == "summary" || contribution == "summary-card" else {
+            send(errorResponse(id: id, code: "no_contribution", message: "unknown contribution"))
+            continue
+        }
+        if action == "refresh" {
+            let view = service.render(contribution: contribution)
+            send(["id": id, "result": ["view": view.toAny()]])
+        } else {
+            send(["id": id, "result": [:]])
+        }
     default:
         send(errorResponse(id: id, code: "unknown_method", message: "unknown method \(method)"))
     }

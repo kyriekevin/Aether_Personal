@@ -288,6 +288,32 @@ async function perfOpenCard(cdp, step) {
   };
 }
 
+async function readCardText(cdp, cardHref, containsText) {
+  return await evalExpr(cdp, `(() => {
+    const hrefWant = ${JSON.stringify(cardHref)};
+    const wanted = ${JSON.stringify(containsText || "")};
+    const a = Array.from(document.querySelectorAll('a')).find(a => (a.getAttribute('href') || '').includes(hrefWant));
+    if (!a) return '';
+    let el = a;
+    for (let i = 0; i < 7 && el; i++) {
+      const t = el.innerText || '';
+      if (!wanted || t.includes(wanted)) return t;
+      el = el.parentElement;
+    }
+    return a.innerText || '';
+  })()`);
+}
+
+async function clickCard(cdp, cardHref) {
+  return await evalExpr(cdp, `(() => {
+    const hrefWant = ${JSON.stringify(cardHref)};
+    const a = Array.from(document.querySelectorAll('a')).find(a => (a.getAttribute('href') || '').includes(hrefWant));
+    if (!a) return {clicked: false};
+    a.click();
+    return {clicked: true, tag: a.tagName, href: a.getAttribute('href') || ''};
+  })()`);
+}
+
 async function clickText(cdp, text) {
   const expr = `(() => {
     const wanted = ${JSON.stringify(text)};
@@ -308,6 +334,25 @@ async function clickText(cdp, text) {
     return {clicked: false};
   })()`;
   return await evalExpr(cdp, expr);
+}
+
+async function sidebarLinks(cdp) {
+  return await evalExpr(cdp, `(() => {
+    const roots = Array.from(document.querySelectorAll('nav, aside, [role="navigation"], [class*="sidebar"], [data-sidebar]'));
+    const rows = [];
+    const seen = new Set();
+    for (const root of roots) {
+      for (const a of root.querySelectorAll('a')) {
+        const href = a.getAttribute('href') || '';
+        const text = (a.innerText || a.textContent || '').replace(/\\s+/g, ' ').trim();
+        const key = href + '|' + text;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        rows.push({href, text});
+      }
+    }
+    return rows;
+  })()`);
 }
 
 async function main() {
@@ -339,8 +384,24 @@ async function main() {
       await sleep(step.waitMs ?? 1200);
       out.results.push({ op, ...res, href: await evalExpr(cdp, "location.href") });
       if (!res.clicked && step.optional !== true) { out.failed = true; break; }
+    } else if (op === "readCardText") {
+      const cardText = await readCardText(cdp, step.cardHref, step.contains || "");
+      out.results.push({ op, cardText });
+      if (!cardText && step.optional !== true) { out.failed = true; break; }
+    } else if (op === "clickCard") {
+      const res = await clickCard(cdp, step.cardHref);
+      await sleep(step.waitMs ?? 1200);
+      out.results.push({ op, ...res, href: await evalExpr(cdp, "location.href") });
+      if (!res.clicked && step.optional !== true) { out.failed = true; break; }
     } else if (op === "eval") {
       out.results.push({ op, name: step.name, value: await evalExpr(cdp, step.expr) });
+    } else if (op === "containsTexts") {
+      const body = await bodyText(cdp);
+      const value = {};
+      for (const [key, text] of Object.entries(step.texts || {})) value[key] = body.includes(text);
+      out.results.push({ op, name: step.name, value });
+    } else if (op === "sidebarLinks") {
+      out.results.push({ op, name: step.name, value: await sidebarLinks(cdp) });
     } else if (op === "text") {
       out.results.push({ op, name: step.name, text: await bodyText(cdp) });
     } else if (op === "screenshot") {

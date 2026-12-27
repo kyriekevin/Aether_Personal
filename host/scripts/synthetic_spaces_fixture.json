@@ -1,0 +1,89 @@
+{
+  "format": 1,
+  "seq": 10,
+  "spaces": [
+    {
+      "id": "s1",
+      "name": "合成账本",
+      "types": [
+        {
+          "key": "expense",
+          "name": "支出",
+          "props": [
+            {
+              "key": "amount",
+              "name": "金额",
+              "kind": "number"
+            }
+          ],
+          "flow": [
+            {
+              "name": "待核",
+              "phase": "todo"
+            },
+            {
+              "name": "已核",
+              "phase": "done"
+            }
+          ]
+        },
+        {
+          "key": "secret",
+          "name": "隐私备忘",
+          "props": [
+            {
+              "key": "body",
+              "name": "内容",
+              "kind": "text"
+            }
+          ],
+          "flow": [
+            {
+              "name": "草稿",
+              "phase": "todo"
+            },
+            {
+              "name": "完成",
+              "phase": "done"
+            }
+          ]
+        }
+      ],
+      "entities": [
+        {
+          "id": "e2",
+          "type": "expense",
+          "title": "午饭",
+          "status": "已核",
+          "values": {
+            "amount": 286
+          },
+          "created": "2026-12-26T04:34:00Z",
+          "updated": "2026-12-26T04:34:00Z"
+        },
+        {
+          "id": "e3",
+          "type": "expense",
+          "title": "午饭",
+          "status": "已核",
+          "values": {
+            "amount": 120
+          },
+          "created": "2026-12-26T04:35:00Z",
+          "updated": "2026-12-26T04:35:00Z"
+        },
+        {
+          "id": "e9",
+          "type": "secret",
+          "title": "无关分类绝密标题",
+          "status": "完成",
+          "values": {
+            "body": "DO_NOT_LEAK"
+          },
+          "created": "2026-12-26T04:36:00Z",
+          "updated": "2026-12-26T04:36:00Z"
+        }
+      ]
+    }
+  ]
+}
