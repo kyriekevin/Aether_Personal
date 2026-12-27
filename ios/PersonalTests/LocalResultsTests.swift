@@ -31,6 +31,198 @@ private func makeLocalDate(
     return try XCTUnwrap(components.date)
 }
 
+/// Store decorator that forwards to a real SQLite store and fails the next configured
+/// `fetchLocalResults` calls, simulating a commit that succeeded followed by a failed refresh.
+private final class RefreshFailingTimelineStore: TimelineStore, @unchecked Sendable {
+    private let underlying: SQLiteTimelineStore
+    private let lock = NSLock()
+    private var failingRefreshesRemaining: Int
+
+    init(underlying: SQLiteTimelineStore, failingRefreshes: Int = 0) {
+        self.underlying = underlying
+        self.failingRefreshesRemaining = failingRefreshes
+    }
+
+    func armFailingRefreshes(_ count: Int) {
+        lock.lock()
+        failingRefreshesRemaining = count
+        lock.unlock()
+    }
+
+    private func consumeRefreshFailure() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard failingRefreshesRemaining > 0 else { return false }
+        failingRefreshesRemaining -= 1
+        return true
+    }
+
+    func saveCapture(rawText: String, requestId: String) throws -> SaveReceipt {
+        try underlying.saveCapture(rawText: rawText, requestId: requestId)
+    }
+
+    func saveCapture(rawText: String, requestId: String, occurrence: EventOccurrence) throws -> SaveReceipt {
+        try underlying.saveCapture(rawText: rawText, requestId: requestId, occurrence: occurrence)
+    }
+
+    func fetchEntries() throws -> [TimelineEntry] {
+        try underlying.fetchEntries()
+    }
+
+    func fetchEntry(id: UUID) throws -> TimelineEntry? {
+        try underlying.fetchEntry(id: id)
+    }
+
+    func correctEntryDate(id: UUID, occurrence: EventOccurrence) throws -> TimelineEntry {
+        try underlying.correctEntryDate(id: id, occurrence: occurrence)
+    }
+
+    func undoCorrection(id: UUID) throws -> TimelineEntry {
+        try underlying.undoCorrection(id: id)
+    }
+
+    func addLocalResults(entryId: UUID, drafts: [LocalResultDraft], requestId: String) throws -> LocalResultsAddReceipt {
+        try underlying.addLocalResults(entryId: entryId, drafts: drafts, requestId: requestId)
+    }
+
+    func editLocalResult(_ guardToken: LocalResultGuard, kind: LocalResultKind) throws -> LocalResult {
+        try underlying.editLocalResult(guardToken, kind: kind)
+    }
+
+    func rejectLocalResult(_ guardToken: LocalResultGuard) throws {
+        try underlying.rejectLocalResult(guardToken)
+    }
+
+    func confirmLocalResults(entryId: UUID, items: [LocalResultGuard], requestId: String) throws -> LocalConfirmationReceipt {
+        try underlying.confirmLocalResults(entryId: entryId, items: items, requestId: requestId)
+    }
+
+    func undoLocalResult(_ guardToken: LocalResultGuard) throws -> LocalResult {
+        try underlying.undoLocalResult(guardToken)
+    }
+
+    func fetchLocalResults(entryId: UUID) throws -> [LocalResult] {
+        if consumeRefreshFailure() {
+            throw TimelineStoreError.storageUnavailable("Simulated post-commit refresh failure")
+        }
+        return try underlying.fetchLocalResults(entryId: entryId)
+    }
+
+    func fetchAllLocalResults() throws -> [LocalResult] {
+        try underlying.fetchAllLocalResults()
+    }
+
+    func fetchReceipts(entryId: UUID) throws -> [LocalConfirmationReceipt] {
+        try underlying.fetchReceipts(entryId: entryId)
+    }
+
+    func fetchAllReceipts() throws -> [LocalConfirmationReceipt] {
+        try underlying.fetchAllReceipts()
+    }
+}
+
+/// Fixture setup only: raw DDL reproduces the old on-disk schema shared by PA-01/PA-03
+///(legacy NOT NULL occurred_at_ms) and PA-04 (nullable occurred_at_ms + version history) so
+/// the additive local-result migration can be opened by the current store. All assertions go
+/// through the public store/view-model API.
+private func legacyDiskSchemaSQL(
+    nullableOccurredAt: Bool,
+    includesSpaceTables: Bool,
+    includesVersionHistory: Bool
+) -> String {
+    let occurredColumn = nullableOccurredAt ? "occurred_at_ms INTEGER" : "occurred_at_ms INTEGER NOT NULL"
+    let eventVersionColumn = includesVersionHistory ? ",\n    current_version INTEGER NOT NULL DEFAULT 1" : ""
+    var sql = """
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE captures (
+            id TEXT PRIMARY KEY NOT NULL,
+            request_id TEXT NOT NULL UNIQUE,
+            raw_text TEXT NOT NULL,
+            \(occurredColumn),
+            original_tz_id TEXT NOT NULL,
+            original_utc_offset_s INTEGER NOT NULL,
+            received_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE events (
+            id TEXT PRIMARY KEY NOT NULL,
+            capture_id TEXT NOT NULL REFERENCES captures(id),
+            summary TEXT NOT NULL,
+            \(occurredColumn),
+            original_tz_id TEXT NOT NULL,
+            original_utc_offset_s INTEGER NOT NULL,
+            received_at_ms INTEGER NOT NULL,
+            seq INTEGER NOT NULL\(eventVersionColumn)
+        );
+        CREATE TABLE receipts (
+            id TEXT PRIMARY KEY NOT NULL,
+            capture_id TEXT NOT NULL REFERENCES captures(id),
+            event_id TEXT NOT NULL REFERENCES events(id),
+            request_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            saved_at_ms INTEGER NOT NULL
+        );
+        """
+    if includesVersionHistory {
+        sql += """
+
+            CREATE TABLE event_versions (
+                id TEXT PRIMARY KEY NOT NULL,
+                event_id TEXT NOT NULL REFERENCES events(id),
+                version_number INTEGER NOT NULL,
+                occurred_at_ms INTEGER,
+                original_tz_id TEXT NOT NULL,
+                original_utc_offset_s INTEGER NOT NULL,
+                date_precision TEXT NOT NULL,
+                occurred_day TEXT,
+                created_at_ms INTEGER NOT NULL,
+                UNIQUE(event_id, version_number)
+            );
+            CREATE INDEX idx_event_versions_event ON event_versions(event_id, version_number);
+            """
+    }
+    if includesSpaceTables {
+        sql += """
+
+            CREATE TABLE space_sources (
+                id TEXT PRIMARY KEY NOT NULL,
+                source_instance TEXT NOT NULL,
+                space_id TEXT NOT NULL,
+                space_name TEXT NOT NULL,
+                observed_at_text TEXT NOT NULL,
+                observed_at_ms INTEGER NOT NULL,
+                scope_id TEXT NOT NULL,
+                categories_json TEXT NOT NULL,
+                content_fingerprint TEXT NOT NULL,
+                entry_count INTEGER NOT NULL,
+                is_stale INTEGER NOT NULL DEFAULT 0,
+                stale_reason TEXT,
+                imported_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE space_entries (
+                source_id TEXT NOT NULL,
+                entry_id TEXT NOT NULL,
+                category_key TEXT NOT NULL,
+                category_name TEXT NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL,
+                phase TEXT NOT NULL,
+                values_json TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                observed_at_text TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                PRIMARY KEY (source_id, entry_id)
+            );
+            CREATE TABLE space_search_index (
+                source_id TEXT NOT NULL,
+                entry_id TEXT NOT NULL,
+                haystack TEXT NOT NULL,
+                PRIMARY KEY (source_id, entry_id)
+            );
+            """
+    }
+    return sql
+}
+
 final class LocalResultsTests: XCTestCase {
     private var tempDir: URL!
 
@@ -108,9 +300,9 @@ final class LocalResultsTests: XCTestCase {
         XCTAssertEqual(added.results[1].noteText, "只计杯数，不推算毫克")
 
         // Nothing counted as confirmed while still suggested.
-        XCTAssertEqual(vm.coffeeCupCount(for: entry.id), 0)
-        XCTAssertEqual(vm.confirmedPromiseCount(for: entry.id), 0)
-        XCTAssertEqual(vm.pendingReviewExpenseCents(for: entry.id), 0)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: vm.localResults(for: entry.id)), 0)
+        XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: vm.localResults(for: entry.id)), 0)
+        XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: vm.localResults(for: entry.id)), 0)
         XCTAssertNil(vm.latestLocalReceipt(for: entry.id))
 
         // One atomic confirmation commit produces the local receipt.
@@ -132,9 +324,9 @@ final class LocalResultsTests: XCTestCase {
         XCTAssertEqual(vm.entries.count, 1)
         XCTAssertEqual(vm.dayEntries.map(\.id), [entry.id])
         XCTAssertEqual(try store.fetchEntries().count, 1)
-        XCTAssertEqual(vm.coffeeCupCount(for: entry.id), 1)
-        XCTAssertEqual(vm.confirmedPromiseCount(for: entry.id), 1)
-        XCTAssertEqual(vm.pendingReviewExpenseCents(for: entry.id), 26800)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: vm.localResults(for: entry.id)), 1)
+        XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: vm.localResults(for: entry.id)), 1)
+        XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: vm.localResults(for: entry.id)), 26800)
         XCTAssertEqual(
             LocalResultSummary.detailSummaryText(for: confirmed),
             "支出候选待核对 ¥268.00 · 咖啡 1 杯 · 承诺 1 条"
@@ -162,9 +354,9 @@ final class LocalResultsTests: XCTestCase {
         XCTAssertEqual(restarted.entries.count, 1)
         XCTAssertEqual(restarted.localResults(for: entry.id).map(\.id), added.results.map(\.id))
         XCTAssertTrue(restarted.localResults(for: entry.id).allSatisfy { $0.state == .confirmed })
-        XCTAssertEqual(restarted.coffeeCupCount(for: entry.id), 1)
-        XCTAssertEqual(restarted.confirmedPromiseCount(for: entry.id), 1)
-        XCTAssertEqual(restarted.pendingReviewExpenseCents(for: entry.id), 26800)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: restarted.localResults(for: entry.id)), 1)
+        XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: restarted.localResults(for: entry.id)), 1)
+        XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: restarted.localResults(for: entry.id)), 26800)
         let restoredReceipt = try XCTUnwrap(restarted.latestLocalReceipt(for: entry.id))
         XCTAssertEqual(restoredReceipt.id, receipt.id)
         XCTAssertEqual(restoredReceipt.requestId, "pa05-ac1-confirm")
@@ -192,11 +384,7 @@ final class LocalResultsTests: XCTestCase {
         XCTAssertEqual(expense.valueText, "¥268.00")
 
         XCTAssertTrue(
-            vm.editLocalResult(
-                entryId: entry.id,
-                id: expense.id,
-                expectedRevision: expense.revision,
-                kind: .expenseCandidate(amountCents: 28600)
+            vm.editLocalResult(entryId: entry.id, LocalResultGuard(id: expense.id, expectedRevision: expense.revision), kind: .expenseCandidate(amountCents: 28600)
             )
         )
         XCTAssertNil(vm.localResultErrorMessage)
@@ -255,7 +443,7 @@ final class LocalResultsTests: XCTestCase {
         let promise = try XCTUnwrap(confirmed.first { $0.category == .promise })
 
         XCTAssertTrue(
-            vm.undoLocalResult(entryId: entry.id, id: coffee.id, expectedRevision: coffee.revision)
+            vm.undoLocalResult(entryId: entry.id, LocalResultGuard(id: coffee.id, expectedRevision: coffee.revision))
         )
         XCTAssertNil(vm.localResultErrorMessage)
 
@@ -276,9 +464,9 @@ final class LocalResultsTests: XCTestCase {
         XCTAssertEqual(untouchedExpense.state, .confirmed)
         XCTAssertEqual(untouchedExpense.revision, expense.revision)
 
-        XCTAssertEqual(vm.coffeeCupCount(for: entry.id), 0)
-        XCTAssertEqual(vm.confirmedPromiseCount(for: entry.id), 1)
-        XCTAssertEqual(vm.pendingReviewExpenseCents(for: entry.id), 26800)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: vm.localResults(for: entry.id)), 0)
+        XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: vm.localResults(for: entry.id)), 1)
+        XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: vm.localResults(for: entry.id)), 26800)
         XCTAssertEqual(
             LocalResultSummary.detailSummaryText(for: afterUndo),
             "支出候选待核对 ¥268.00 · 咖啡 0 杯 · 承诺 1 条"
@@ -306,9 +494,9 @@ final class LocalResultsTests: XCTestCase {
         XCTAssertEqual(restored.first { $0.category == .coffee }?.state, .undone)
         XCTAssertEqual(restored.first { $0.category == .promise }?.state, .confirmed)
         XCTAssertEqual(restored.first { $0.category == .expenseCandidate }?.state, .confirmed)
-        XCTAssertEqual(restarted.coffeeCupCount(for: entry.id), 0)
-        XCTAssertEqual(restarted.confirmedPromiseCount(for: entry.id), 1)
-        XCTAssertEqual(restarted.pendingReviewExpenseCents(for: entry.id), 26800)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: restarted.localResults(for: entry.id)), 0)
+        XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: restarted.localResults(for: entry.id)), 1)
+        XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: restarted.localResults(for: entry.id)), 26800)
         XCTAssertEqual(restarted.latestLocalReceipt(for: entry.id)?.id, receipt.id)
         XCTAssertEqual(restarted.entry(id: entry.id)?.rawText, lunchRawText)
     }
@@ -386,16 +574,16 @@ final class LocalResultsTests: XCTestCase {
             XCTAssertTrue(results.allSatisfy { $0.revision == 1 })
             XCTAssertNil(vm.latestLocalReceipt(for: entry.id))
             XCTAssertTrue(try store.fetchAllReceipts().isEmpty)
-            XCTAssertEqual(vm.coffeeCupCount(for: entry.id), 0)
-            XCTAssertEqual(vm.confirmedPromiseCount(for: entry.id), 0)
-            XCTAssertEqual(vm.pendingReviewExpenseCents(for: entry.id), 0)
+            XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: vm.localResults(for: entry.id)), 0)
+            XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: vm.localResults(for: entry.id)), 0)
+            XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: vm.localResults(for: entry.id)), 0)
 
             // Retry the same request -> complete new version; replay returns the same receipt.
             let receipt = try XCTUnwrap(vm.confirmSuggestedResults(entryId: entry.id, requestId: "pa05-ac3-confirm"))
             XCTAssertFalse(receipt.wasDeduplicated)
             XCTAssertEqual(receipt.confirmedCount, 3)
-            XCTAssertEqual(vm.coffeeCupCount(for: entry.id), 1)
-            let originalItems = results.map { LocalResultRevision(id: $0.id, expectedRevision: $0.revision) }
+            XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: vm.localResults(for: entry.id)), 1)
+            let originalItems = results.map { LocalResultGuard(id: $0.id, expectedRevision: $0.revision) }
             let replayed = try store.confirmLocalResults(entryId: entry.id, items: originalItems, requestId: "pa05-ac3-confirm")
             XCTAssertTrue(replayed.wasDeduplicated)
             XCTAssertEqual(replayed.id, receipt.id)
@@ -434,22 +622,14 @@ final class LocalResultsTests: XCTestCase {
         let promise = try XCTUnwrap(added.results.first { $0.category == .promise })
 
         XCTAssertTrue(
-            vm.editLocalResult(
-                entryId: entry.id,
-                id: expense.id,
-                expectedRevision: 1,
-                kind: .expenseCandidate(amountCents: 28600)
+            vm.editLocalResult(entryId: entry.id, LocalResultGuard(id: expense.id, expectedRevision: 1), kind: .expenseCandidate(amountCents: 28600)
             )
         )
         XCTAssertEqual(vm.localResults(for: entry.id).first { $0.id == expense.id }?.revision, 2)
 
         // Stale edit based on revision 1 is rejected and keeps the newer 286 value.
         XCTAssertFalse(
-            vm.editLocalResult(
-                entryId: entry.id,
-                id: expense.id,
-                expectedRevision: 1,
-                kind: .expenseCandidate(amountCents: 99900)
+            vm.editLocalResult(entryId: entry.id, LocalResultGuard(id: expense.id, expectedRevision: 1), kind: .expenseCandidate(amountCents: 99900)
             )
         )
         XCTAssertEqual(vm.localResultErrorMessage, "内容已过期，请重新查看后再试")
@@ -458,17 +638,17 @@ final class LocalResultsTests: XCTestCase {
         XCTAssertEqual(afterStaleEdit.first { $0.id == expense.id }?.kind, .expenseCandidate(amountCents: 28600))
         XCTAssertEqual(afterStaleEdit.first { $0.id == expense.id }?.revision, 2)
         XCTAssertThrowsError(
-            try store.editLocalResult(id: expense.id, expectedRevision: 1, kind: .expenseCandidate(amountCents: 99900))
+            try store.editLocalResult(LocalResultGuard(id: expense.id, expectedRevision: 1), kind: .expenseCandidate(amountCents: 99900))
         ) { error in
             XCTAssertEqual(error as? TimelineStoreError, .staleLocalResultRevision)
         }
 
         // Edit the coffee to 2 cups so the earlier promise/coffee revisions become stale for confirm.
-        XCTAssertTrue(vm.editLocalResult(entryId: entry.id, id: coffee.id, expectedRevision: 1, kind: .coffee(cups: 2)))
+        XCTAssertTrue(vm.editLocalResult(entryId: entry.id, LocalResultGuard(id: coffee.id, expectedRevision: 1), kind: .coffee(cups: 2)))
         let staleItems = [
-            LocalResultRevision(id: expense.id, expectedRevision: 2),
-            LocalResultRevision(id: coffee.id, expectedRevision: 1),
-            LocalResultRevision(id: promise.id, expectedRevision: 1)
+            LocalResultGuard(id: expense.id, expectedRevision: 2),
+            LocalResultGuard(id: coffee.id, expectedRevision: 1),
+            LocalResultGuard(id: promise.id, expectedRevision: 1)
         ]
         XCTAssertThrowsError(
             try store.confirmLocalResults(entryId: entry.id, items: staleItems, requestId: "pa05-ac3-stale-confirm")
@@ -485,8 +665,8 @@ final class LocalResultsTests: XCTestCase {
         // The normal view-model confirm uses the fresh revisions and succeeds.
         let receipt = try XCTUnwrap(vm.confirmSuggestedResults(entryId: entry.id, requestId: "pa05-ac3-fresh-confirm"))
         XCTAssertEqual(receipt.confirmedCount, 3)
-        XCTAssertEqual(vm.coffeeCupCount(for: entry.id), 2)
-        XCTAssertEqual(vm.pendingReviewExpenseCents(for: entry.id), 28600)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: vm.localResults(for: entry.id)), 2)
+        XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: vm.localResults(for: entry.id)), 28600)
         XCTAssertEqual(vm.entry(id: entry.id)?.rawText, lunchRawText)
 
         let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
@@ -513,32 +693,32 @@ final class LocalResultsTests: XCTestCase {
         XCTAssertEqual(confirmed.map(\.id), added.results.map(\.id))
         XCTAssertTrue(confirmed.allSatisfy { $0.revision == 2 })
 
-        XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, id: coffee.id, expectedRevision: 2))
+        XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, LocalResultGuard(id: coffee.id, expectedRevision: 2)))
         let afterFirstUndo = try XCTUnwrap(vm.localResults(for: entry.id).first { $0.id == coffee.id })
         XCTAssertEqual(afterFirstUndo.state, .undone)
         XCTAssertEqual(afterFirstUndo.revision, 3)
-        XCTAssertEqual(vm.coffeeCupCount(for: entry.id), 0)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: vm.localResults(for: entry.id)), 0)
 
         // Second undo with the current revision and a replayed undo with the old revision: both no-op.
-        XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, id: coffee.id, expectedRevision: 3))
-        XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, id: coffee.id, expectedRevision: 2))
+        XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, LocalResultGuard(id: coffee.id, expectedRevision: 3)))
+        XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, LocalResultGuard(id: coffee.id, expectedRevision: 2)))
         let afterSecondUndo = try XCTUnwrap(vm.localResults(for: entry.id).first { $0.id == coffee.id })
         XCTAssertEqual(afterSecondUndo.state, .undone)
         XCTAssertEqual(afterSecondUndo.revision, 3, "A repeated undo must not bump revision or subtract again")
         XCTAssertEqual(afterSecondUndo.updatedAt, afterFirstUndo.updatedAt)
-        XCTAssertEqual(vm.coffeeCupCount(for: entry.id), 0, "Coffee count stays at zero, never negative")
-        XCTAssertEqual(vm.confirmedPromiseCount(for: entry.id), 1)
-        XCTAssertEqual(vm.pendingReviewExpenseCents(for: entry.id), 26800)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: vm.localResults(for: entry.id)), 0, "Coffee count stays at zero, never negative")
+        XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: vm.localResults(for: entry.id)), 1)
+        XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: vm.localResults(for: entry.id)), 26800)
 
         // Undo the expense twice: pending-review amount drops once to zero, never below zero.
-        XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, id: expense.id, expectedRevision: 2))
-        XCTAssertEqual(vm.pendingReviewExpenseCents(for: entry.id), 0)
-        XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, id: expense.id, expectedRevision: 3))
-        XCTAssertEqual(vm.pendingReviewExpenseCents(for: entry.id), 0, "Second expense undo must not subtract extra value")
+        XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, LocalResultGuard(id: expense.id, expectedRevision: 2)))
+        XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: vm.localResults(for: entry.id)), 0)
+        XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, LocalResultGuard(id: expense.id, expectedRevision: 3)))
+        XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: vm.localResults(for: entry.id)), 0, "Second expense undo must not subtract extra value")
         let expenseAfterUndo = try XCTUnwrap(vm.localResults(for: entry.id).first { $0.id == expense.id })
         XCTAssertEqual(expenseAfterUndo.state, .undone)
         XCTAssertEqual(expenseAfterUndo.revision, 3)
-        XCTAssertEqual(vm.confirmedPromiseCount(for: entry.id), 1)
+        XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: vm.localResults(for: entry.id)), 1)
 
         let untouchedPromise = try XCTUnwrap(vm.localResults(for: entry.id).first { $0.id == promise.id })
         XCTAssertEqual(untouchedPromise.state, .confirmed)
@@ -554,9 +734,9 @@ final class LocalResultsTests: XCTestCase {
         XCTAssertEqual(restored.first { $0.id == expense.id }?.state, .undone)
         XCTAssertEqual(restored.first { $0.id == expense.id }?.revision, 3)
         XCTAssertEqual(restored.first { $0.id == promise.id }?.state, .confirmed)
-        XCTAssertEqual(restarted.coffeeCupCount(for: entry.id), 0)
-        XCTAssertEqual(restarted.pendingReviewExpenseCents(for: entry.id), 0)
-        XCTAssertEqual(restarted.confirmedPromiseCount(for: entry.id), 1)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: restarted.localResults(for: entry.id)), 0)
+        XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: restarted.localResults(for: entry.id)), 0)
+        XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: restarted.localResults(for: entry.id)), 1)
         XCTAssertEqual(restarted.latestLocalReceipt(for: entry.id)?.confirmedCount, 3)
         XCTAssertEqual(restarted.entry(id: entry.id)?.rawText, lunchRawText)
         XCTAssertEqual(try restartedStore.fetchEntries().count, 1)
@@ -618,11 +798,11 @@ final class LocalResultsTests: XCTestCase {
         let promise = try XCTUnwrap(added.results.first { $0.category == .promise })
 
         // Stale reject (wrong revision) leaves the suggestion in place.
-        XCTAssertFalse(vm.rejectLocalResult(entryId: entry.id, id: promise.id, expectedRevision: 0))
+        XCTAssertFalse(vm.rejectLocalResult(entryId: entry.id, LocalResultGuard(id: promise.id, expectedRevision: 0)))
         XCTAssertEqual(vm.localResultErrorMessage, "内容已过期，请重新查看后再试")
         XCTAssertEqual(vm.localResults(for: entry.id).count, 3)
 
-        XCTAssertTrue(vm.rejectLocalResult(entryId: entry.id, id: promise.id, expectedRevision: promise.revision))
+        XCTAssertTrue(vm.rejectLocalResult(entryId: entry.id, LocalResultGuard(id: promise.id, expectedRevision: promise.revision)))
         let afterReject = vm.localResults(for: entry.id)
         XCTAssertEqual(afterReject.map(\.id), [expense.id, coffee.id])
         XCTAssertFalse(afterReject.contains { $0.id == promise.id })
@@ -635,7 +815,7 @@ final class LocalResultsTests: XCTestCase {
         let receipt = try XCTUnwrap(vm.confirmSuggestedResults(entryId: entry.id, requestId: "pa05-s1-confirm"))
         XCTAssertEqual(receipt.confirmedCount, 2)
         let confirmedCoffee = try XCTUnwrap(vm.localResults(for: entry.id).first { $0.category == .coffee })
-        XCTAssertFalse(vm.rejectLocalResult(entryId: entry.id, id: confirmedCoffee.id, expectedRevision: confirmedCoffee.revision))
+        XCTAssertFalse(vm.rejectLocalResult(entryId: entry.id, LocalResultGuard(id: confirmedCoffee.id, expectedRevision: confirmedCoffee.revision)))
         XCTAssertEqual(vm.localResultErrorMessage, "当前状态不能执行操作")
         XCTAssertEqual(vm.localResults(for: entry.id).first { $0.category == .coffee }?.state, .confirmed)
 
@@ -644,9 +824,9 @@ final class LocalResultsTests: XCTestCase {
         let restarted = TimelineViewModel(store: restartedStore, clock: clock)
         XCTAssertTrue(restarted.loadEntries())
         XCTAssertEqual(restarted.localResults(for: entry.id).map(\.id), [expense.id, coffee.id])
-        XCTAssertEqual(restarted.coffeeCupCount(for: entry.id), 1)
-        XCTAssertEqual(restarted.confirmedPromiseCount(for: entry.id), 0)
-        XCTAssertEqual(restarted.pendingReviewExpenseCents(for: entry.id), 26800)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: restarted.localResults(for: entry.id)), 1)
+        XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: restarted.localResults(for: entry.id)), 0)
+        XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: restarted.localResults(for: entry.id)), 26800)
         XCTAssertEqual(restarted.entry(id: entry.id)?.rawText, lunchRawText)
     }
 
@@ -684,19 +864,11 @@ final class LocalResultsTests: XCTestCase {
             let promise = try XCTUnwrap(added.results.first { $0.category == .promise })
 
             XCTAssertTrue(
-                vm.editLocalResult(
-                    entryId: entry.id,
-                    id: expense.id,
-                    expectedRevision: 1,
-                    kind: .expenseCandidate(amountCents: 9999)
+                vm.editLocalResult(entryId: entry.id, LocalResultGuard(id: expense.id, expectedRevision: 1), kind: .expenseCandidate(amountCents: 9999)
                 )
             )
             XCTAssertTrue(
-                vm.editLocalResult(
-                    entryId: entry.id,
-                    id: promise.id,
-                    expectedRevision: 1,
-                    kind: .promise(text: "  周日晚上给妈妈打电话  ")
+                vm.editLocalResult(entryId: entry.id, LocalResultGuard(id: promise.id, expectedRevision: 1), kind: .promise(text: "  周日晚上给妈妈打电话  ")
                 )
             )
             let edited = vm.localResults(for: entry.id)
@@ -724,14 +896,14 @@ final class LocalResultsTests: XCTestCase {
             let extraExpense = try XCTUnwrap(extra.results.first)
             XCTAssertEqual(extraExpense.sourceVersionNumber, 2)
             XCTAssertEqual(vm.localResults(for: entry.id).count, 4)
-            XCTAssertTrue(vm.rejectLocalResult(entryId: entry.id, id: extraExpense.id, expectedRevision: extraExpense.revision))
+            XCTAssertTrue(vm.rejectLocalResult(entryId: entry.id, LocalResultGuard(id: extraExpense.id, expectedRevision: extraExpense.revision)))
             XCTAssertEqual(vm.localResults(for: entry.id).map(\.id), [expense.id, coffee.id, promise.id])
 
             let receipt = try XCTUnwrap(vm.confirmSuggestedResults(entryId: entry.id, requestId: "explore-confirm"))
             XCTAssertEqual(receipt.confirmedCount, 3)
-            XCTAssertEqual(vm.pendingReviewExpenseCents(for: entry.id), 9999)
-            XCTAssertEqual(vm.coffeeCupCount(for: entry.id), 2)
-            XCTAssertEqual(vm.confirmedPromiseCount(for: entry.id), 1)
+            XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: vm.localResults(for: entry.id)), 9999)
+            XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: vm.localResults(for: entry.id)), 2)
+            XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: vm.localResults(for: entry.id)), 1)
             XCTAssertEqual(
                 LocalResultSummary.detailSummaryText(for: vm.localResults(for: entry.id)),
                 "支出候选待核对 ¥99.99 · 咖啡 2 杯 · 承诺 1 条"
@@ -740,15 +912,15 @@ final class LocalResultsTests: XCTestCase {
             // Undo the coffee twice; the promise stays confirmed and the amount stays pending.
             let confirmedCoffee = try XCTUnwrap(vm.localResults(for: entry.id).first { $0.id == coffee.id })
             XCTAssertEqual(confirmedCoffee.revision, 2)
-            XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, id: coffee.id, expectedRevision: 2))
-            XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, id: coffee.id, expectedRevision: 3))
+            XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, LocalResultGuard(id: coffee.id, expectedRevision: 2)))
+            XCTAssertTrue(vm.undoLocalResult(entryId: entry.id, LocalResultGuard(id: coffee.id, expectedRevision: 3)))
             let finalInSession = vm.localResults(for: entry.id)
             XCTAssertEqual(finalInSession.first { $0.id == coffee.id }?.state, .undone)
             XCTAssertEqual(finalInSession.first { $0.id == coffee.id }?.revision, 3)
             XCTAssertEqual(finalInSession.first { $0.id == promise.id }?.state, .confirmed)
-            XCTAssertEqual(vm.coffeeCupCount(for: entry.id), 0)
-            XCTAssertEqual(vm.confirmedPromiseCount(for: entry.id), 1)
-            XCTAssertEqual(vm.pendingReviewExpenseCents(for: entry.id), 9999)
+            XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: vm.localResults(for: entry.id)), 0)
+            XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: vm.localResults(for: entry.id)), 1)
+            XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: vm.localResults(for: entry.id)), 9999)
             XCTAssertEqual(LocalResultSummary.cardSummaryText(for: finalInSession), "支出候选待核对 · 承诺 1 条")
             XCTAssertEqual(try store.fetchEntries().count, 1, "Local results never create additional timeline entries")
         }
@@ -786,9 +958,9 @@ final class LocalResultsTests: XCTestCase {
         XCTAssertEqual(restoredPromise.kind, .promise(text: "周日晚上给妈妈打电话"))
         XCTAssertEqual(restoredPromise.state, .confirmed)
         XCTAssertEqual(restoredPromise.revision, 3, "One edit then the confirmation bump")
-        XCTAssertEqual(reopened.coffeeCupCount(for: entry.id), 0)
-        XCTAssertEqual(reopened.confirmedPromiseCount(for: entry.id), 1)
-        XCTAssertEqual(reopened.pendingReviewExpenseCents(for: entry.id), 9999)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: reopened.localResults(for: entry.id)), 0)
+        XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: reopened.localResults(for: entry.id)), 1)
+        XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: reopened.localResults(for: entry.id)), 9999)
         let restoredReceipt = try XCTUnwrap(reopened.latestLocalReceipt(for: entry.id))
         XCTAssertEqual(restoredReceipt.requestId, "explore-confirm")
         XCTAssertEqual(restoredReceipt.confirmedCount, 3)
@@ -806,78 +978,19 @@ final class LocalResultsTests: XCTestCase {
         let occurredMs = Int64((occurred.timeIntervalSince1970 * 1000.0).rounded())
         let clock = LocalResultsFixedClock(date: occurred, timeZone: tz)
 
-        // Fixture setup only: raw DDL reproduces the old on-disk schema and synthetic rows so the
-        // migration path can be opened. All assertions go through the public store/view-model API.
+        // Fixture setup only: shared legacy DDL helper + synthetic rows; assertions stay public.
         let legacyURL = tempDir.appendingPathComponent("pa05-migrate-legacy.sqlite")
         let legacyEventId = UUID().uuidString
         let legacyCaptureId = UUID().uuidString
         let legacyReceiptId = UUID().uuidString
         var legacyDB: OpaquePointer?
         XCTAssertEqual(sqlite3_open_v2(legacyURL.path, &legacyDB, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil), SQLITE_OK)
-        let legacySQL = """
-            PRAGMA journal_mode = WAL;
-            CREATE TABLE captures (
-                id TEXT PRIMARY KEY NOT NULL,
-                request_id TEXT NOT NULL UNIQUE,
-                raw_text TEXT NOT NULL,
-                occurred_at_ms INTEGER NOT NULL,
-                original_tz_id TEXT NOT NULL,
-                original_utc_offset_s INTEGER NOT NULL,
-                received_at_ms INTEGER NOT NULL
-            );
-            CREATE TABLE events (
-                id TEXT PRIMARY KEY NOT NULL,
-                capture_id TEXT NOT NULL REFERENCES captures(id),
-                summary TEXT NOT NULL,
-                occurred_at_ms INTEGER NOT NULL,
-                original_tz_id TEXT NOT NULL,
-                original_utc_offset_s INTEGER NOT NULL,
-                received_at_ms INTEGER NOT NULL,
-                seq INTEGER NOT NULL
-            );
-            CREATE TABLE receipts (
-                id TEXT PRIMARY KEY NOT NULL,
-                capture_id TEXT NOT NULL REFERENCES captures(id),
-                event_id TEXT NOT NULL REFERENCES events(id),
-                request_id TEXT NOT NULL,
-                status TEXT NOT NULL,
-                saved_at_ms INTEGER NOT NULL
-            );
-            CREATE TABLE space_sources (
-                id TEXT PRIMARY KEY NOT NULL,
-                source_instance TEXT NOT NULL,
-                space_id TEXT NOT NULL,
-                space_name TEXT NOT NULL,
-                observed_at_text TEXT NOT NULL,
-                observed_at_ms INTEGER NOT NULL,
-                scope_id TEXT NOT NULL,
-                categories_json TEXT NOT NULL,
-                content_fingerprint TEXT NOT NULL,
-                entry_count INTEGER NOT NULL,
-                is_stale INTEGER NOT NULL DEFAULT 0,
-                stale_reason TEXT,
-                imported_at_ms INTEGER NOT NULL
-            );
-            CREATE TABLE space_entries (
-                source_id TEXT NOT NULL,
-                entry_id TEXT NOT NULL,
-                category_key TEXT NOT NULL,
-                category_name TEXT NOT NULL,
-                title TEXT NOT NULL,
-                status TEXT NOT NULL,
-                phase TEXT NOT NULL,
-                values_json TEXT NOT NULL,
-                fingerprint TEXT NOT NULL,
-                observed_at_text TEXT NOT NULL,
-                seq INTEGER NOT NULL,
-                PRIMARY KEY (source_id, entry_id)
-            );
-            CREATE TABLE space_search_index (
-                source_id TEXT NOT NULL,
-                entry_id TEXT NOT NULL,
-                haystack TEXT NOT NULL,
-                PRIMARY KEY (source_id, entry_id)
-            );
+        let legacySQL = legacyDiskSchemaSQL(
+            nullableOccurredAt: false,
+            includesSpaceTables: true,
+            includesVersionHistory: false
+        ) + """
+
             INSERT INTO captures (id, request_id, raw_text, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms)
                 VALUES ('\(legacyCaptureId)', 'legacy-req-1', '\(lunchRawText)', \(occurredMs), 'Asia/Shanghai', 28800, \(occurredMs));
             INSERT INTO events (id, capture_id, summary, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms, seq)
@@ -914,17 +1027,17 @@ final class LocalResultsTests: XCTestCase {
         let legacyReceipt = try XCTUnwrap(legacyVM.confirmSuggestedResults(entryId: migratedEntry.id, requestId: "legacy-confirm"))
         XCTAssertEqual(legacyReceipt.confirmedCount, 3)
         let legacyCoffee = try XCTUnwrap(legacyVM.localResults(for: migratedEntry.id).first { $0.category == .coffee })
-        XCTAssertTrue(legacyVM.undoLocalResult(entryId: migratedEntry.id, id: legacyCoffee.id, expectedRevision: legacyCoffee.revision))
-        XCTAssertEqual(legacyVM.coffeeCupCount(for: migratedEntry.id), 0)
-        XCTAssertEqual(legacyVM.confirmedPromiseCount(for: migratedEntry.id), 1)
+        XCTAssertTrue(legacyVM.undoLocalResult(entryId: migratedEntry.id, LocalResultGuard(id: legacyCoffee.id, expectedRevision: legacyCoffee.revision)))
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: legacyVM.localResults(for: migratedEntry.id)), 0)
+        XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: legacyVM.localResults(for: migratedEntry.id)), 1)
 
         let legacyRestartedStore = try SQLiteTimelineStore(storageURL: legacyURL, clock: clock)
         let legacyRestarted = TimelineViewModel(store: legacyRestartedStore, clock: clock)
         XCTAssertTrue(legacyRestarted.loadEntries())
         XCTAssertEqual(legacyRestarted.entries.count, 1)
         XCTAssertEqual(legacyRestarted.localResults(for: migratedEntry.id).count, 3)
-        XCTAssertEqual(legacyRestarted.coffeeCupCount(for: migratedEntry.id), 0)
-        XCTAssertEqual(legacyRestarted.confirmedPromiseCount(for: migratedEntry.id), 1)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: legacyRestarted.localResults(for: migratedEntry.id)), 0)
+        XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: legacyRestarted.localResults(for: migratedEntry.id)), 1)
         XCTAssertEqual(legacyRestarted.latestLocalReceipt(for: migratedEntry.id)?.confirmedCount, 3)
         XCTAssertEqual(try legacyRestartedStore.fetchSources().first?.id, "legacy-source")
         XCTAssertEqual(try legacyRestartedStore.fetchEntry(id: migratedEntry.id)?.rawText, lunchRawText)
@@ -938,49 +1051,12 @@ final class LocalResultsTests: XCTestCase {
         let pa04VersionId = UUID().uuidString
         var pa04DB: OpaquePointer?
         XCTAssertEqual(sqlite3_open_v2(pa04URL.path, &pa04DB, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil), SQLITE_OK)
-        let pa04SQL = """
-            PRAGMA journal_mode = WAL;
-            CREATE TABLE captures (
-                id TEXT PRIMARY KEY NOT NULL,
-                request_id TEXT NOT NULL UNIQUE,
-                raw_text TEXT NOT NULL,
-                occurred_at_ms INTEGER,
-                original_tz_id TEXT NOT NULL,
-                original_utc_offset_s INTEGER NOT NULL,
-                received_at_ms INTEGER NOT NULL
-            );
-            CREATE TABLE events (
-                id TEXT PRIMARY KEY NOT NULL,
-                capture_id TEXT NOT NULL REFERENCES captures(id),
-                summary TEXT NOT NULL,
-                occurred_at_ms INTEGER,
-                original_tz_id TEXT NOT NULL,
-                original_utc_offset_s INTEGER NOT NULL,
-                received_at_ms INTEGER NOT NULL,
-                seq INTEGER NOT NULL,
-                current_version INTEGER NOT NULL DEFAULT 1
-            );
-            CREATE TABLE event_versions (
-                id TEXT PRIMARY KEY NOT NULL,
-                event_id TEXT NOT NULL REFERENCES events(id),
-                version_number INTEGER NOT NULL,
-                occurred_at_ms INTEGER,
-                original_tz_id TEXT NOT NULL,
-                original_utc_offset_s INTEGER NOT NULL,
-                date_precision TEXT NOT NULL,
-                occurred_day TEXT,
-                created_at_ms INTEGER NOT NULL,
-                UNIQUE(event_id, version_number)
-            );
-            CREATE INDEX idx_event_versions_event ON event_versions(event_id, version_number);
-            CREATE TABLE receipts (
-                id TEXT PRIMARY KEY NOT NULL,
-                capture_id TEXT NOT NULL REFERENCES captures(id),
-                event_id TEXT NOT NULL REFERENCES events(id),
-                request_id TEXT NOT NULL,
-                status TEXT NOT NULL,
-                saved_at_ms INTEGER NOT NULL
-            );
+        let pa04SQL = legacyDiskSchemaSQL(
+            nullableOccurredAt: true,
+            includesSpaceTables: false,
+            includesVersionHistory: true
+        ) + """
+
             INSERT INTO captures (id, request_id, raw_text, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms)
                 VALUES ('\(pa04CaptureId)', 'pa04-req-1', '\(lunchRawText)', \(occurredMs), 'Asia/Shanghai', 28800, \(occurredMs));
             INSERT INTO events (id, capture_id, summary, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms, seq, current_version)
@@ -1008,11 +1084,7 @@ final class LocalResultsTests: XCTestCase {
         XCTAssertEqual(pa04Added.results.count, 3)
         let pa04Expense = try XCTUnwrap(pa04Added.results.first { $0.category == .expenseCandidate })
         XCTAssertTrue(
-            pa04VM.editLocalResult(
-                entryId: existingEntry.id,
-                id: pa04Expense.id,
-                expectedRevision: 1,
-                kind: .expenseCandidate(amountCents: 28600)
+            pa04VM.editLocalResult(entryId: existingEntry.id, LocalResultGuard(id: pa04Expense.id, expectedRevision: 1), kind: .expenseCandidate(amountCents: 28600)
             )
         )
         let pa04Receipt = try XCTUnwrap(pa04VM.confirmSuggestedResults(entryId: existingEntry.id, requestId: "pa04-confirm"))
@@ -1023,10 +1095,240 @@ final class LocalResultsTests: XCTestCase {
         XCTAssertTrue(pa04Restarted.loadEntries())
         XCTAssertEqual(pa04Restarted.entries.count, 1)
         XCTAssertEqual(pa04Restarted.localResults(for: existingEntry.id).count, 3)
-        XCTAssertEqual(pa04Restarted.pendingReviewExpenseCents(for: existingEntry.id), 28600)
-        XCTAssertEqual(pa04Restarted.coffeeCupCount(for: existingEntry.id), 1)
-        XCTAssertEqual(pa04Restarted.confirmedPromiseCount(for: existingEntry.id), 1)
+        XCTAssertEqual(LocalResultSummary.pendingReviewExpenseCents(in: pa04Restarted.localResults(for: existingEntry.id)), 28600)
+        XCTAssertEqual(LocalResultSummary.coffeeCupCount(in: pa04Restarted.localResults(for: existingEntry.id)), 1)
+        XCTAssertEqual(LocalResultSummary.confirmedPromiseCount(in: pa04Restarted.localResults(for: existingEntry.id)), 1)
         XCTAssertEqual(pa04Restarted.entry(id: existingEntry.id)?.rawText, lunchRawText)
         XCTAssertEqual(try pa04RestartedStore.fetchEntries().count, 1)
+    }
+
+    // S2: If the add commit succeeds but the follow-up refresh throws, retrying the same sheet
+    // submission reuses the pending add request id, so the batch is deduplicated instead of duplicated.
+    @MainActor
+    func testAddRetryAfterPostCommitRefreshFailureDeduplicatesBatch() throws {
+        let (clock, _) = try shanghaiClock()
+        let storeURL = tempDir.appendingPathComponent("pa05-s2-refresh-retry.sqlite")
+        let sqliteStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let store = RefreshFailingTimelineStore(underlying: sqliteStore, failingRefreshes: 1)
+        let vm = TimelineViewModel(store: store, clock: clock)
+        XCTAssertTrue(vm.loadEntries())
+        let entry = try saveLunchEntry(in: vm)
+
+        // Commit succeeds, refresh fails: the sheet stays open with an error and the view is stale.
+        XCTAssertNil(vm.addLocalResults(entryId: entry.id, drafts: lunchDrafts()))
+        XCTAssertEqual(vm.localResultErrorMessage, "未能保存本地结果，请重试")
+        XCTAssertTrue(vm.localResults(for: entry.id).isEmpty)
+        XCTAssertEqual(try sqliteStore.fetchAllLocalResults().count, 3, "The commit itself already landed")
+
+        // Retrying the same submission reuses the pending request id; the store replays the batch.
+        let retried = try XCTUnwrap(vm.addLocalResults(entryId: entry.id, drafts: lunchDrafts()))
+        XCTAssertTrue(retried.wasDeduplicated)
+        XCTAssertEqual(retried.results.count, 3)
+        XCTAssertEqual(vm.localResults(for: entry.id).count, 3, "Retry must not append a second 3-item batch")
+        XCTAssertEqual(try sqliteStore.fetchAllLocalResults().count, 3)
+        XCTAssertNil(vm.localResultErrorMessage)
+
+        // Once settled, a new submission creates a new batch as expected.
+        let secondBatch = try XCTUnwrap(
+            vm.addLocalResults(entryId: entry.id, drafts: [LocalResultDraft(kind: .coffee(cups: 2))])
+        )
+        XCTAssertFalse(secondBatch.wasDeduplicated)
+        XCTAssertEqual(secondBatch.results.count, 1)
+        XCTAssertEqual(vm.localResults(for: entry.id).count, 4)
+
+        // Opening a fresh add sheet resets the pending id, so different drafts are never silently
+        // replayed against an earlier failed submission's request id.
+        store.armFailingRefreshes(1)
+        XCTAssertNil(vm.addLocalResults(entryId: entry.id, drafts: [LocalResultDraft(kind: .promise(text: "新承诺"))]))
+        XCTAssertEqual(try sqliteStore.fetchAllLocalResults().count, 5)
+        vm.resetPendingLocalResultsAdd(entryId: entry.id)
+        let freshAfterCancel = try XCTUnwrap(
+            vm.addLocalResults(entryId: entry.id, drafts: [LocalResultDraft(kind: .promise(text: "另一条承诺"))])
+        )
+        XCTAssertFalse(freshAfterCancel.wasDeduplicated)
+        XCTAssertEqual(freshAfterCancel.results.first?.kind, .promise(text: "另一条承诺"))
+        XCTAssertEqual(vm.localResults(for: entry.id).count, 6)
+    }
+
+    // S3: In a mixed state (some results confirmed, some still suggested) the detail summary shows
+    // both the pending suggestion count and the confirmed/settled summary.
+    @MainActor
+    func testMixedStateDetailSummaryShowsPendingAndConfirmed() throws {
+        let (clock, _) = try shanghaiClock()
+        let storeURL = tempDir.appendingPathComponent("pa05-s3-mixed-summary.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let vm = TimelineViewModel(store: store, clock: clock)
+        XCTAssertTrue(vm.loadEntries())
+        let entry = try saveLunchEntry(in: vm)
+        _ = try XCTUnwrap(vm.addLocalResults(entryId: entry.id, drafts: lunchDrafts(), requestId: "mixed-batch-1"))
+        _ = try XCTUnwrap(vm.confirmSuggestedResults(entryId: entry.id, requestId: "mixed-confirm-1"))
+        XCTAssertEqual(
+            LocalResultSummary.detailSummaryText(for: vm.localResults(for: entry.id)),
+            "支出候选待核对 ¥268.00 · 咖啡 1 杯 · 承诺 1 条"
+        )
+
+        // Second batch stays suggested on top of the confirmed batch: mixed state shows both.
+        let second = try XCTUnwrap(
+            vm.addLocalResults(
+                entryId: entry.id,
+                drafts: [
+                    LocalResultDraft(kind: .expenseCandidate(amountCents: 1000)),
+                    LocalResultDraft(kind: .promise(text: "第二条承诺"))
+                ],
+                requestId: "mixed-batch-2"
+            )
+        )
+        XCTAssertEqual(second.results.count, 2)
+        let mixed = vm.localResults(for: entry.id)
+        XCTAssertEqual(LocalResultSummary.suggestedCount(in: mixed), 2)
+        XCTAssertEqual(LocalResultSummary.confirmedCount(in: mixed), 3)
+        XCTAssertEqual(
+            LocalResultSummary.detailSummaryText(for: mixed),
+            "待确认 2 项建议 · 支出候选待核对 ¥268.00 · 咖啡 1 杯 · 承诺 1 条"
+        )
+
+        // Editing a pending suggestion keeps both halves of the summary; pending value is not
+        // folded into the confirmed pending-review total.
+        let pendingExpense = try XCTUnwrap(second.results.first { $0.category == .expenseCandidate })
+        XCTAssertTrue(
+            vm.editLocalResult(
+                entryId: entry.id,
+                LocalResultGuard(pendingExpense),
+                kind: .expenseCandidate(amountCents: 2000)
+            )
+        )
+        XCTAssertEqual(
+            LocalResultSummary.detailSummaryText(for: vm.localResults(for: entry.id)),
+            "待确认 2 项建议 · 支出候选待核对 ¥268.00 · 咖啡 1 杯 · 承诺 1 条"
+        )
+
+        // Confirming the second batch folds it into the confirmed totals and clears the pending half.
+        let secondReceipt = try XCTUnwrap(vm.confirmSuggestedResults(entryId: entry.id, requestId: "mixed-confirm-2"))
+        XCTAssertEqual(secondReceipt.confirmedCount, 2)
+        let allConfirmed = vm.localResults(for: entry.id)
+        XCTAssertEqual(LocalResultSummary.suggestedCount(in: allConfirmed), 0)
+        XCTAssertEqual(
+            LocalResultSummary.detailSummaryText(for: allConfirmed),
+            "支出候选待核对 ¥288.00 · 咖啡 1 杯 · 承诺 2 条"
+        )
+
+        // Rejecting pending suggestions one by one returns to the settled-only summary.
+        let third = try XCTUnwrap(
+            vm.addLocalResults(
+                entryId: entry.id,
+                drafts: [
+                    LocalResultDraft(kind: .coffee(cups: 1)),
+                    LocalResultDraft(kind: .promise(text: "第三条承诺"))
+                ],
+                requestId: "mixed-batch-3"
+            )
+        )
+        let pendingCoffee = try XCTUnwrap(third.results.first { $0.category == .coffee })
+        XCTAssertTrue(vm.rejectLocalResult(entryId: entry.id, LocalResultGuard(pendingCoffee)))
+        XCTAssertEqual(
+            LocalResultSummary.detailSummaryText(for: vm.localResults(for: entry.id)),
+            "待确认 1 项建议 · 支出候选待核对 ¥288.00 · 咖啡 1 杯 · 承诺 2 条"
+        )
+        let pendingPromise = try XCTUnwrap(third.results.first { $0.category == .promise })
+        XCTAssertTrue(vm.rejectLocalResult(entryId: entry.id, LocalResultGuard(pendingPromise)))
+        XCTAssertEqual(
+            LocalResultSummary.detailSummaryText(for: vm.localResults(for: entry.id)),
+            "支出候选待核对 ¥288.00 · 咖啡 1 杯 · 承诺 2 条"
+        )
+    }
+
+    // J12: Amounts above Int32.max cents must format/parse exactly (no 32-bit format truncation).
+    @MainActor
+    func testLargeAmountsBeyondInt32CentsFormatParseAndPersistExactly() throws {
+        XCTAssertEqual(LocalResultKind.formatCNY(cents: Int(Int32.max)), "¥21474836.47")
+        XCTAssertEqual(LocalResultKind.formatCNY(cents: 3_000_000_000), "¥30000000.00")
+        XCTAssertEqual(LocalResultKind.formatCNY(cents: 9_876_543_210), "¥98765432.10")
+        XCTAssertEqual(LocalResultKind.formatCNY(cents: 9_876_543_205), "¥98765432.05")
+        XCTAssertEqual(LocalResultKind.parseCNYToCents("30000000"), 3_000_000_000)
+        XCTAssertEqual(LocalResultKind.parseCNYToCents("98765432.1"), 9_876_543_210)
+        XCTAssertEqual(LocalResultKind.yuanInputText(cents: 3_000_000_000), "30000000")
+        XCTAssertEqual(LocalResultKind.yuanInputText(cents: 9_876_543_205), "98765432.05")
+
+        let (clock, _) = try shanghaiClock()
+        let storeURL = tempDir.appendingPathComponent("pa05-large-amounts.sqlite")
+        do {
+            let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+            let vm = TimelineViewModel(store: store, clock: clock)
+            XCTAssertTrue(vm.loadEntries())
+            let entry = try saveLunchEntry(in: vm)
+            let added = try XCTUnwrap(
+                vm.addLocalResults(
+                    entryId: entry.id,
+                    drafts: lunchDrafts(amountCents: 9_876_543_205),
+                    requestId: "large-add"
+                )
+            )
+            XCTAssertEqual(added.results.first { $0.category == .expenseCandidate }?.valueText, "¥98765432.05")
+            _ = try XCTUnwrap(vm.confirmSuggestedResults(entryId: entry.id, requestId: "large-confirm"))
+            XCTAssertEqual(
+                LocalResultSummary.detailSummaryText(for: vm.localResults(for: entry.id)),
+                "支出候选待核对 ¥98765432.05 · 咖啡 1 杯 · 承诺 1 条"
+            )
+        }
+        let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let restarted = TimelineViewModel(store: restartedStore, clock: clock)
+        XCTAssertTrue(restarted.loadEntries())
+        let entry = try XCTUnwrap(restarted.entries.first)
+        XCTAssertEqual(
+            restarted.localResults(for: entry.id).first { $0.category == .expenseCandidate }?.kind,
+            .expenseCandidate(amountCents: 9_876_543_205)
+        )
+        XCTAssertEqual(
+            LocalResultSummary.pendingReviewExpenseCents(in: restarted.localResults(for: entry.id)),
+            9_876_543_205
+        )
+    }
+
+    // J11 migration: a development archive created by the earlier PA-05 build still has the
+    // redundant local_result_receipts.confirmed_count column; opening it drops the column while
+    // keeping receipts readable and new confirmations writable.
+    @MainActor
+    func testMigration_PriorDevArchiveWithConfirmedCountColumnOpensAndConfirmsWithoutIt() throws {
+        let (clock, _) = try shanghaiClock()
+        let storeURL = tempDir.appendingPathComponent("pa05-migrate-dev-receipts.sqlite")
+        var entryId = UUID()
+        do {
+            let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+            let vm = TimelineViewModel(store: store, clock: clock)
+            XCTAssertTrue(vm.loadEntries())
+            let entry = try saveLunchEntry(in: vm)
+            entryId = entry.id
+            _ = try XCTUnwrap(vm.addLocalResults(entryId: entry.id, drafts: lunchDrafts(), requestId: "dev-add"))
+            let receipt = try XCTUnwrap(vm.confirmSuggestedResults(entryId: entry.id, requestId: "dev-confirm"))
+            XCTAssertEqual(receipt.confirmedCount, 3)
+        }
+
+        // Fixture setup only: put back the legacy column an earlier PA-05 dev archive had.
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(storeURL.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        var errorPointer: UnsafeMutablePointer<CChar>?
+        let alterSQL = "ALTER TABLE local_result_receipts ADD COLUMN confirmed_count INTEGER NOT NULL DEFAULT 0; UPDATE local_result_receipts SET confirmed_count = 3;"
+        XCTAssertEqual(sqlite3_exec(db, alterSQL, nil, nil, &errorPointer), SQLITE_OK, errorPointer.map { String(cString: $0) } ?? "")
+        if let errorPointer { sqlite3_free(errorPointer) }
+        sqlite3_close(db)
+
+        let migratedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let migratedVM = TimelineViewModel(store: migratedStore, clock: clock)
+        XCTAssertTrue(migratedVM.loadEntries())
+        XCTAssertEqual(migratedVM.latestLocalReceipt(for: entryId)?.confirmedCount, 3)
+        let addedAgain = try XCTUnwrap(
+            migratedVM.addLocalResults(
+                entryId: entryId,
+                drafts: [LocalResultDraft(kind: .promise(text: "第二次确认"))],
+                requestId: "dev-add-2"
+            )
+        )
+        XCTAssertEqual(addedAgain.results.count, 1)
+        let secondReceipt = try XCTUnwrap(migratedVM.confirmSuggestedResults(entryId: entryId, requestId: "dev-confirm-2"))
+        XCTAssertEqual(secondReceipt.confirmedCount, 1)
+        XCTAssertEqual(try migratedStore.fetchAllReceipts().count, 2)
+
+        let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        XCTAssertEqual(try restartedStore.fetchAllReceipts().map(\.confirmedCount).sorted(), [1, 3])
     }
 }

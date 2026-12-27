@@ -711,10 +711,11 @@ final class PersonalReleasePerfTests: XCTestCase {
                     window: window,
                     hostingController: hostingController
                 )
-                let preStateOK = viewModel.localResults(for: entryId).count == 3
-                    && viewModel.localResults(for: entryId).allSatisfy { $0.state == .suggested }
+                let preLocalResults = viewModel.localResults(for: entryId)
+                let preStateOK = preLocalResults.count == 3
+                    && preLocalResults.allSatisfy { $0.state == .suggested }
                     && viewModel.latestLocalReceipt(for: entryId) == nil
-                    && viewModel.coffeeCupCount(for: entryId) == 0
+                    && LocalResultSummary.coffeeCupCount(in: preLocalResults) == 0
 
                 let start = continuousClock.now
                 let receipt = screen.performConfirmLocalResultsAction()
@@ -744,9 +745,9 @@ final class PersonalReleasePerfTests: XCTestCase {
                     && receipt?.confirmedCount == 3
                     && postResults.count == 3
                     && postResults.allSatisfy { $0.state == .confirmed }
-                    && viewModel.coffeeCupCount(for: entryId) == 1
-                    && viewModel.confirmedPromiseCount(for: entryId) == 1
-                    && viewModel.pendingReviewExpenseCents(for: entryId) == 26800
+                    && LocalResultSummary.coffeeCupCount(in: postResults) == 1
+                    && LocalResultSummary.confirmedPromiseCount(in: postResults) == 1
+                    && LocalResultSummary.pendingReviewExpenseCents(in: postResults) == 26800
                     && viewModel.latestLocalReceipt(for: entryId)?.id == receipt?.id
                 let renderedOK = preStateOK
                     && preRender.ok

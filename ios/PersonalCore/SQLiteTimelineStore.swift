@@ -48,6 +48,14 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
+    private static func toEpochMs(_ date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1000.0).rounded())
+    }
+
+    private static func fromEpochMs(_ ms: Int64) -> Date {
+        Date(timeIntervalSince1970: Double(ms) / 1000.0)
+    }
+
     private func applyFileProtection() {
         let fm = FileManager.default
         let paths = [storageURL.path, storageURL.path + "-wal", storageURL.path + "-shm"]
@@ -181,8 +189,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 id TEXT PRIMARY KEY NOT NULL,
                 entry_id TEXT NOT NULL REFERENCES events(id),
                 request_id TEXT NOT NULL UNIQUE,
-                confirmed_at_ms INTEGER NOT NULL,
-                confirmed_count INTEGER NOT NULL
+                confirmed_at_ms INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_local_result_receipts_entry ON local_result_receipts(entry_id, confirmed_at_ms DESC);
             CREATE TABLE IF NOT EXISTS local_result_receipt_items (
@@ -192,6 +199,11 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 PRIMARY KEY (receipt_id, result_id)
             );
             """)
+        // Development archives built by an earlier PA-05 build carried a redundant confirmed_count
+        // column that was written but never read; confirmedCount is derived from the receipt items.
+        if try tableColumnNames("local_result_receipts").contains("confirmed_count") {
+            try exec("ALTER TABLE local_result_receipts DROP COLUMN confirmed_count;")
+        }
     }
 
     /// PA-01/PA-03 databases already contain `events` rows without `current_version` or version history.
@@ -401,7 +413,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
 
         let now = clock.now()
         let tz = clock.currentTimeZone()
-        let receivedAtMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+        let receivedAtMs = Self.toEpochMs(now)
         let values = Self.occurrenceRowValues(occurrence, timeZone: tz, referenceDate: now)
         let captureId = UUID()
         let eventId = UUID()
@@ -485,7 +497,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 occurrence: occurrence,
                 originalOccurrence: occurrence,
                 originalTimeZone: values.timeZone,
-                receivedAt: Date(timeIntervalSince1970: Double(receivedAtMs) / 1000.0),
+                receivedAt: Self.fromEpochMs(receivedAtMs),
                 receiptStatus: .savedLocally,
                 currentVersionNumber: 1,
                 highestVersionNumber: 1
@@ -502,7 +514,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 throw TimelineStoreError.entryNotFound
             }
             let now = clock.now()
-            let nowMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+            let nowMs = Self.toEpochMs(now)
             var values = Self.occurrenceRowValues(occurrence, timeZone: existing.resolvedTimeZone, referenceDate: now)
             // Corrections keep the original captured time zone and pure date precision per version.
             values.timeZone = occurrence.precision == .instant
@@ -555,18 +567,18 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         switch kind {
         case .expenseCandidate(let amountCents):
             guard amountCents > 0 else {
-                throw TimelineStoreError.invalidLocalResult("金额必须大于 0")
+                throw TimelineStoreError.invalidLocalResult(kind.category.storageValidationMessage)
             }
             return kind
         case .coffee(let cups):
             guard cups > 0 else {
-                throw TimelineStoreError.invalidLocalResult("杯数必须大于 0")
+                throw TimelineStoreError.invalidLocalResult(kind.category.storageValidationMessage)
             }
             return kind
         case .promise(let text):
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
-                throw TimelineStoreError.invalidLocalResult("承诺内容不能为空")
+                throw TimelineStoreError.invalidLocalResult(kind.category.storageValidationMessage)
             }
             return .promise(text: trimmed)
         }
@@ -596,13 +608,13 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 throw TimelineStoreError.entryNotFound
             }
             let now = clock.now()
-            let nowMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+            let nowMs = Self.toEpochMs(now)
             var nextSeq = try queryNextLocalResultSequenceLocked()
             var created: [LocalResult] = []
             created.reserveCapacity(normalizedKinds.count)
             for kind in normalizedKinds {
                 let id = UUID()
-                let columns = Self.kindColumns(kind)
+                let columns = kind.storageColumns
                 try runStatement(
                     """
                     INSERT INTO local_results
@@ -614,7 +626,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                         sqlite3_bind_text(stmt, 2, entryId.uuidString, -1, sqliteTransient)
                         sqlite3_bind_text(stmt, 3, requestId, -1, sqliteTransient)
                         sqlite3_bind_int64(stmt, 4, Int64(entry.currentVersionNumber))
-                        sqlite3_bind_text(stmt, 5, columns.category, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 5, columns.category.rawValue, -1, sqliteTransient)
                         self.bindOptionalInt64(stmt, 6, columns.valueCents)
                         self.bindOptionalInt64(stmt, 7, columns.cups)
                         if let promiseText = columns.promiseText {
@@ -650,8 +662,9 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
-    public func editLocalResult(id: UUID, expectedRevision: Int, kind: LocalResultKind) throws -> LocalResult {
+    public func editLocalResult(_ guardToken: LocalResultGuard, kind: LocalResultKind) throws -> LocalResult {
         let normalized = try validateLocalResultKind(kind)
+        let id = guardToken.id
         lock.lock()
         defer { lock.unlock() }
         return try withTransaction {
@@ -661,14 +674,14 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             guard existing.state == .suggested else {
                 throw TimelineStoreError.localResultNotEditable
             }
-            guard existing.revision == expectedRevision else {
+            guard existing.revision == guardToken.expectedRevision else {
                 throw TimelineStoreError.staleLocalResultRevision
             }
             guard normalized.category == existing.category else {
                 throw TimelineStoreError.invalidLocalResult("不能改变结果类别")
             }
-            let nowMs = Int64((clock.now().timeIntervalSince1970 * 1000.0).rounded())
-            let columns = Self.kindColumns(normalized)
+            let nowMs = Self.toEpochMs(clock.now())
+            let columns = normalized.storageColumns
             try runStatement(
                 """
                 UPDATE local_results
@@ -676,7 +689,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 WHERE id = ?;
                 """,
                 bind: { stmt in
-                    sqlite3_bind_text(stmt, 1, columns.category, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 1, columns.category.rawValue, -1, sqliteTransient)
                     self.bindOptionalInt64(stmt, 2, columns.valueCents)
                     self.bindOptionalInt64(stmt, 3, columns.cups)
                     if let promiseText = columns.promiseText {
@@ -698,7 +711,8 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
-    public func rejectLocalResult(id: UUID, expectedRevision: Int) throws {
+    public func rejectLocalResult(_ guardToken: LocalResultGuard) throws {
+        let id = guardToken.id
         lock.lock()
         defer { lock.unlock() }
         try withTransaction {
@@ -708,7 +722,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             guard existing.state == .suggested else {
                 throw TimelineStoreError.localResultNotEditable
             }
-            guard existing.revision == expectedRevision else {
+            guard existing.revision == guardToken.expectedRevision else {
                 throw TimelineStoreError.staleLocalResultRevision
             }
             try runStatement("DELETE FROM local_results WHERE id = ?;") { stmt in
@@ -720,7 +734,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
-    public func confirmLocalResults(entryId: UUID, items: [LocalResultRevision], requestId: String) throws -> LocalConfirmationReceipt {
+    public func confirmLocalResults(entryId: UUID, items: [LocalResultGuard], requestId: String) throws -> LocalConfirmationReceipt {
         guard !items.isEmpty else {
             throw TimelineStoreError.emptyLocalResultBatch
         }
@@ -752,7 +766,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 pending.append(result)
             }
             let now = clock.now()
-            let nowMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+            let nowMs = Self.toEpochMs(now)
             let receiptId = UUID()
             for result in pending {
                 try runStatement(
@@ -764,13 +778,12 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 }
             }
             try runStatement(
-                "INSERT INTO local_result_receipts (id, entry_id, request_id, confirmed_at_ms, confirmed_count) VALUES (?, ?, ?, ?, ?);"
+                "INSERT INTO local_result_receipts (id, entry_id, request_id, confirmed_at_ms) VALUES (?, ?, ?, ?);"
             ) { stmt in
                 sqlite3_bind_text(stmt, 1, receiptId.uuidString, -1, sqliteTransient)
                 sqlite3_bind_text(stmt, 2, entryId.uuidString, -1, sqliteTransient)
                 sqlite3_bind_text(stmt, 3, requestId, -1, sqliteTransient)
                 sqlite3_bind_int64(stmt, 4, nowMs)
-                sqlite3_bind_int64(stmt, 5, Int64(pending.count))
             }
             for (index, result) in pending.enumerated() {
                 try runStatement(
@@ -796,7 +809,8 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
-    public func undoLocalResult(id: UUID, expectedRevision: Int) throws -> LocalResult {
+    public func undoLocalResult(_ guardToken: LocalResultGuard) throws -> LocalResult {
+        let id = guardToken.id
         lock.lock()
         defer { lock.unlock() }
         return try withTransaction {
@@ -811,10 +825,10 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             guard existing.state == .confirmed else {
                 throw TimelineStoreError.localResultNotEditable
             }
-            guard existing.revision == expectedRevision else {
+            guard existing.revision == guardToken.expectedRevision else {
                 throw TimelineStoreError.staleLocalResultRevision
             }
-            let nowMs = Int64((clock.now().timeIntervalSince1970 * 1000.0).rounded())
+            let nowMs = Self.toEpochMs(clock.now())
             try runStatement(
                 "UPDATE local_results SET state = ?, revision = revision + 1, updated_at_ms = ? WHERE id = ?;"
             ) { stmt in
@@ -858,19 +872,6 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return try queryReceiptsLocked(whereClause: nil, bind: nil)
-    }
-
-    private static func kindColumns(
-        _ kind: LocalResultKind
-    ) -> (category: String, valueCents: Int64?, cups: Int64?, promiseText: String?) {
-        switch kind {
-        case .expenseCandidate(let amountCents):
-            return (LocalResultCategory.expenseCandidate.rawValue, Int64(amountCents), nil, nil)
-        case .coffee(let cups):
-            return (LocalResultCategory.coffee.rawValue, nil, Int64(cups), nil)
-        case .promise(let text):
-            return (LocalResultCategory.promise.rawValue, nil, nil, text)
-        }
     }
 
     private func queryNextLocalResultSequenceLocked() throws -> Int64 {
@@ -958,7 +959,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                     throw TimelineStoreError.storageUnavailable("Corrupt local receipt row in local archive")
                 }
                 let atMs = sqlite3_column_int64(stmt, 3)
-                rows.append((idString, entryId, requestId, Date(timeIntervalSince1970: Double(atMs) / 1000.0)))
+                rows.append((idString, entryId, requestId, Self.fromEpochMs(atMs)))
             } else if step == SQLITE_DONE {
                 break
             } else {
@@ -1041,39 +1042,19 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         else {
             throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
         }
-        let kind: LocalResultKind
-        switch categoryRaw {
-        case LocalResultCategory.expenseCandidate.rawValue:
-            guard sqlite3_column_type(stmt, startColumn + 4) != SQLITE_NULL,
-                  sqlite3_column_type(stmt, startColumn + 5) == SQLITE_NULL,
-                  sqlite3_column_type(stmt, startColumn + 6) == SQLITE_NULL else {
-                throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
-            }
-            let cents = Int(sqlite3_column_int64(stmt, startColumn + 4))
-            guard cents > 0 else {
-                throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
-            }
-            kind = .expenseCandidate(amountCents: cents)
-        case LocalResultCategory.coffee.rawValue:
-            guard sqlite3_column_type(stmt, startColumn + 4) == SQLITE_NULL,
-                  sqlite3_column_type(stmt, startColumn + 5) != SQLITE_NULL,
-                  sqlite3_column_type(stmt, startColumn + 6) == SQLITE_NULL else {
-                throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
-            }
-            let cups = Int(sqlite3_column_int64(stmt, startColumn + 5))
-            guard cups > 0 else {
-                throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
-            }
-            kind = .coffee(cups: cups)
-        case LocalResultCategory.promise.rawValue:
-            guard sqlite3_column_type(stmt, startColumn + 4) == SQLITE_NULL,
-                  sqlite3_column_type(stmt, startColumn + 5) == SQLITE_NULL,
-                  let text = columnText(stmt, startColumn + 6),
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
-            }
-            kind = .promise(text: text)
-        default:
+        let valueCents: Int64? = sqlite3_column_type(stmt, startColumn + 4) == SQLITE_NULL
+            ? nil
+            : sqlite3_column_int64(stmt, startColumn + 4)
+        let cups: Int64? = sqlite3_column_type(stmt, startColumn + 5) == SQLITE_NULL
+            ? nil
+            : sqlite3_column_int64(stmt, startColumn + 5)
+        let promiseText = columnText(stmt, startColumn + 6)
+        guard let kind = LocalResultKind.fromStorageColumns(
+            categoryRaw: categoryRaw,
+            valueCents: valueCents,
+            cups: cups,
+            promiseText: promiseText
+        ) else {
             throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
         }
         let sourceVersion = Int(sqlite3_column_int64(stmt, startColumn + 2))
@@ -1087,8 +1068,8 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             kind: kind,
             state: state,
             revision: revision,
-            createdAt: Date(timeIntervalSince1970: Double(createdAtMs) / 1000.0),
-            updatedAt: Date(timeIntervalSince1970: Double(updatedAtMs) / 1000.0)
+            createdAt: Self.fromEpochMs(createdAtMs),
+            updatedAt: Self.fromEpochMs(updatedAtMs)
         )
     }
 
@@ -1130,7 +1111,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         switch occurrence {
         case .instant(let date):
             return OccurrenceRowValues(
-                occurredAtMs: Int64((date.timeIntervalSince1970 * 1000.0).rounded()),
+                occurredAtMs: Self.toEpochMs(date),
                 timeZone: EventTimeZone(timeZone: timeZone, at: date),
                 precision: .instant,
                 occurredDay: nil
@@ -1316,7 +1297,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             occurrence: occurrence,
             originalOccurrence: originalOccurrence,
             originalTimeZone: EventTimeZone(identifier: tzId, utcOffsetSeconds: utcOffset),
-            receivedAt: Date(timeIntervalSince1970: Double(receivedAtMs) / 1000.0),
+            receivedAt: Self.fromEpochMs(receivedAtMs),
             receiptStatus: status,
             currentVersionNumber: currentVersion,
             highestVersionNumber: highestVersion
@@ -1339,7 +1320,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 throw TimelineStoreError.storageUnavailable("Corrupt timeline entry version in local archive")
             }
             let ms = sqlite3_column_int64(stmt, atMsColumn)
-            return .instant(Date(timeIntervalSince1970: Double(ms) / 1000.0))
+            return .instant(Self.fromEpochMs(ms))
         case .dateOnly:
             guard let dayString = columnText(stmt, dayColumn),
                   let day = EventCalendarDay(isoString: dayString) else {
@@ -1418,8 +1399,8 @@ extension SQLiteTimelineStore: PersonalStore {
         lock.lock()
         defer { lock.unlock() }
 
-        let nowMs = Int64((clock.now().timeIntervalSince1970 * 1000.0).rounded())
-        let observedAtMs = Int64((package.observedAtDate.timeIntervalSince1970 * 1000.0).rounded())
+        let nowMs = Self.toEpochMs(clock.now())
+        let observedAtMs = Self.toEpochMs(package.observedAtDate)
         let categoriesJSON = String(decoding: try JSONEncoder().encode(package.categories), as: UTF8.self)
 
         var categoryNames: [String: String] = [:]
@@ -1732,13 +1713,13 @@ extension SQLiteTimelineStore: PersonalStore {
                     spaceName: spaceName,
                     scopeId: scopeId,
                     observedAt: observedAtText,
-                    observedAtDate: Date(timeIntervalSince1970: Double(observedAtMs) / 1000.0),
+                    observedAtDate: Self.fromEpochMs(observedAtMs),
                     categories: categories,
                     contentFingerprint: contentFingerprint,
                     entryCount: entryCount,
                     isStale: isStale,
                     staleReason: staleReason,
-                    importedAt: Date(timeIntervalSince1970: Double(importedAtMs) / 1000.0)
+                    importedAt: Self.fromEpochMs(importedAtMs)
                 ))
             } else if step == SQLITE_DONE {
                 break

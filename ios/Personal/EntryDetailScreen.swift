@@ -2,26 +2,12 @@ import SwiftUI
 import UIKit
 import PersonalCore
 
-private enum LocalResultEditorContext: Identifiable {
-    case add
-    case edit(LocalResult)
-
-    var id: String {
-        switch self {
-        case .add:
-            return "add"
-        case .edit(let result):
-            return result.id.uuidString
-        }
-    }
-}
-
 struct EntryDetailScreen: View {
     @Bindable var viewModel: TimelineViewModel
     let entryId: UUID
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isCorrectionSheetPresented = false
-    @State private var localResultEditor: LocalResultEditorContext?
+    @State private var localResultEditor: LocalResultEditorMode?
 
     private var entry: TimelineEntry? {
         viewModel.entry(id: entryId)
@@ -68,8 +54,8 @@ struct EntryDetailScreen: View {
                 )
             }
         }
-        .sheet(item: $localResultEditor) { context in
-            localResultEditorSheet(context)
+        .sheet(item: $localResultEditor) { mode in
+            localResultEditorSheet(mode)
         }
     }
 
@@ -250,6 +236,7 @@ struct EntryDetailScreen: View {
 
             Button {
                 viewModel.clearLocalResultError()
+                viewModel.resetPendingLocalResultsAdd(entryId: entryId)
                 localResultEditor = .add
             } label: {
                 Label("手动添加三项", systemImage: "plus.circle")
@@ -357,26 +344,18 @@ struct EntryDetailScreen: View {
                     viewModel.clearLocalResultError()
                     localResultEditor = .edit(result)
                 } label: {
-                    Text(editActionTitle(for: result.category))
-                        .font(.subheadline.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                    actionButtonLabel(result.category.editActionTitle)
                 }
                 .buttonStyle(.bordered)
                 .tint(.indigo)
                 .accessibilityIdentifier("detail.localResult.\(categoryId).edit")
             } trailing: {
                 Button {
-                    if viewModel.rejectLocalResult(entryId: entryId, id: result.id, expectedRevision: result.revision) {
+                    if viewModel.rejectLocalResult(entryId: entryId, LocalResultGuard(result)) {
                         UIAccessibility.post(notification: .announcement, argument: "已拒绝建议")
                     }
                 } label: {
-                    Text("拒绝")
-                        .font(.subheadline.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                    actionButtonLabel("拒绝")
                 }
                 .buttonStyle(.bordered)
                 .tint(.indigo)
@@ -384,15 +363,11 @@ struct EntryDetailScreen: View {
             }
         case .confirmed:
             Button {
-                if viewModel.undoLocalResult(entryId: entryId, id: result.id, expectedRevision: result.revision) {
+                if viewModel.undoLocalResult(entryId: entryId, LocalResultGuard(result)) {
                     UIAccessibility.post(notification: .announcement, argument: "已撤销确认")
                 }
             } label: {
-                Text("撤销确认")
-                    .font(.subheadline.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
+                actionButtonLabel("撤销确认")
             }
             .buttonStyle(.bordered)
             .tint(.indigo)
@@ -405,15 +380,14 @@ struct EntryDetailScreen: View {
         }
     }
 
-    private func editActionTitle(for category: LocalResultCategory) -> String {
-        switch category {
-        case .expenseCandidate:
-            return "改金额"
-        case .coffee:
-            return "改杯数"
-        case .promise:
-            return "改内容"
-        }
+    /// Per-item actions keep the same headline weight, 12 pt vertical padding and explicit 44 pt
+    /// minimum height as the primary card actions so every touch target meets the 44 pt guideline.
+    private func actionButtonLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.headline)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .padding(.vertical, 12)
     }
 
     private func localReceiptCard(_ receipt: LocalConfirmationReceipt, entry: TimelineEntry) -> some View {
@@ -455,15 +429,8 @@ struct EntryDetailScreen: View {
         )
     }
 
-    private func localResultEditorSheet(_ context: LocalResultEditorContext) -> some View {
-        let mode: LocalResultEditorMode
-        switch context {
-        case .add:
-            mode = .add
-        case .edit(let result):
-            mode = .edit(result)
-        }
-        return LocalResultEditorSheet(mode: mode) { submission in
+    private func localResultEditorSheet(_ mode: LocalResultEditorMode) -> some View {
+        LocalResultEditorSheet(mode: mode) { submission in
             switch submission {
             case .add(let drafts):
                 if viewModel.addLocalResults(entryId: entryId, drafts: drafts) != nil {
@@ -472,15 +439,10 @@ struct EntryDetailScreen: View {
                 }
                 return viewModel.localResultErrorMessage ?? "未能保存本地结果，请重试"
             case .edit(let kind):
-                guard case .edit(let result) = context else {
+                guard case .edit(let result) = mode else {
                     return "未能保存修改，请重试"
                 }
-                if viewModel.editLocalResult(
-                    entryId: entryId,
-                    id: result.id,
-                    expectedRevision: result.revision,
-                    kind: kind
-                ) {
+                if viewModel.editLocalResult(entryId: entryId, LocalResultGuard(result), kind: kind) {
                     UIAccessibility.post(notification: .announcement, argument: "已保存修改")
                     return nil
                 }

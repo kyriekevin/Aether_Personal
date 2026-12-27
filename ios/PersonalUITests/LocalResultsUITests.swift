@@ -171,16 +171,77 @@ final class LocalResultsUITests: XCTestCase {
         waitForDisappear(sheetConfirm)
     }
 
+    @MainActor
+    private func assertTouchTarget(_ element: XCUIElement, named name: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.waitForExistence(timeout: 5), "\(name) must exist", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(element.frame.height, 44.0, "\(name) height must be >= 44pt (actual \(element.frame.height))", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(element.frame.width, 44.0, "\(name) width must be >= 44pt (actual \(element.frame.width))", file: file, line: line)
+    }
+
+    @MainActor
+    private func incrementStepper(named identifier: String, in app: XCUIApplication) {
+        let namedStepper = app.steppers.matching(identifier: identifier).firstMatch
+        let anyStepper = app.steppers.firstMatch
+        let targetStepper = namedStepper.exists ? namedStepper : anyStepper
+        if targetStepper.waitForExistence(timeout: 3) {
+            let labeled = targetStepper.buttons["Increment"].firstMatch
+            if labeled.exists {
+                labeled.tap()
+                return
+            }
+            let labeledZh = targetStepper.buttons["增加"].firstMatch
+            if labeledZh.exists {
+                labeledZh.tap()
+                return
+            }
+            let incrementByIndex = targetStepper.buttons.element(boundBy: 1)
+            if incrementByIndex.exists {
+                incrementByIndex.tap()
+                return
+            }
+        }
+        let labeledButton = app.buttons["Increment"].firstMatch
+        if labeledButton.waitForExistence(timeout: 2) {
+            labeledButton.tap()
+            return
+        }
+        let container = app.otherElements.matching(identifier: identifier).firstMatch
+        if container.waitForExistence(timeout: 2) {
+            container.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)).tap()
+            return
+        }
+        XCTFail("Coffee stepper increment control not found")
+    }
+
+    @MainActor
+    private func editSuggestion(
+        categoryId: String,
+        in app: XCUIApplication,
+        performEdits: () -> Void
+    ) {
+        let editButton = app.buttons["detail.localResult.\(categoryId).edit"]
+        scrollToElement(editButton, in: app)
+        assertTouchTarget(editButton, named: "detail.localResult.\(categoryId).edit")
+        editButton.tap()
+        performEdits()
+        let editConfirm = app.buttons["localResultEditor.confirm"]
+        scrollToElement(editConfirm, in: app)
+        XCTAssertTrue(editConfirm.waitForExistence(timeout: 5))
+        editConfirm.tap()
+        waitForDisappear(editConfirm)
+    }
+
     // MARK: - AC4
 
     // AC4: From the raw note detail, manually add an expense candidate, one coffee and one promise;
-    // change 268 to 286 while the raw text still holds 268; confirm into a local receipt; see one
-    // timeline main card with coffee 1 and promise 1; undo the coffee without deleting the promise;
-    // restart and read back; finally undo the promise too, restart and read back again.
+    // correct the expense (268 -> 286), the coffee cups (1 -> 2) and the promise text; confirm into
+    // one local receipt; see one timeline main card; undo coffee (promise stays); restart readback;
+    // undo promise and then expense too; restart readback with all three undone and raw text intact.
     @MainActor
     func testAC4_ContinuousDemoManualSplitCorrectUndoAndRestartReadback() throws {
         let rawText = "午饭我付了 268，另喝一杯冰美式，今晚把照片发给朋友"
         let promiseText = "今晚把照片发给朋友"
+        let correctedPromiseText = "今晚九点前把照片发给朋友"
         let app = makeApp(resetStore: true)
         app.launch()
 
@@ -212,23 +273,15 @@ final class LocalResultsUITests: XCTestCase {
         XCTAssertTrue(staticTextLabel("detail.localResult.promise.note", in: app).contains("本地意图"))
         saveScreenshot("ac4_02_three_suggestions")
 
-        // Correct 268 -> 286 on the suggestion card; only one expense candidate remains and the
-        // raw text still contains 268.
-        let editExpense = app.buttons["detail.localResult.expense_candidate.edit"]
-        scrollToElement(editExpense, in: app)
-        XCTAssertTrue(editExpense.waitForExistence(timeout: 5))
-        editExpense.tap()
-        let editAmount = app.textFields["localResultEditor.expense.amount"]
-        XCTAssertTrue(editAmount.waitForExistence(timeout: 5))
-        let clearExpense = app.buttons["localResultEditor.expense.clear"]
-        XCTAssertTrue(clearExpense.waitForExistence(timeout: 5))
-        clearExpense.tap()
-        enterText("286", into: editAmount, in: app)
-        let editConfirm = app.buttons["localResultEditor.confirm"]
-        scrollToElement(editConfirm, in: app)
-        editConfirm.tap()
-        waitForDisappear(editConfirm)
-
+        // Correct 1/3: expense 268 -> 286. Only one expense candidate remains; raw text still has 268.
+        editSuggestion(categoryId: "expense_candidate", in: app) {
+            let editAmount = app.textFields["localResultEditor.expense.amount"]
+            XCTAssertTrue(editAmount.waitForExistence(timeout: 5))
+            let clearExpense = app.buttons["localResultEditor.expense.clear"]
+            XCTAssertTrue(clearExpense.waitForExistence(timeout: 5))
+            clearExpense.tap()
+            enterText("286", into: editAmount, in: app)
+        }
         let expenseValues = app.staticTexts.matching(identifier: "detail.localResult.expense_candidate.value")
         XCTAssertEqual(expenseValues.count, 1, "Only one expense candidate may remain after the correction")
         XCTAssertEqual(expenseValues.firstMatch.label, "¥286.00")
@@ -236,9 +289,43 @@ final class LocalResultsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["detail.rawText"].label.contains("268"))
         XCTAssertEqual(staticTextLabel("detail.localResult.coffee.value", in: app), "1 杯")
         XCTAssertEqual(staticTextLabel("detail.localResult.promise.value", in: app), promiseText)
-        saveScreenshot("ac4_03_amount_corrected_single_286")
 
-        // One confirm commits all three and shows the local receipt.
+        // Correct 2/3: coffee cups 1 -> 2.
+        editSuggestion(categoryId: "coffee", in: app) {
+            let cupsValue = app.staticTexts["localResultEditor.coffee.cupsValue"]
+            XCTAssertTrue(cupsValue.waitForExistence(timeout: 5))
+            XCTAssertEqual(cupsValue.label, "1 杯")
+            incrementStepper(named: "localResultEditor.coffee.cups", in: app)
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline && staticTextLabel("localResultEditor.coffee.cupsValue", in: app) != "2 杯" {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            }
+            XCTAssertEqual(staticTextLabel("localResultEditor.coffee.cupsValue", in: app), "2 杯")
+        }
+        XCTAssertEqual(staticTextLabel("detail.localResult.coffee.value", in: app), "2 杯")
+        XCTAssertEqual(staticTextLabel("detail.localResult.coffee.state", in: app), "待确认")
+        XCTAssertEqual(staticTextLabel("detail.localResult.expense_candidate.value", in: app), "¥286.00")
+
+        // Correct 3/3: promise text.
+        editSuggestion(categoryId: "promise", in: app) {
+            let promiseField = app.textFields["localResultEditor.promise.text"]
+            XCTAssertTrue(promiseField.waitForExistence(timeout: 5))
+            let clearPromise = app.buttons["localResultEditor.promise.clear"]
+            XCTAssertTrue(clearPromise.waitForExistence(timeout: 5))
+            clearPromise.tap()
+            enterText(correctedPromiseText, into: promiseField, in: app)
+        }
+        let promiseValues = app.staticTexts.matching(identifier: "detail.localResult.promise.value")
+        XCTAssertEqual(promiseValues.count, 1)
+        XCTAssertEqual(promiseValues.firstMatch.label, correctedPromiseText)
+        XCTAssertEqual(staticTextLabel("detail.localResult.promise.state", in: app), "待确认")
+        XCTAssertEqual(app.staticTexts["detail.rawText"].label, rawText)
+        XCTAssertEqual(staticTextLabel("detail.localResults.summary", in: app), "待确认 3 项建议")
+        XCTAssertEqual(staticTextLabel("detail.localResult.expense_candidate.value", in: app), "¥286.00")
+        XCTAssertEqual(staticTextLabel("detail.localResult.coffee.value", in: app), "2 杯")
+        saveScreenshot("ac4_03_all_three_corrected")
+
+        // One confirm commits all three corrected items and shows the local receipt.
         let confirmButton = app.buttons["detail.localResults.confirmButton"]
         scrollToElement(confirmButton, in: app)
         XCTAssertTrue(confirmButton.waitForExistence(timeout: 5))
@@ -248,23 +335,24 @@ final class LocalResultsUITests: XCTestCase {
         XCTAssertTrue(receiptTitle.waitForExistence(timeout: 5))
         scrollToElement(receiptTitle, in: app)
         XCTAssertEqual(staticTextLabel("detail.localReceipt.confirmedCount", in: app), "已确认 3 项")
-        XCTAssertTrue(staticTextLabel("detail.localReceipt.items", in: app).contains("支出候选 ¥286.00"))
-        XCTAssertTrue(staticTextLabel("detail.localReceipt.items", in: app).contains("咖啡 1 杯"))
-        XCTAssertTrue(staticTextLabel("detail.localReceipt.items", in: app).contains(promiseText))
+        let receiptItems = staticTextLabel("detail.localReceipt.items", in: app)
+        XCTAssertTrue(receiptItems.contains("支出候选 ¥286.00"))
+        XCTAssertTrue(receiptItems.contains("咖啡 2 杯"))
+        XCTAssertTrue(receiptItems.contains(correctedPromiseText))
         XCTAssertTrue(staticTextLabel("detail.localReceipt.note", in: app).contains("不会写入任何外部系统"))
-        XCTAssertEqual(staticTextLabel("detail.localResults.summary", in: app), "支出候选待核对 ¥286.00 · 咖啡 1 杯 · 承诺 1 条")
+        XCTAssertEqual(staticTextLabel("detail.localResults.summary", in: app), "支出候选待核对 ¥286.00 · 咖啡 2 杯 · 承诺 1 条")
         XCTAssertEqual(staticTextLabel("detail.localResult.expense_candidate.state", in: app), "已确认")
         XCTAssertEqual(staticTextLabel("detail.localResult.coffee.state", in: app), "已确认")
         XCTAssertEqual(staticTextLabel("detail.localResult.promise.state", in: app), "已确认")
         scrollToElement(app.staticTexts["detail.localReceipt.note"], in: app)
         saveScreenshot("ac4_04_confirmed_with_receipt")
 
-        // Timeline still shows exactly one lunch main card carrying the coffee count and promise.
+        // Timeline still shows exactly one lunch main card carrying the corrected coffee count and promise.
         tapBack(in: app)
         scrollToElement(cards.firstMatch, in: app, direction: .down)
         XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(cards.count, 1)
-        XCTAssertTrue(cards.firstMatch.label.contains("咖啡 1 杯"))
+        XCTAssertTrue(cards.firstMatch.label.contains("咖啡 2 杯"))
         XCTAssertTrue(cards.firstMatch.label.contains("承诺 1 条"))
         saveScreenshot("ac4_05_timeline_single_main_card")
 
@@ -273,15 +361,16 @@ final class LocalResultsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["detail.rawText"].waitForExistence(timeout: 5))
         let undoCoffee = app.buttons["detail.localResult.coffee.undo"]
         scrollToElement(undoCoffee, in: app)
-        XCTAssertTrue(undoCoffee.waitForExistence(timeout: 5))
+        assertTouchTarget(undoCoffee, named: "detail.localResult.coffee.undo")
         undoCoffee.tap()
         waitForDisappear(undoCoffee)
         XCTAssertEqual(staticTextLabel("detail.localResult.coffee.state", in: app), "已撤销确认")
         XCTAssertEqual(staticTextLabel("detail.localResult.promise.state", in: app), "已确认")
+        XCTAssertEqual(staticTextLabel("detail.localResult.coffee.value", in: app), "2 杯")
         XCTAssertEqual(staticTextLabel("detail.localResults.summary", in: app), "支出候选待核对 ¥286.00 · 咖啡 0 杯 · 承诺 1 条")
         saveScreenshot("ac4_06_coffee_undone_promise_kept")
 
-        // Restart readback: same raw text, one main card, receipt and per-item states persist.
+        // Restart readback: one main card, receipt and per-item states persist.
         app.terminate()
         let relaunched = makeApp(resetStore: false)
         relaunched.launch()
@@ -289,7 +378,7 @@ final class LocalResultsUITests: XCTestCase {
         XCTAssertTrue(relaunchedCards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(relaunchedCards.count, 1)
         XCTAssertTrue(relaunchedCards.firstMatch.label.contains("承诺 1 条"))
-        XCTAssertFalse(relaunchedCards.firstMatch.label.contains("咖啡 1 杯"))
+        XCTAssertFalse(relaunchedCards.firstMatch.label.contains("咖啡"))
         saveScreenshot("ac4_07_restart_timeline_card")
 
         relaunchedCards.firstMatch.tap()
@@ -300,40 +389,71 @@ final class LocalResultsUITests: XCTestCase {
         XCTAssertEqual(relaunchedSummary.label, "支出候选待核对 ¥286.00 · 咖啡 0 杯 · 承诺 1 条")
         XCTAssertEqual(relaunched.staticTexts["detail.localResult.expense_candidate.value"].label, "¥286.00")
         XCTAssertEqual(relaunched.staticTexts["detail.localResult.expense_candidate.state"].label, "已确认")
-        XCTAssertEqual(relaunched.staticTexts["detail.localResult.coffee.value"].label, "1 杯")
+        XCTAssertEqual(relaunched.staticTexts["detail.localResult.coffee.value"].label, "2 杯")
         XCTAssertEqual(relaunched.staticTexts["detail.localResult.coffee.state"].label, "已撤销确认")
-        XCTAssertEqual(relaunched.staticTexts["detail.localResult.promise.value"].label, promiseText)
+        XCTAssertEqual(relaunched.staticTexts["detail.localResult.promise.value"].label, correctedPromiseText)
         XCTAssertEqual(relaunched.staticTexts["detail.localResult.promise.state"].label, "已确认")
         XCTAssertEqual(relaunched.staticTexts["detail.localReceipt.confirmedCount"].label, "已确认 3 项")
         saveScreenshot("ac4_08_restart_detail_readback")
 
-        // Undo the promise too: each result is individually undoable; restart keeps both undone.
+        // Undo the promise too: each result is individually undoable.
         let undoPromise = relaunched.buttons["detail.localResult.promise.undo"]
         scrollToElement(undoPromise, in: relaunched)
-        XCTAssertTrue(undoPromise.waitForExistence(timeout: 5))
+        assertTouchTarget(undoPromise, named: "detail.localResult.promise.undo")
         undoPromise.tap()
         waitForDisappear(undoPromise)
         XCTAssertEqual(relaunched.staticTexts["detail.localResult.promise.state"].label, "已撤销确认")
         XCTAssertEqual(relaunched.staticTexts["detail.localResult.coffee.state"].label, "已撤销确认")
+        XCTAssertEqual(relaunched.staticTexts["detail.localResult.expense_candidate.state"].label, "已确认")
         XCTAssertEqual(relaunched.staticTexts["detail.localResults.summary"].label, "支出候选待核对 ¥286.00 · 咖啡 0 杯 · 承诺 0 条")
-        saveScreenshot("ac4_09_promise_undone_too")
+        saveScreenshot("ac4_09_promise_undone")
 
+        // Undo the expense too: all three kinds are now undone, recorded values stay readable.
+        let undoExpense = relaunched.buttons["detail.localResult.expense_candidate.undo"]
+        scrollToElement(undoExpense, in: relaunched, direction: .down)
+        assertTouchTarget(undoExpense, named: "detail.localResult.expense_candidate.undo")
+        undoExpense.tap()
+        waitForDisappear(undoExpense)
+        XCTAssertEqual(relaunched.staticTexts["detail.localResult.expense_candidate.state"].label, "已撤销确认")
+        XCTAssertEqual(relaunched.staticTexts["detail.localResult.expense_candidate.value"].label, "¥286.00")
+        XCTAssertEqual(relaunched.staticTexts["detail.localResult.coffee.value"].label, "2 杯")
+        XCTAssertEqual(relaunched.staticTexts["detail.localResult.promise.value"].label, correctedPromiseText)
+        XCTAssertEqual(relaunched.staticTexts["detail.localResults.summary"].label, "支出候选待核对 ¥0.00 · 咖啡 0 杯 · 承诺 0 条")
+        XCTAssertEqual(relaunched.staticTexts["detail.rawText"].label, rawText)
+        scrollToElement(relaunched.staticTexts["detail.localReceipt.items"], in: relaunched)
+        XCTAssertTrue(relaunched.staticTexts["detail.localReceipt.items"].label.contains("已撤销确认"))
+        XCTAssertEqual(relaunched.staticTexts["detail.localReceipt.confirmedCount"].label, "已确认 3 项")
+        saveScreenshot("ac4_10_expense_undone_all_undone")
+
+        // Restart after all three kinds are undone: raw note and storage persist with no confirmed counts.
         relaunched.terminate()
         let third = makeApp(resetStore: false)
         third.launch()
         let thirdCards = third.buttons.matching(identifier: "timeline.entry.card")
         XCTAssertTrue(thirdCards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(thirdCards.count, 1)
+        XCTAssertFalse(thirdCards.firstMatch.label.contains("咖啡"))
+        XCTAssertFalse(thirdCards.firstMatch.label.contains("承诺"))
+        XCTAssertFalse(thirdCards.firstMatch.label.contains("支出候选"))
+        saveScreenshot("ac4_11_restart_timeline_card_after_all_undone")
+
         thirdCards.firstMatch.tap()
         XCTAssertTrue(third.staticTexts["detail.rawText"].waitForExistence(timeout: 5))
         XCTAssertEqual(third.staticTexts["detail.rawText"].label, rawText)
+        XCTAssertTrue(third.staticTexts["detail.rawText"].label.contains("268"))
         let thirdSummary = third.staticTexts["detail.localResults.summary"]
         scrollToElement(thirdSummary, in: third)
-        XCTAssertEqual(thirdSummary.label, "支出候选待核对 ¥286.00 · 咖啡 0 杯 · 承诺 0 条")
-        XCTAssertEqual(third.staticTexts["detail.localResult.promise.state"].label, "已撤销确认")
-        XCTAssertEqual(third.staticTexts["detail.localResult.coffee.state"].label, "已撤销确认")
+        XCTAssertEqual(thirdSummary.label, "支出候选待核对 ¥0.00 · 咖啡 0 杯 · 承诺 0 条")
+        XCTAssertEqual(third.staticTexts["detail.localResult.expense_candidate.state"].label, "已撤销确认")
         XCTAssertEqual(third.staticTexts["detail.localResult.expense_candidate.value"].label, "¥286.00")
-        saveScreenshot("ac4_10_restart_both_undone_readback")
+        XCTAssertEqual(third.staticTexts["detail.localResult.coffee.state"].label, "已撤销确认")
+        XCTAssertEqual(third.staticTexts["detail.localResult.coffee.value"].label, "2 杯")
+        XCTAssertEqual(third.staticTexts["detail.localResult.promise.state"].label, "已撤销确认")
+        XCTAssertEqual(third.staticTexts["detail.localResult.promise.value"].label, correctedPromiseText)
+        XCTAssertEqual(third.staticTexts["detail.localReceipt.confirmedCount"].label, "已确认 3 项")
+        scrollToElement(third.staticTexts["detail.localReceipt.items"], in: third)
+        XCTAssertTrue(third.staticTexts["detail.localReceipt.items"].label.contains("已撤销确认"))
+        saveScreenshot("ac4_12_restart_all_undone_readback")
     }
 
     // AC3 (UI): An interrupted confirmation shows an error in the detail screen, keeps the complete

@@ -1,14 +1,48 @@
 import SwiftUI
 import PersonalCore
 
-enum LocalResultEditorMode: Equatable {
+enum LocalResultEditorMode: Equatable, Identifiable {
     case add
     case edit(LocalResult)
+
+    var id: String {
+        switch self {
+        case .add:
+            return "add"
+        case .edit(let result):
+            return result.id.uuidString
+        }
+    }
 }
 
 enum LocalResultEditorSubmission: Equatable {
     case add([LocalResultDraft])
     case edit(LocalResultKind)
+}
+
+private extension View {
+    /// Card chrome shared by every editor section.
+    func localResultEditorCardChrome() -> some View {
+        self
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+    }
+
+    /// Input field chrome shared by the amount and promise fields.
+    func localResultEditorFieldChrome() -> some View {
+        self
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(minHeight: 44)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(.tertiarySystemGroupedBackground))
+            )
+    }
 }
 
 /// Manual, model-free editor for local results. In `.add` mode it splits one raw note into an
@@ -94,11 +128,23 @@ struct LocalResultEditorSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     if isAddMode {
-                        if includeExpense { expenseSection } else { collapsedToggle("支出候选", isOn: $includeExpense, identifier: "localResultEditor.include.expense_candidate") }
-                        if includeCoffee { coffeeSection(showToggle: true) } else { collapsedToggle("咖啡", isOn: $includeCoffee, identifier: "localResultEditor.include.coffee") }
-                        if includePromise { promiseSection(showToggle: true) } else { collapsedToggle("承诺", isOn: $includePromise, identifier: "localResultEditor.include.promise") }
+                        if includeExpense {
+                            expenseSection
+                        } else {
+                            collapsedToggle(.expenseCandidate, isOn: $includeExpense)
+                        }
+                        if includeCoffee {
+                            coffeeSection(showToggle: true)
+                        } else {
+                            collapsedToggle(.coffee, isOn: $includeCoffee)
+                        }
+                        if includePromise {
+                            promiseSection(showToggle: true)
+                        } else {
+                            collapsedToggle(.promise, isOn: $includePromise)
+                        }
                     } else if case .edit(let result) = mode {
-                        switch result.kind {
+                        switch result.category {
                         case .expenseCandidate:
                             expenseSection
                         case .coffee:
@@ -164,69 +210,44 @@ struct LocalResultEditorSheet: View {
     }
 
     private var expenseSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let category = LocalResultCategory.expenseCandidate
+        return VStack(alignment: .leading, spacing: 10) {
             if isAddMode {
-                Toggle("支出候选", isOn: $includeExpense)
+                Toggle(category.displayTitle, isOn: $includeExpense)
                     .font(.headline)
-                    .accessibilityIdentifier("localResultEditor.include.expense_candidate")
+                    .accessibilityIdentifier("localResultEditor.include.\(category.rawValue)")
             } else {
-                Text("支出候选金额")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
+                sectionHeader(category)
             }
             HStack(spacing: 8) {
-                TextField("金额（元）", text: $expenseText)
+                TextField(category.editorInputPlaceholder, text: $expenseText)
                     .font(.body.monospacedDigit())
                     .keyboardType(.decimalPad)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .frame(minHeight: 44)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color(.tertiarySystemGroupedBackground))
-                    )
+                    .localResultEditorFieldChrome()
                     .accessibilityIdentifier("localResultEditor.expense.amount")
-                    .accessibilityLabel("支出候选金额（元）")
+                    .accessibilityLabel(category.editorInputAccessibilityLabel)
                 if !expenseText.isEmpty {
-                    Button {
+                    clearFieldButton(label: "清除金额", identifier: "localResultEditor.expense.clear") {
                         expenseText = ""
-                        errorMessage = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("localResultEditor.expense.clear")
-                    .accessibilityLabel("清除金额")
                 }
             }
-            Text("按人民币整数分保存，仅待核对，不计入正式账本。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            sectionHint(category)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .localResultEditorCardChrome()
     }
 
     private func coffeeSection(showToggle: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let category = LocalResultCategory.coffee
+        return VStack(alignment: .leading, spacing: 10) {
             if showToggle {
-                Toggle("咖啡", isOn: $includeCoffee)
+                Toggle(category.displayTitle, isOn: $includeCoffee)
                     .font(.headline)
-                    .accessibilityIdentifier("localResultEditor.include.coffee")
+                    .accessibilityIdentifier("localResultEditor.include.\(category.rawValue)")
             } else {
-                Text("咖啡杯数")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
+                sectionHeader(category)
             }
             HStack(spacing: 12) {
                 Text("杯数")
@@ -235,70 +256,77 @@ struct LocalResultEditorSheet: View {
                     .labelsHidden()
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("localResultEditor.coffee.cups")
-                    .accessibilityLabel("咖啡杯数")
+                    .accessibilityLabel(category.editorInputAccessibilityLabel)
                 Text("\(coffeeCups) 杯")
                     .font(.body.monospacedDigit())
                     .accessibilityIdentifier("localResultEditor.coffee.cupsValue")
                     .accessibilityLabel("\(coffeeCups) 杯")
             }
-            Text("只记杯数，不推算毫克。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            sectionHint(category)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .localResultEditorCardChrome()
     }
 
     private func promiseSection(showToggle: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let category = LocalResultCategory.promise
+        return VStack(alignment: .leading, spacing: 10) {
             if showToggle {
-                Toggle("承诺", isOn: $includePromise)
+                Toggle(category.displayTitle, isOn: $includePromise)
                     .font(.headline)
-                    .accessibilityIdentifier("localResultEditor.include.promise")
+                    .accessibilityIdentifier("localResultEditor.include.\(category.rawValue)")
             } else {
-                Text("承诺内容")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
+                sectionHeader(category)
             }
-            TextField("例如 今晚把照片发给朋友", text: $promiseText)
-                .font(.body)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(minHeight: 44)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color(.tertiarySystemGroupedBackground))
-                )
-                .accessibilityIdentifier("localResultEditor.promise.text")
-                .accessibilityLabel("承诺内容")
-            Text("本地意图，不写入外部系统。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                TextField(category.editorInputPlaceholder, text: $promiseText)
+                    .font(.body)
+                    .localResultEditorFieldChrome()
+                    .accessibilityIdentifier("localResultEditor.promise.text")
+                    .accessibilityLabel(category.editorInputAccessibilityLabel)
+                if !promiseText.isEmpty {
+                    clearFieldButton(label: "清除承诺内容", identifier: "localResultEditor.promise.clear") {
+                        promiseText = ""
+                    }
+                }
+            }
+            sectionHint(category)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .localResultEditorCardChrome()
     }
 
-    private func collapsedToggle(_ title: String, isOn: Binding<Bool>, identifier: String) -> some View {
-        Toggle(title, isOn: isOn)
+    private func sectionHeader(_ category: LocalResultCategory) -> some View {
+        Text(category.editorValueTitle)
             .font(.headline)
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
-            .accessibilityIdentifier(identifier)
+            .foregroundStyle(.secondary)
+    }
+
+    private func sectionHint(_ category: LocalResultCategory) -> some View {
+        Text(category.editorHint)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func clearFieldButton(label: String, identifier: String, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            errorMessage = nil
+        } label: {
+            Image(systemName: "xmark.circle.fill")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+        .accessibilityLabel(label)
+    }
+
+    private func collapsedToggle(_ category: LocalResultCategory, isOn: Binding<Bool>) -> some View {
+        Toggle(category.displayTitle, isOn: isOn)
+            .font(.headline)
+            .localResultEditorCardChrome()
+            .accessibilityIdentifier("localResultEditor.include.\(category.rawValue)")
     }
 
     private func submit() {
@@ -308,8 +336,9 @@ struct LocalResultEditorSheet: View {
         case .add:
             var drafts: [LocalResultDraft] = []
             if includeExpense {
+                let category = LocalResultCategory.expenseCandidate
                 guard let cents = LocalResultKind.parseCNYToCents(expenseText) else {
-                    errorMessage = "请输入大于 0 的人民币金额（最多两位小数）"
+                    errorMessage = category.editorValidationMessage
                     return
                 }
                 drafts.append(LocalResultDraft(kind: .expenseCandidate(amountCents: cents)))
@@ -318,9 +347,10 @@ struct LocalResultEditorSheet: View {
                 drafts.append(LocalResultDraft(kind: .coffee(cups: coffeeCups)))
             }
             if includePromise {
+                let category = LocalResultCategory.promise
                 let trimmed = promiseText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else {
-                    errorMessage = "请输入承诺内容"
+                    errorMessage = category.editorValidationMessage
                     return
                 }
                 drafts.append(LocalResultDraft(kind: .promise(text: trimmed)))
@@ -331,10 +361,10 @@ struct LocalResultEditorSheet: View {
             }
             submission = .add(drafts)
         case .edit(let result):
-            switch result.kind {
+            switch result.category {
             case .expenseCandidate:
                 guard let cents = LocalResultKind.parseCNYToCents(expenseText) else {
-                    errorMessage = "请输入大于 0 的人民币金额（最多两位小数）"
+                    errorMessage = result.category.editorValidationMessage
                     return
                 }
                 submission = .edit(.expenseCandidate(amountCents: cents))
@@ -343,7 +373,7 @@ struct LocalResultEditorSheet: View {
             case .promise:
                 let trimmed = promiseText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else {
-                    errorMessage = "请输入承诺内容"
+                    errorMessage = result.category.editorValidationMessage
                     return
                 }
                 submission = .edit(.promise(text: trimmed))

@@ -455,10 +455,10 @@ public protocol TimelineStore: Sendable {
     func correctEntryDate(id: UUID, occurrence: EventOccurrence) throws -> TimelineEntry
     func undoCorrection(id: UUID) throws -> TimelineEntry
     func addLocalResults(entryId: UUID, drafts: [LocalResultDraft], requestId: String) throws -> LocalResultsAddReceipt
-    func editLocalResult(id: UUID, expectedRevision: Int, kind: LocalResultKind) throws -> LocalResult
-    func rejectLocalResult(id: UUID, expectedRevision: Int) throws
-    func confirmLocalResults(entryId: UUID, items: [LocalResultRevision], requestId: String) throws -> LocalConfirmationReceipt
-    func undoLocalResult(id: UUID, expectedRevision: Int) throws -> LocalResult
+    func editLocalResult(_ guardToken: LocalResultGuard, kind: LocalResultKind) throws -> LocalResult
+    func rejectLocalResult(_ guardToken: LocalResultGuard) throws
+    func confirmLocalResults(entryId: UUID, items: [LocalResultGuard], requestId: String) throws -> LocalConfirmationReceipt
+    func undoLocalResult(_ guardToken: LocalResultGuard) throws -> LocalResult
     func fetchLocalResults(entryId: UUID) throws -> [LocalResult]
     func fetchAllLocalResults() throws -> [LocalResult]
     func fetchReceipts(entryId: UUID) throws -> [LocalConfirmationReceipt]

@@ -34,6 +34,7 @@ public final class TimelineViewModel {
     private var storedUndatedEntries: [TimelineEntry] = []
     private var entriesById: [UUID: TimelineEntry] = [:]
     private var pendingConfirmRequestIds: [UUID: String] = [:]
+    private var pendingAddRequestIds: [UUID: String] = [:]
 
     private init(
         store: (any TimelineStore)?,
@@ -221,55 +222,55 @@ public final class TimelineViewModel {
         localReceiptsByEntry[entryId]?.first
     }
 
-    public func coffeeCupCount(for entryId: UUID) -> Int {
-        LocalResultSummary.coffeeCupCount(in: localResults(for: entryId))
-    }
-
-    public func confirmedPromiseCount(for entryId: UUID) -> Int {
-        LocalResultSummary.confirmedPromiseCount(in: localResults(for: entryId))
-    }
-
-    public func pendingReviewExpenseCents(for entryId: UUID) -> Int {
-        LocalResultSummary.pendingReviewExpenseCents(in: localResults(for: entryId))
-    }
-
     public func clearLocalResultError() {
         localResultErrorMessage = nil
     }
 
+    /// Clears a pending add replay id when a fresh add sheet is opened, so a failed submission's
+    /// request id is only reused for retries of that same sheet submission.
+    public func resetPendingLocalResultsAdd(entryId: UUID) {
+        pendingAddRequestIds[entryId] = nil
+    }
+
     @discardableResult
     public func addLocalResults(entryId: UUID, drafts: [LocalResultDraft], requestId: String? = nil) -> LocalResultsAddReceipt? {
-        guard let activeStore = ensureStore(failureMessage: "无法打开本机档案，请重试") else {
-            localResultErrorMessage = "无法打开本机档案，请重试"
-            return nil
+        let resolvedRequestId: String
+        if let requestId {
+            resolvedRequestId = requestId
+        } else if let pending = pendingAddRequestIds[entryId] {
+            resolvedRequestId = pending
+        } else {
+            resolvedRequestId = UUID().uuidString
         }
-        do {
-            let receipt = try activeStore.addLocalResults(
-                entryId: entryId,
-                drafts: drafts,
-                requestId: requestId ?? UUID().uuidString
-            )
-            try refreshLocalResults(entryId: entryId, from: activeStore)
-            localResultErrorMessage = nil
-            return receipt
-        } catch {
-            localResultErrorMessage = Self.localResultErrorText(for: error, fallback: "未能保存本地结果，请重试")
-            return nil
+        let receipt = performLocalResults(
+            entryId: entryId,
+            fallbackMessage: "未能保存本地结果，请重试",
+            onFailure: {
+                if requestId == nil {
+                    self.pendingAddRequestIds[entryId] = resolvedRequestId
+                }
+            }
+        ) { store in
+            try store.addLocalResults(entryId: entryId, drafts: drafts, requestId: resolvedRequestId)
         }
+        if receipt != nil {
+            pendingAddRequestIds[entryId] = nil
+        }
+        return receipt
     }
 
     @discardableResult
-    public func editLocalResult(entryId: UUID, id: UUID, expectedRevision: Int, kind: LocalResultKind) -> Bool {
-        mutateLocalResults(entryId: entryId, failureMessage: "未能保存修改，请重试") { store in
-            _ = try store.editLocalResult(id: id, expectedRevision: expectedRevision, kind: kind)
-        }
+    public func editLocalResult(entryId: UUID, _ guardToken: LocalResultGuard, kind: LocalResultKind) -> Bool {
+        performLocalResults(entryId: entryId, fallbackMessage: "未能保存修改，请重试") { store in
+            try store.editLocalResult(guardToken, kind: kind)
+        } != nil
     }
 
     @discardableResult
-    public func rejectLocalResult(entryId: UUID, id: UUID, expectedRevision: Int) -> Bool {
-        mutateLocalResults(entryId: entryId, failureMessage: "未能拒绝建议，请重试") { store in
-            try store.rejectLocalResult(id: id, expectedRevision: expectedRevision)
-        }
+    public func rejectLocalResult(entryId: UUID, _ guardToken: LocalResultGuard) -> Bool {
+        performLocalResults(entryId: entryId, fallbackMessage: "未能拒绝建议，请重试") { store in
+            try store.rejectLocalResult(guardToken)
+        } != nil
     }
 
     @discardableResult
@@ -279,11 +280,7 @@ public final class TimelineViewModel {
             localResultErrorMessage = "没有待确认的本地结果"
             return nil
         }
-        guard let activeStore = ensureStore(failureMessage: "无法打开本机档案，请重试") else {
-            localResultErrorMessage = "无法打开本机档案，请重试"
-            return nil
-        }
-        let items = suggested.map { LocalResultRevision(id: $0.id, expectedRevision: $0.revision) }
+        let items = suggested.map(LocalResultGuard.init)
         let resolvedRequestId: String
         if let requestId {
             resolvedRequestId = requestId
@@ -292,30 +289,28 @@ public final class TimelineViewModel {
         } else {
             resolvedRequestId = UUID().uuidString
         }
-        do {
-            let receipt = try activeStore.confirmLocalResults(
-                entryId: entryId,
-                items: items,
-                requestId: resolvedRequestId
-            )
-            pendingConfirmRequestIds[entryId] = nil
-            try refreshLocalResults(entryId: entryId, from: activeStore)
-            localResultErrorMessage = nil
-            return receipt
-        } catch {
-            if requestId == nil {
-                pendingConfirmRequestIds[entryId] = resolvedRequestId
+        let receipt = performLocalResults(
+            entryId: entryId,
+            fallbackMessage: "未能保存确认收据，请重试",
+            onFailure: {
+                if requestId == nil {
+                    self.pendingConfirmRequestIds[entryId] = resolvedRequestId
+                }
             }
-            localResultErrorMessage = Self.localResultErrorText(for: error, fallback: "未能保存确认收据，请重试")
-            return nil
+        ) { store in
+            try store.confirmLocalResults(entryId: entryId, items: items, requestId: resolvedRequestId)
         }
+        if receipt != nil {
+            pendingConfirmRequestIds[entryId] = nil
+        }
+        return receipt
     }
 
     @discardableResult
-    public func undoLocalResult(entryId: UUID, id: UUID, expectedRevision: Int) -> Bool {
-        mutateLocalResults(entryId: entryId, failureMessage: "未能撤销确认，请重试") { store in
-            _ = try store.undoLocalResult(id: id, expectedRevision: expectedRevision)
-        }
+    public func undoLocalResult(entryId: UUID, _ guardToken: LocalResultGuard) -> Bool {
+        performLocalResults(entryId: entryId, fallbackMessage: "未能撤销确认，请重试") { store in
+            try store.undoLocalResult(guardToken)
+        } != nil
     }
 
     private func refreshLocalResults(entryId: UUID, from store: any TimelineStore) throws {
@@ -323,23 +318,27 @@ public final class TimelineViewModel {
         localReceiptsByEntry[entryId] = try store.fetchReceipts(entryId: entryId)
     }
 
-    private func mutateLocalResults(
+    /// Shared scaffolding for local-result mutations: resolve the store, run the operation, refresh
+    /// the entry's local results/receipts and map errors into the daily-Chinese error line.
+    private func performLocalResults<T>(
         entryId: UUID,
-        failureMessage: String,
-        _ operation: (any TimelineStore) throws -> Void
-    ) -> Bool {
+        fallbackMessage: String,
+        onFailure: (() -> Void)? = nil,
+        _ operation: (any TimelineStore) throws -> T
+    ) -> T? {
         guard let activeStore = ensureStore(failureMessage: "无法打开本机档案，请重试") else {
             localResultErrorMessage = "无法打开本机档案，请重试"
-            return false
+            return nil
         }
         do {
-            try operation(activeStore)
+            let value = try operation(activeStore)
             try refreshLocalResults(entryId: entryId, from: activeStore)
             localResultErrorMessage = nil
-            return true
+            return value
         } catch {
-            localResultErrorMessage = Self.localResultErrorText(for: error, fallback: failureMessage)
-            return false
+            onFailure?()
+            localResultErrorMessage = Self.localResultErrorText(for: error, fallback: fallbackMessage)
+            return nil
         }
     }
 

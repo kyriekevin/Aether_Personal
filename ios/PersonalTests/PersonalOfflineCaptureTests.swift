@@ -76,20 +76,20 @@ private final class ControllableTimelineStore: TimelineStore, @unchecked Sendabl
         try underlying.addLocalResults(entryId: entryId, drafts: drafts, requestId: requestId)
     }
 
-    func editLocalResult(id: UUID, expectedRevision: Int, kind: LocalResultKind) throws -> LocalResult {
-        try underlying.editLocalResult(id: id, expectedRevision: expectedRevision, kind: kind)
+    func editLocalResult(_ guardToken: LocalResultGuard, kind: LocalResultKind) throws -> LocalResult {
+        try underlying.editLocalResult(guardToken, kind: kind)
     }
 
-    func rejectLocalResult(id: UUID, expectedRevision: Int) throws {
-        try underlying.rejectLocalResult(id: id, expectedRevision: expectedRevision)
+    func rejectLocalResult(_ guardToken: LocalResultGuard) throws {
+        try underlying.rejectLocalResult(guardToken)
     }
 
-    func confirmLocalResults(entryId: UUID, items: [LocalResultRevision], requestId: String) throws -> LocalConfirmationReceipt {
+    func confirmLocalResults(entryId: UUID, items: [LocalResultGuard], requestId: String) throws -> LocalConfirmationReceipt {
         try underlying.confirmLocalResults(entryId: entryId, items: items, requestId: requestId)
     }
 
-    func undoLocalResult(id: UUID, expectedRevision: Int) throws -> LocalResult {
-        try underlying.undoLocalResult(id: id, expectedRevision: expectedRevision)
+    func undoLocalResult(_ guardToken: LocalResultGuard) throws -> LocalResult {
+        try underlying.undoLocalResult(guardToken)
     }
 
     func fetchLocalResults(entryId: UUID) throws -> [LocalResult] {
