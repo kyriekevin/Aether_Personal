@@ -162,9 +162,36 @@ async function resetToOverview(cdp, cardText, cardHref, markerText) {
   const url = await evalExpr(cdp, "location.origin + '/overview'");
   await cdp.send("Page.navigate", { url });
   await sleep(400);
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    const ready = await evalExpr(cdp, "document.readyState === 'complete'");
+    if (ready) break;
+    await sleep(100);
+  }
   const card = await waitOverviewCard(cdp, cardText, 15000, cardHref);
   if (!card) return false;
+  await sleep(150);
   return await waitNoText(cdp, markerText, 5000);
+}
+
+async function locateCardAnchor(cdp, cardText, cardHref) {
+  return await evalExpr(cdp, `(() => {
+    const hrefWant = ${JSON.stringify(cardHref)};
+    const a = Array.from(document.querySelectorAll('a')).find(a => {
+      const href = a.getAttribute('href') || '';
+      if (hrefWant && !href.includes(hrefWant)) return false;
+      return (a.innerText || '').includes(${JSON.stringify(cardText)});
+    });
+    if (!a) return {error: 'not_found'};
+    a.scrollIntoView({block: 'center', behavior: 'instant'});
+    const r = a.getBoundingClientRect();
+    const x = r.x + r.width / 2;
+    const y = r.y + r.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    const covered = !(hit && (hit === a || a.contains(hit)));
+    return {x, y, w: r.width, h: r.height, covered,
+            hit: hit ? hit.tagName + ':' + (hit.innerText || '').slice(0, 40) : null};
+  })()`);
 }
 
 async function perfOpenCard(cdp, step) {
@@ -187,24 +214,25 @@ async function perfOpenCard(cdp, step) {
     else if (!markerAbsent) reason = "marker_present_before_click";
     let ms = timeoutMs;
     if (!reason) {
-      await armHarness(cdp, markerText);
-      const rect = await evalExpr(cdp, `(() => {
-        const hrefWant = ${JSON.stringify(cardHref)};
-        const a = Array.from(document.querySelectorAll('a')).find(a => {
-          const href = a.getAttribute('href') || '';
-          if (hrefWant && !href.includes(hrefWant)) return false;
-          return (a.innerText || '').includes(${JSON.stringify(cardText)});
-        });
-        if (!a) return null;
-        a.scrollIntoView({block: 'center'});
-        const r = a.getBoundingClientRect();
-        return {x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height};
-      })()`);
-      if (!rect || rect.w <= 0 || rect.h <= 0) {
-        reason = "no_rect";
-        await disarmHarness(cdp);
+      await evalExpr(cdp, "document.readyState === 'complete'");
+      await sleep(150);
+      // Locate the card anchor, scroll instantly, and wait until a hit test lands on the anchor.
+      let rect = null;
+      const locateDeadline = Date.now() + 2500;
+      while (Date.now() < locateDeadline) {
+        const candidate = await locateCardAnchor(cdp, cardText, cardHref);
+        if (candidate && !candidate.error && candidate.w > 0 && candidate.h > 0 && !candidate.covered) {
+          rect = candidate;
+          break;
+        }
+        await sleep(100);
+      }
+      if (!rect) {
+        reason = "no_clickable_rect";
       } else {
-        await sleep(50);
+        await armHarness(cdp, markerText);
+        await sleep(30);
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: rect.x, y: rect.y });
         await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: rect.x, y: rect.y, button: "left", clickCount: 1 });
         await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rect.x, y: rect.y, button: "left", clickCount: 1 });
         let result = null;

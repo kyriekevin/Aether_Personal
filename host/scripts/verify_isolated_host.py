@@ -326,6 +326,16 @@ for line in sys.stdin:
         os.chmod(script, 0o755)
         self.neighbor_dir = neighbor
 
+    def wait_running(self, timeout=40.0):
+        def ready():
+            st, data, _ = self.api("GET", "/api/v1/extensions/personal-summary/-/")
+            if st != 200 or not isinstance(data, dict):
+                return False
+            sandbox = data.get("sandbox") or {}
+            return (data.get("enabled") is True and data.get("status") == "running"
+                    and not data.get("error") and sandbox.get("active") is False)
+        self.wait_for(ready, timeout=timeout, message="personal-summary running unsandboxed")
+
     def install_extension(self):
         self.cli(["install", str(self.neighbor_dir), "--yes"], label="install-neighbor")
         self.cli(["install", str(self.pkg_dir), "--yes"], label="install-personal-summary")
@@ -349,7 +359,7 @@ for line in sys.stdin:
             "default sandbox blocks pa-bridge temp dir under /var/folders; "
             "owner switch `personad extension sandbox personal-summary off` used in this isolated host"
         )
-        time.sleep(1.0)
+        self.wait_running()
         def ready():
             st, data, _ = self.api("GET", "/api/v1/extensions/-/ui")
             if st != 200:
@@ -653,6 +663,7 @@ for line in sys.stdin:
             st, ui, _ = self.api("GET", "/api/v1/extensions/-/ui")
             return st == 200 and any(u.get("extension") == "personal-summary" and u.get("id") == "summary-card" for u in ui.get("ui", []))
         self.wait_for(card_listed, timeout=20, message="card listed after enable")
+        self.wait_running()
 
         out = self.browser([
             {"op": "navigate", "url": self.overview_url(), "waitMs": 2500},
@@ -696,6 +707,7 @@ for line in sys.stdin:
             st, ui, _ = self.api("GET", "/api/v1/extensions/-/ui")
             return st == 200 and any(u.get("extension") == "personal-summary" and u.get("id") == "summary-card" for u in ui.get("ui", []))
         self.wait_for(card_listed, timeout=20, message="card listed before perf")
+        self.wait_running()
         out = self.browser([
             {"op": "navigate", "url": self.overview_url(), "waitMs": 2500},
             {"op": "waitOverviewCard", "cardText": "Personal 摘要", "cardHref": "/extension/personal-summary", "timeoutMs": 20000},
@@ -875,6 +887,11 @@ def main():
     parser.add_argument("--perf-budget-ms", type=float, default=500.0)
     parser.add_argument("--keep-temp", action="store_true")
     args = parser.parse_args()
+    for field in ("extension_dir", "bridge_bin", "spaces_bin", "personad_bin", "chrome_bin",
+                  "pg_bin", "node_bin", "evidence_dir"):
+        value = getattr(args, field, None)
+        if value:
+            setattr(args, field, str(pathlib.Path(value).expanduser().resolve()))
     v = Verify(args)
     return v.run()
 
