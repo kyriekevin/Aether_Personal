@@ -7,6 +7,7 @@ IOS_SIM_RUNTIME ?= com.apple.CoreSimulator.SimRuntime.iOS-26-5
 IOS_WORKTREE_HASH := $(shell printf '%s' "$(CURDIR)" | shasum -a 256 | cut -c1-12)
 IOS_DERIVED_DATA ?= /private/tmp/personal-pa01-derived-data-$(IOS_WORKTREE_HASH)
 IOS_BUNDLE_ID := local.personal.app
+IOS_DEVICEHUB_APP ?= /Applications/Xcode.app/Contents/Applications/DeviceHub.app
 IOS_AX5_TEST := PersonalUITests/PersonalOfflineUITests/testAC4_AccessibilityExtraExtraLargeSubmitAndVoiceOverStatus
 
 define FIND_SIM_UDID
@@ -99,7 +100,11 @@ verify-ios: ios-test-unit ios-test-ui ios-perf-release
 ios-demo: ios-build
 	@$(REQUIRE_SIM_UDID); \
 	APP_PATH="$(IOS_DERIVED_DATA)/Build/Products/Debug-iphonesimulator/Personal.app"; \
-	open -a Simulator --args -CurrentDeviceUDID "$$UDID"; \
+	if [ -d "$(IOS_DEVICEHUB_APP)" ] && open "$(IOS_DEVICEHUB_APP)" --args -CurrentDeviceUDID "$$UDID" 2>/dev/null; then \
+		echo "已在 DeviceHub 打开模拟器窗口 ($$UDID)"; \
+	else \
+		echo "提示：未找到 DeviceHub（$(IOS_DEVICEHUB_APP)），已跳过打开模拟器窗口；请在 Xcode 的 Window > Devices and Simulators 中查看设备 $$UDID"; \
+	fi; \
 	xcrun simctl install "$$UDID" "$$APP_PATH"; \
 	xcrun simctl terminate "$$UDID" "$(IOS_BUNDLE_ID)" 2>/dev/null || true; \
 	xcrun simctl launch "$$UDID" "$(IOS_BUNDLE_ID)"
