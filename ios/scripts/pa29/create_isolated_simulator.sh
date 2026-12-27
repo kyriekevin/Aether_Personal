@@ -10,7 +10,14 @@ EXPECTED="${3:?usage: create_isolated_simulator.sh <sim-name> <media-dir> <expec
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DEVICE_TYPE="com.apple.CoreSimulator.SimDeviceType.iPhone-17e"
 RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
-BUNDLE_ID="local.personal.app"
+
+case "$SIM_NAME" in
+  Personal-PA29-*) ;;
+  *)
+    echo "ERROR: refusing to modify simulator '$SIM_NAME'; only Personal-PA29-* simulators may be created/reset by this script" >&2
+    exit 2
+    ;;
+esac
 
 UDID=$(xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$SIM_NAME'), ''))")
 if [ -z "$UDID" ]; then
@@ -19,29 +26,25 @@ if [ -z "$UDID" ]; then
 else
   echo "using_existing_simulator name=$SIM_NAME udid=$UDID"
 fi
-xcrun simctl boot "$UDID" 2>/dev/null || true
-xcrun simctl bootstatus "$UDID" -b
 
-# Wait briefly for Photos daemon to materialize any runtime stock sample assets.
-STOCK_COUNT=0
-for _ in 1 2 3 4 5; do
-  STOCK_COUNT=$("$SCRIPT_DIR/dump_photos_manifest.sh" "$UDID" | awk -F= '/^total_assets=/{print $2}')
-  [ "${STOCK_COUNT:-0}" = "0" ] && break
-  sleep 2
-done
+# A fresh iOS 26.5 simulator is seeded with 6 runtime SampleContent photos (IMG_0001..0006).
+# Erase only this own simulator, then drop the re-seeded SampleContent media directories from
+# its container (never the host Photos library or other simulators) before first boot so the
+# Photos library starts empty.
+xcrun simctl shutdown "$UDID" 2>/dev/null || true
+xcrun simctl erase "$UDID"
+SIM_MEDIA="$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Media"
+BEFORE_CLEAN=$("$SCRIPT_DIR/dump_photos_manifest.sh" "$UDID" | awk -F= '/^total_assets=/{print $2}')
+echo "stock_assets_after_erase=$BEFORE_CLEAN"
+rm -rf "$SIM_MEDIA/DCIM" "$SIM_MEDIA/PhotoData"
+xcrun simctl boot "$UDID"
+xcrun simctl bootstatus "$UDID" -b
+sleep 2
+STOCK_COUNT=$("$SCRIPT_DIR/dump_photos_manifest.sh" "$UDID" | awk -F= '/^total_assets=/{print $2}')
+echo "stock_assets_after_media_reset=${STOCK_COUNT:-0}"
 if [ "${STOCK_COUNT:-0}" != "0" ]; then
-  echo "stock_assets_detected_before_import=$STOCK_COUNT; erasing only own simulator $SIM_NAME ($UDID)"
-  xcrun simctl shutdown "$UDID" 2>/dev/null || true
-  xcrun simctl erase "$UDID"
-  xcrun simctl boot "$UDID"
-  xcrun simctl bootstatus "$UDID" -b
-  sleep 2
-  AFTER_ERASE=$("$SCRIPT_DIR/dump_photos_manifest.sh" "$UDID" | awk -F= '/^total_assets=/{print $2}')
-  echo "stock_assets_after_erase=$AFTER_ERASE"
-  if [ "${AFTER_ERASE:-0}" != "0" ]; then
-    echo "ERROR: stock assets still present after erase ($AFTER_ERASE)" >&2
-    exit 1
-  fi
+  echo "ERROR: stock assets still present ($STOCK_COUNT)" >&2
+  exit 1
 fi
 
 # Import synthetic media in batches (simctl addmedia accepts many paths per call).
