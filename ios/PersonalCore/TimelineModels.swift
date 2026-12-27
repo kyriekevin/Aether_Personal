@@ -418,6 +418,7 @@ public enum TimelineStoreError: Error, Sendable, Equatable {
     case invalidLocalResult(String)
     case emptyLocalResultBatch
     case invalidSharedLink(String)
+    case invalidPhotoRecommendation(String)
 }
 
 public protocol TimelineClock: Sendable {

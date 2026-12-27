@@ -17,6 +17,7 @@ struct PersonalApp: App {
     @State private var viewModel: TimelineViewModel
     @State private var spacesViewModel: SpacesViewModel
     @State private var savedLinksViewModel: SavedLinksViewModel
+    @State private var photoReviewViewModel: PhotoReviewViewModel
 
     init() {
         #if DEBUG
@@ -37,11 +38,13 @@ struct PersonalApp: App {
         let faultInjector = WriteFaultInjector(remainingFailures: failCount)
         let clock = Self.resolveClock(arguments: args)
         let shareQueue = Self.resolveShareQueue(arguments: args)
+        let photoLibrary: any PhotoLibraryProviding = Self.resolvePhotoLibrary(arguments: args)
         #else
         let storeURLResult = Self.resolvePrimaryStoreURL()
         let faultInjector = WriteFaultInjector()
         let clock: any TimelineClock = SystemTimelineClock()
         let shareQueue = ShareHandoffQueue.defaultQueue()
+        let photoLibrary: any PhotoLibraryProviding = PhotoKitPhotoLibrary()
         #endif
 
         let makeStore: @Sendable () throws -> SQLiteTimelineStore = {
@@ -73,9 +76,27 @@ struct PersonalApp: App {
         // Imports any handoffs the share extension saved while the app was not running.
         savedLinksVM.loadLinks()
 
+        let makeReviewStore: @Sendable () throws -> any PhotoReviewStore = {
+            let storeURL = try storeURLResult.get()
+            return try SQLiteTimelineStore(
+                storageURL: storeURL,
+                clock: clock,
+                faultInjector: faultInjector
+            )
+        }
+        let photoReviewVM = PhotoReviewViewModel(
+            storeFactory: makeReviewStore,
+            photoLibrary: photoLibrary,
+            clock: clock
+        )
+        // Lightweight launch check: clears cached photo identifiers/reasons if access was revoked
+        // while the app was closed; authorized launches do not read the photo library here.
+        photoReviewVM.recheckAuthorization()
+
         _viewModel = State(initialValue: vm)
         _spacesViewModel = State(initialValue: spacesVM)
         _savedLinksViewModel = State(initialValue: savedLinksVM)
+        _photoReviewViewModel = State(initialValue: photoReviewVM)
     }
 
     var body: some Scene {
@@ -83,13 +104,17 @@ struct PersonalApp: App {
             TimelineScreen(
                 viewModel: viewModel,
                 spacesViewModel: spacesViewModel,
-                savedLinksViewModel: savedLinksViewModel
+                savedLinksViewModel: savedLinksViewModel,
+                photoReviewViewModel: photoReviewViewModel
             )
             .tint(.indigo)
             .onChange(of: scenePhase) { _, newPhase in
                 guard newPhase == .active else { return }
                 // Imports shares saved while the app was in the background.
                 savedLinksViewModel.importPendingShares()
+                // Lightweight photo authorization recheck: revoking downgrades to text cards and
+                // clears cache; a full review load happens only while the review page is open.
+                photoReviewViewModel.recheckAuthorization()
             }
         }
     }
@@ -120,6 +145,13 @@ struct PersonalApp: App {
             return ShareHandoffQueue(baseDirectory: URL(fileURLWithPath: customPath, isDirectory: true))
         }
         return ShareHandoffQueue.defaultQueue()
+    }
+
+    private static func resolvePhotoLibrary(arguments: [String]) -> any PhotoLibraryProviding {
+        if let fixtureDir = stringValue(after: "--personal-photo-fixture-dir", in: arguments), !fixtureDir.isEmpty {
+            return DebugPhotoFixtureLibrary(directory: URL(fileURLWithPath: fixtureDir, isDirectory: true))
+        }
+        return PhotoKitPhotoLibrary()
     }
 
     private static func resolveClock(arguments: [String]) -> any TimelineClock {

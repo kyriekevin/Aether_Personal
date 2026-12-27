@@ -5,6 +5,7 @@ import PersonalCore
 struct TimelineScreen: View {
     /// At accessibility text sizes a day list up to this many rows renders eagerly so a freshly
     /// saved receipt below the tall header exists without lazy-scroll quirks; longer days stay lazy.
+    private static let eagerRowLimit = 12
     private static let eagerAccessibilityRowLimit = 60
 
     @Bindable var viewModel: TimelineViewModel
@@ -13,6 +14,8 @@ struct TimelineScreen: View {
     let spacesViewModel: SpacesViewModel?
     // Optional only so pre-PA-12 harnesses/tests can mount the timeline without the 收藏 entry.
     let savedLinksViewModel: SavedLinksViewModel?
+    // Optional only so pre-PA-29 harnesses/tests can mount the timeline without the 回顾 entry.
+    let photoReviewViewModel: PhotoReviewViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
     @State private var isOccurrenceSheetPresented = false
@@ -20,11 +23,13 @@ struct TimelineScreen: View {
     init(
         viewModel: TimelineViewModel,
         spacesViewModel: SpacesViewModel? = nil,
-        savedLinksViewModel: SavedLinksViewModel? = nil
+        savedLinksViewModel: SavedLinksViewModel? = nil,
+        photoReviewViewModel: PhotoReviewViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
         self.savedLinksViewModel = savedLinksViewModel
+        self.photoReviewViewModel = photoReviewViewModel
     }
 
     var body: some View {
@@ -33,6 +38,10 @@ struct TimelineScreen: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         composerCard
+
+                        if let photoReviewViewModel {
+                            reviewEntryRow(viewModel: photoReviewViewModel)
+                        }
 
                         if let storageError = viewModel.storageErrorMessage {
                             storageErrorCard(message: storageError)
@@ -99,6 +108,36 @@ struct TimelineScreen: View {
                 )
             }
         }
+    }
+
+    private func reviewEntryRow(viewModel photoReviewViewModel: PhotoReviewViewModel) -> some View {
+        NavigationLink {
+            ReviewScreen(viewModel: photoReviewViewModel)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "photo.on.rectangle")
+                    .accessibilityHidden(true)
+                Text("回顾")
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.indigo)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("timeline.openReview")
+        .accessibilityLabel("回顾")
     }
 
     private var composerCard: some View {
@@ -437,12 +476,15 @@ struct TimelineScreen: View {
         }
     }
 
-    /// Large lists stay lazy for memory and day-switch latency. At accessibility text sizes a short
-    /// day list renders eagerly so every row (including a freshly saved receipt below the tall
-    /// composer/calendar/actions) exists for VoiceOver and automation without scrolling quirks.
+    /// Large lists stay lazy for memory and day-switch latency. Short day lists render eagerly at
+    /// any text size so every row (including a freshly saved receipt below the composer/calendar/
+    /// review entry/actions) exists for VoiceOver and automation without scrolling quirks; at
+    /// accessibility text sizes the eager row limit is larger because rows are taller.
     @ViewBuilder
     private func entryList(_ list: [TimelineEntry]) -> some View {
-        if dynamicTypeSize.isAccessibilitySize && list.count <= Self.eagerAccessibilityRowLimit {
+        let rendersEagerly = list.count <= Self.eagerRowLimit
+            || (dynamicTypeSize.isAccessibilitySize && list.count <= Self.eagerAccessibilityRowLimit)
+        if rendersEagerly {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(list) { entryRow($0) }
             }

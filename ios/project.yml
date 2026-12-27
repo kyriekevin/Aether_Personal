@@ -75,6 +75,7 @@ targets:
     platform: iOS
     sources:
       - path: PersonalTests
+      - path: TestSupport
       - path: TestFixtures
         buildPhase: resources
     dependencies:
@@ -91,6 +92,7 @@ targets:
     platform: iOS
     sources:
       - path: PersonalPerfTests
+      - path: TestSupport
     dependencies:
       - target: Personal
       - target: PersonalCore
@@ -105,6 +107,7 @@ targets:
     platform: iOS
     sources:
       - path: PersonalUITests
+      - path: TestSupport
       - path: TestFixtures
         buildPhase: resources
     dependencies:

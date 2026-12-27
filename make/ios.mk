@@ -10,6 +10,7 @@ IOS_BUNDLE_ID := local.personal.app
 IOS_DEVICEHUB_APP ?= /Applications/Xcode.app/Contents/Applications/DeviceHub.app
 IOS_AX5_TEST := PersonalUITests/PersonalOfflineUITests/testAC4_AccessibilityExtraExtraLargeSubmitAndVoiceOverStatus
 IOS_PA04_AX_TEST := PersonalUITests/TimelineHistoryUITests/testAC3_AccessibilityLargeTextKeepsPrimaryActionsUsable
+IOS_PA29_AX_TEST := PersonalUITests/PhotoReviewUITests/testAX_LargeTextDarkModePrimaryActionsUsable
 # Optional override for the AC4 Mac-generated package demo; verify-ios leaves this empty and
 # uses the committed shared fixtures in ios/TestFixtures (no installed Spaces binary needed).
 PA03_PACKAGE_DIR ?=
@@ -17,6 +18,8 @@ PA03_PACKAGE_DIR ?=
 PA04_EVIDENCE_DIR ?=
 # Optional output directory for PA-05 demo screenshots; empty during verify-ios.
 PA05_EVIDENCE_DIR ?=
+# Optional output directory for PA-29 accessibility/dark-mode screenshots; empty during verify-ios.
+PA29_AX_EVIDENCE_DIR ?=
 
 define FIND_SIM_UDID
 xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(IOS_SIM_NAME)'), ''))"
@@ -81,8 +84,10 @@ ios-test-ui: ios-generate ios-ensure-sim
 		-only-testing:PersonalUITests \
 		-skip-testing:$(IOS_AX5_TEST) \
 		-skip-testing:$(IOS_PA04_AX_TEST) \
+		-skip-testing:$(IOS_PA29_AX_TEST) \
 		CODE_SIGN_IDENTITY=- && \
 	(xcrun simctl ui "$$UDID" content_size accessibility-extra-extra-large; \
+	xcrun simctl ui "$$UDID" appearance light; \
 	TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" TEST_RUNNER_PA04_EVIDENCE_DIR="$(PA04_EVIDENCE_DIR)" TEST_RUNNER_PA05_EVIDENCE_DIR="$(PA05_EVIDENCE_DIR)" xcodebuild test-without-building \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
@@ -93,6 +98,19 @@ ios-test-ui: ios-generate ios-ensure-sim
 		-only-testing:$(IOS_PA04_AX_TEST) \
 		CODE_SIGN_IDENTITY=-; \
 	RC=$$?; \
+	if [ $$RC -eq 0 ]; then \
+		xcrun simctl ui "$$UDID" appearance dark; \
+		TEST_RUNNER_PA29_EVIDENCE_DIR="$(PA29_AX_EVIDENCE_DIR)" xcodebuild test-without-building \
+			-project $(IOS_PROJECT) \
+			-scheme $(IOS_SCHEME) \
+			-configuration Debug \
+			-destination "platform=iOS Simulator,id=$$UDID" \
+			-derivedDataPath "$(IOS_DERIVED_DATA)" \
+			-only-testing:$(IOS_PA29_AX_TEST) \
+			CODE_SIGN_IDENTITY=-; \
+		RC=$$?; \
+	fi; \
+	xcrun simctl ui "$$UDID" appearance light; \
 	xcrun simctl ui "$$UDID" content_size large; \
 	exit $$RC)
 

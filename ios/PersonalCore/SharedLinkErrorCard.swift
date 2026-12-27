@@ -1,8 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// Inline error card shared by the share extension and the saved-links collection.
-public struct SharedLinkErrorCard: View {
+/// Inline error card shared by the review page, the share extension and the saved-links collection.
+public struct InlineErrorCard: View {
     public let message: String
     public let accessibilityIdentifier: String
 
@@ -29,3 +29,6 @@ public struct SharedLinkErrorCard: View {
             .accessibilityIdentifier(accessibilityIdentifier)
     }
 }
+
+/// Existing name kept for the share extension and saved-links collection call sites.
+public typealias SharedLinkErrorCard = InlineErrorCard
