@@ -1,0 +1,61 @@
+{
+  "package_version": 1,
+  "kind": "personal.readonly-space-package",
+  "source_instance": "spaces-mcp/0.8.0/explore",
+  "space": {
+    "id": "s8",
+    "name": "合成健康"
+  },
+  "observed_at": "2026-12-26T04:34:00Z",
+  "scope": {
+    "complete": true,
+    "categories": [
+      {
+        "space_id": "s8",
+        "category_key": "meal_drink",
+        "category_name": "饮食",
+        "kind": "business",
+        "fields": [
+          "caffeine_mg",
+          "record_date"
+        ]
+      }
+    ]
+  },
+  "entry_count": 2,
+  "content_fingerprint": "20bbd9001a8839c38bd0d66cb7d216804a50717669647cd6be268632708bf0b5",
+  "entries": [
+    {
+      "id": "m1",
+      "space_id": "s8",
+      "category_key": "meal_drink",
+      "title": "冰美式",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "caffeine_mg": 120,
+        "record_date": "2026-12-26"
+      },
+      "created": "2026-12-26T02:00:00Z",
+      "updated": "2026-12-26T02:00:00Z",
+      "fingerprint": "a49fd964928509e4e3e82aa96bba3cccfd76840876e30abd201b501673e45018",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "m2",
+      "space_id": "s8",
+      "category_key": "meal_drink",
+      "title": "拿铁",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "caffeine_mg": 80,
+        "record_date": "2026-12-26"
+      },
+      "created": "2026-12-26T03:00:00Z",
+      "updated": "2026-12-26T03:00:00Z",
+      "fingerprint": "7078b7308b5bf78edcfd3a19294f81c2f2ea3db534dbe6d347587ea5fab251a9",
+      "observed_at": "2026-12-26T04:34:00Z"
+    }
+  ]
+}

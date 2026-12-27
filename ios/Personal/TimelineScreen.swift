@@ -4,8 +4,16 @@ import PersonalCore
 
 struct TimelineScreen: View {
     @Bindable var viewModel: TimelineViewModel
+    // Optional only so PA-01-only harnesses/tests can mount the timeline without the 空间 entry;
+    // the app always passes a SpacesViewModel.
+    let spacesViewModel: SpacesViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
+
+    init(viewModel: TimelineViewModel, spacesViewModel: SpacesViewModel? = nil) {
+        self.viewModel = viewModel
+        self.spacesViewModel = spacesViewModel
+    }
 
     var body: some View {
         NavigationStack {
@@ -33,6 +41,18 @@ struct TimelineScreen: View {
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("时光")
+            .toolbar {
+                if let spacesViewModel {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink {
+                            SpacesScreen(viewModel: spacesViewModel)
+                        } label: {
+                            Label("空间", systemImage: "square.stack.3d.up")
+                        }
+                        .accessibilityIdentifier("timeline.openSpaces")
+                    }
+                }
+            }
             .navigationDestination(for: TimelineEntry.self) { entry in
                 EntryDetailScreen(entry: entry)
             }

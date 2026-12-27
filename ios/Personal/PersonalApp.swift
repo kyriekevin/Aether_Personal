@@ -14,6 +14,7 @@ private struct FixedLaunchClock: TimelineClock {
 @main
 struct PersonalApp: App {
     @State private var viewModel: TimelineViewModel
+    @State private var spacesViewModel: SpacesViewModel
 
     init() {
         #if DEBUG
@@ -39,7 +40,7 @@ struct PersonalApp: App {
         let clock: any TimelineClock = SystemTimelineClock()
         #endif
 
-        let vm = TimelineViewModel {
+        let makeStore: @Sendable () throws -> SQLiteTimelineStore = {
             let storeURL = try storeURLResult.get()
             return try SQLiteTimelineStore(
                 storageURL: storeURL,
@@ -47,13 +48,19 @@ struct PersonalApp: App {
                 faultInjector: faultInjector
             )
         }
+        let vm = TimelineViewModel(storeFactory: makeStore)
         vm.loadEntries()
+
+        let spacesVM = SpacesViewModel(storeFactory: makeStore, clock: clock)
+        spacesVM.loadSources()
+
         _viewModel = State(initialValue: vm)
+        _spacesViewModel = State(initialValue: spacesVM)
     }
 
     var body: some Scene {
         WindowGroup {
-            TimelineScreen(viewModel: viewModel)
+            TimelineScreen(viewModel: viewModel, spacesViewModel: spacesViewModel)
                 .tint(.indigo)
         }
     }

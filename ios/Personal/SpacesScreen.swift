@@ -1,0 +1,432 @@
+import SwiftUI
+import UIKit
+import PersonalCore
+
+struct SpacesScreen: View {
+    @Bindable var viewModel: SpacesViewModel
+    @State private var isPickerPresented = false
+    @State private var revokeCandidate: ImportedSpaceSource?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                headerCard
+
+                if let preview = viewModel.preview {
+                    SpacePreviewCard(package: preview, viewModel: viewModel) {
+                        _ = confirmPreviewImport()
+                    }
+                } else {
+                    importRow
+                    if let errorMessage = viewModel.importErrorMessage {
+                        errorCard(errorMessage)
+                    }
+                    if let notice = viewModel.importNotice {
+                        noticeCard(notice)
+                    }
+                    searchSection
+                    sourcesSection
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .navigationTitle("空间")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $viewModel.navigationTarget) { _ in
+            SourceDetailScreen(viewModel: viewModel)
+        }
+        .fileImporter(
+            isPresented: $isPickerPresented,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else {
+                    viewModel.handlePickerReadFailure()
+                    return
+                }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer {
+                    if scoped {
+                        url.stopAccessingSecurityScopedResource()
+                    }
+                }
+                if let data = try? Data(contentsOf: url) {
+                    viewModel.handlePickedData(data)
+                } else {
+                    viewModel.handlePickerReadFailure()
+                }
+            case .failure(let error):
+                let nsError = error as NSError
+                if nsError.code == NSUserCancelledError {
+                    return
+                }
+                viewModel.handlePickerReadFailure()
+            }
+        }
+        .confirmationDialog(
+            "撤掉这个来源？",
+            isPresented: Binding(
+                get: { revokeCandidate != nil },
+                set: { if !$0 { revokeCandidate = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: revokeCandidate
+        ) { source in
+            Button("撤掉", role: .destructive) {
+                viewModel.revokeSource(id: source.id)
+                revokeCandidate = nil
+            }
+            .accessibilityIdentifier("spaces.revoke.confirm")
+            Button("取消", role: .cancel) {
+                revokeCandidate = nil
+            }
+            .accessibilityIdentifier("spaces.revoke.cancel")
+        } message: { _ in
+            Text("只移除来源条目与搜索缓存，本机原文不受影响。")
+        }
+    }
+
+    private var headerCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("只读空间", systemImage: "square.stack.3d.up")
+                .font(.headline)
+            Text(SpacePresentation.headerDisclaimer)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("spaces.disclaimer")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+    }
+
+    private var importRow: some View {
+        Button {
+            viewModel.beginImport()
+            isPickerPresented = true
+        } label: {
+            Label("从文件导入…", systemImage: "doc.badge.plus")
+                .font(.headline)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.vertical, 4)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.indigo)
+        .accessibilityIdentifier("spaces.importButton")
+        .accessibilityHint("打开系统文件选择器选择只读空间包")
+    }
+
+    private func errorCard(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("spaces.importError.message")
+            Button("知道了") {
+                viewModel.dismissError()
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(minWidth: 72, minHeight: 44)
+            .accessibilityIdentifier("spaces.importError.dismiss")
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(.systemOrange).opacity(0.14))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color(.systemOrange).opacity(0.4), lineWidth: 1)
+        )
+    }
+
+    private func noticeCard(_ message: String) -> some View {
+        Label(message, systemImage: "checkmark.circle.fill")
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.primary)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.indigo.opacity(0.10))
+            )
+            .accessibilityIdentifier("spaces.notice")
+    }
+
+    private var searchSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("搜索已导入条目与本机记录", text: $viewModel.searchQuery)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("spaces.searchField")
+            if !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if viewModel.searchHits.isEmpty {
+                    Text("没有匹配结果")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("spaces.search.empty")
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(viewModel.searchHits) { hit in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(hit.kindLabel)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.indigo)
+                                Text(hit.title)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("spaces.search.hit")
+                            .accessibilityLabel("\(hit.kindLabel)：\(hit.title)")
+                            .accessibilityValue(hit.kindLabel)
+                        }
+                    }
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color(.secondarySystemGroupedBackground))
+                    )
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var sourcesSection: some View {
+        if viewModel.sources.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("尚未导入只读空间")
+                    .font(.subheadline.weight(.medium))
+                Text("在 Mac 生成合成导出后，用上方按钮从文件选择器导入。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("spaces.emptyState")
+        } else {
+            ForEach(viewModel.sources) { source in
+                sourceCard(source)
+            }
+        }
+    }
+
+    private func sourceCard(_ source: ImportedSpaceSource) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(source.spaceName)
+                .font(.headline)
+                .accessibilityIdentifier("spaces.source.name")
+            Text(source.sourceInstance)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("spaces.source.instance")
+            Text("采集时间 \(viewModel.formatObserved(source.observedAt)) · 完整快照 · 共 \(source.entryCount) 条")
+                .font(.subheadline.monospacedDigit())
+                .accessibilityIdentifier("spaces.source.observedAt")
+            if source.isStale {
+                Label(SpacePresentation.staleBanner, systemImage: "clock.badge.exclamationmark")
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("spaces.source.stale")
+            }
+            ForEach(source.categories, id: \.categoryKey) { category in
+                Text(category.scopeLine)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("spaces.source.category")
+            }
+            Text(SpacePresentation.snapshotNote)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("spaces.source.snapshotNote")
+
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    viewModel.openSource(id: source.id)
+                } label: {
+                    Label("展开条目", systemImage: "list.bullet")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.horizontal, 12)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("spaces.source.openButton")
+
+                Button {
+                    viewModel.beginRefresh(sourceId: source.id)
+                    isPickerPresented = true
+                } label: {
+                    Label("刷新…", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.horizontal, 12)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("spaces.source.refreshButton")
+
+                Button(role: .destructive) {
+                    revokeCandidate = source
+                } label: {
+                    Label("撤掉来源", systemImage: "trash")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.horizontal, 12)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("spaces.source.revokeButton")
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("spaces.source.card")
+    }
+
+    /// Single confirm path used by both the real 确认导入 button and the Release perf harness;
+    /// announces import failures for VoiceOver.
+    @MainActor
+    @discardableResult
+    func confirmPreviewImport() -> SpaceImportOutcome? {
+        let outcome = viewModel.confirmImport()
+        if outcome == nil, let error = viewModel.importErrorMessage {
+            UIAccessibility.post(notification: .announcement, argument: error)
+        }
+        return outcome
+    }
+}
+
+struct SpacePreviewCard: View {
+    let package: SpacePackage
+    @Bindable var viewModel: SpacesViewModel
+    let onConfirm: () -> Void
+
+    private var visibleEntries: [SpacePackageEntry] {
+        Array(package.entries.prefix(50))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(viewModel.isRefreshingExistingSource ? "替换预览" : "导入预览")
+                .font(.title3.weight(.semibold))
+                .accessibilityIdentifier("spaces.preview.title")
+            Text(SpacePresentation.previewSnapshotNote)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("spaces.preview.disclaimer")
+
+            previewRow("来源实例", package.sourceInstance, identifier: "spaces.preview.sourceInstance", monospaced: true)
+            previewRow("空间", package.spaceName, identifier: "spaces.preview.spaceName", monospaced: false)
+            previewRow("采集时间", viewModel.formatObserved(package.observedAt), identifier: "spaces.preview.observedAt", monospaced: true)
+            previewRow("完整范围", "共 \(package.entryCount) 条", identifier: "spaces.preview.entryCount", monospaced: false)
+
+            ForEach(package.categories, id: \.categoryKey) { category in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("分类：\(category.displayName)")
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("spaces.preview.category")
+                    Text("允许字段：\(category.fieldsText)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("spaces.preview.fields")
+                }
+            }
+
+            Divider()
+
+            Text("条目预览（\(package.entries.count)）")
+                .font(.subheadline.weight(.semibold))
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(visibleEntries, id: \.id) { entry in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.title)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                        if !entry.values.isEmpty {
+                            Text(SpacePresentation.formattedValues(entry.values))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("spaces.preview.entry")
+                }
+                if package.entries.count > visibleEntries.count {
+                    Text("其余 \(package.entries.count - visibleEntries.count) 条将在确认后导入")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("spaces.preview.moreEntries")
+                }
+            }
+
+            HStack(spacing: 12) {
+                Button("取消") {
+                    viewModel.cancelPreview()
+                }
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("spaces.preview.cancel")
+
+                Button(viewModel.isRefreshingExistingSource ? "确认替换" : "确认导入") {
+                    onConfirm()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.indigo)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("spaces.preview.confirm")
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("spaces.preview.card")
+    }
+
+    private func previewRow(_ title: String, _ value: String, identifier: String, monospaced: Bool) -> some View {
+        AdaptiveRow(horizontalAlignment: .firstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        } trailing: {
+            Text(value)
+                .font(monospaced ? .subheadline.monospaced() : .subheadline)
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(identifier)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}

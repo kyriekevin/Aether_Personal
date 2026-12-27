@@ -1,0 +1,43 @@
+{
+  "package_version": 1,
+  "kind": "personal.readonly-space-package",
+  "source_instance": "spaces-mcp/0.8.0/testinst",
+  "space": {
+    "id": "s1",
+    "name": "合成账本"
+  },
+  "observed_at": "2026-12-26T04:34:00Z",
+  "scope": {
+    "complete": true,
+    "categories": [
+      {
+        "space_id": "s1",
+        "category_key": "chat_log",
+        "category_name": "会话",
+        "kind": "conversation",
+        "fields": [
+          "messages"
+        ]
+      }
+    ]
+  },
+  "entry_count": 1,
+  "content_fingerprint": "984eb84a630deb81305ddd03bb5f8a1f9a98e5ad989799e1f854a17789207c09",
+  "entries": [
+    {
+      "id": "m1",
+      "space_id": "s1",
+      "category_key": "chat_log",
+      "title": "会话记录",
+      "status": "完成",
+      "phase": "done",
+      "values": {
+        "messages": "模拟对话不应导入"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "a0f1d7c406fc37e2db229a52705f9277ffc8db680641de3959795314dc19958b",
+      "observed_at": "2026-12-26T04:34:00Z"
+    }
+  ]
+}

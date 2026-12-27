@@ -30,17 +30,17 @@ targets:
     platform: iOS
     sources:
       - path: Personal
+        excludes:
+          - Info.plist
     dependencies:
       - target: PersonalCore
         embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.personal.app
-        INFOPLIST_KEY_CFBundleDisplayName: Personal
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        # Info.plist is hand-owned (single source of truth for file-sharing keys and app plist).
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Personal/Info.plist
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: ""
       configs:
@@ -51,6 +51,8 @@ targets:
     platform: iOS
     sources:
       - path: PersonalTests
+      - path: TestFixtures
+        buildPhase: resources
     dependencies:
       - target: Personal
       - target: PersonalCore
@@ -79,6 +81,8 @@ targets:
     platform: iOS
     sources:
       - path: PersonalUITests
+      - path: TestFixtures
+        buildPhase: resources
     dependencies:
       - target: Personal
     settings:

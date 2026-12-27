@@ -1,0 +1,90 @@
+{
+  "package_version": 1,
+  "kind": "personal.readonly-space-package",
+  "source_instance": "spaces-mcp/0.8.0/explore",
+  "space": {
+    "id": "s7",
+    "name": "合成旅行"
+  },
+  "observed_at": "2026-12-26T04:34:00Z",
+  "scope": {
+    "complete": true,
+    "categories": [
+      {
+        "space_id": "s7",
+        "category_key": "trip",
+        "category_name": "行程",
+        "kind": "business",
+        "fields": [
+          "destination",
+          "days",
+          "confirmed"
+        ]
+      },
+      {
+        "space_id": "s7",
+        "category_key": "hotel",
+        "category_name": "酒店",
+        "kind": "business",
+        "fields": [
+          "name",
+          "cancel_window_hours"
+        ]
+      }
+    ]
+  },
+  "entry_count": 3,
+  "content_fingerprint": "752cda4704f119b7d34d7ebbf1c6b49df2896f46ca3117319cd27fcd51b88740",
+  "entries": [
+    {
+      "id": "t1",
+      "space_id": "s7",
+      "category_key": "trip",
+      "title": "京都行程 🏯",
+      "status": "进行中",
+      "phase": "doing",
+      "values": {
+        "destination": "京都 🏯",
+        "days": 4,
+        "confirmed": true
+      },
+      "created": "2026-12-26T01:00:00Z",
+      "updated": "2026-12-26T04:00:00Z",
+      "fingerprint": "8725c840f86cfb92f1764ee79fb89b4c5fd0af4b8e0d46bbdaaa457afb0cc99b",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "t2",
+      "space_id": "s7",
+      "category_key": "trip",
+      "title": "大阪行程",
+      "status": "计划",
+      "phase": "todo",
+      "values": {
+        "destination": "大阪",
+        "days": 2,
+        "confirmed": false
+      },
+      "created": "2026-12-26T01:05:00Z",
+      "updated": "2026-12-26T04:00:00Z",
+      "fingerprint": "65c226650b29ea66419c7a0e85e40c94f1b237a1c384f2510187a98693c1c1fa",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "h1",
+      "space_id": "s7",
+      "category_key": "hotel",
+      "title": "站前酒店",
+      "status": "已订",
+      "phase": "done",
+      "values": {
+        "name": "站前酒店 \"A\"",
+        "cancel_window_hours": 24
+      },
+      "created": "2026-12-26T01:10:00Z",
+      "updated": "2026-12-26T04:00:00Z",
+      "fingerprint": "00301d3ca0dc13759b2447f1cbb5c55a5a7ef674c06d352e0175d927ca529936",
+      "observed_at": "2026-12-26T04:34:00Z"
+    }
+  ]
+}
