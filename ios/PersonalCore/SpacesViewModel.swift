@@ -64,6 +64,16 @@ public final class SpacesViewModel {
         }
         do {
             sources = try activeStore.fetchSources()
+            if let activeId = activeSource?.id, !sources.contains(where: { $0.id == activeId }) {
+                activeSource = nil
+                activeEntries = []
+                navigationTarget = nil
+            }
+            if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                searchHits = (try? activeStore.searchSourceEntries(query: searchQuery)) ?? []
+            } else {
+                searchHits = []
+            }
             storageErrorMessage = nil
             return true
         } catch {

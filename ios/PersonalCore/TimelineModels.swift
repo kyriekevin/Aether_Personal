@@ -435,6 +435,10 @@ public enum TimelineStoreError: Error, Sendable, Equatable {
     case screenshotExtractionNotFound
     case invalidPlace(String)
     case placeNotFound
+    case unregisteredPrivacyData([String])
+    case privacyExportFailed(String)
+    case privacyWipeFailed(String)
+    case stalePrivacyWipeEpoch
 }
 
 public protocol TimelineClock: Sendable {

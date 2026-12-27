@@ -1,0 +1,266 @@
+import Foundation
+
+/// Single source of truth for EVERY SQLite table and file-backed store in Personal.
+/// Any newly introduced SQLite table MUST be registered here before complete personal archive export
+/// is permitted (AC3 completeness gate).
+public enum PrivacyDataRegistry {
+    public static let allModules: [PrivacyRegisteredModule] = [
+        // MARK: Own personal SQLite tables
+        PrivacyRegisteredModule(
+            id: "captures",
+            storageKind: .sqliteTable,
+            displayName: "原始输入原文",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "你写下的原文与接收时间"
+        ),
+        PrivacyRegisteredModule(
+            id: "events",
+            storageKind: .sqliteTable,
+            displayName: "时光事件",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "原文对应的时光条目与当前版本指针"
+        ),
+        PrivacyRegisteredModule(
+            id: "event_versions",
+            storageKind: .sqliteTable,
+            displayName: "时间修正历史",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "历次发生时间修正与原时区记录"
+        ),
+        PrivacyRegisteredModule(
+            id: "receipts",
+            storageKind: .sqliteTable,
+            displayName: "本地保存回执",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "断网保存回执与去重标识"
+        ),
+        PrivacyRegisteredModule(
+            id: "local_results",
+            storageKind: .sqliteTable,
+            displayName: "本地结果",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "支出候选、咖啡杯数与承诺等本人本地结果"
+        ),
+        PrivacyRegisteredModule(
+            id: "local_result_receipts",
+            storageKind: .sqliteTable,
+            displayName: "本地结果确认回执",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "本人确认本地结果的批次凭据"
+        ),
+        PrivacyRegisteredModule(
+            id: "local_result_receipt_items",
+            storageKind: .sqliteTable,
+            displayName: "本地结果回执明细",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "回执与具体本地结果条目的对应关系"
+        ),
+        PrivacyRegisteredModule(
+            id: "quick_coffee_logs",
+            storageKind: .sqliteTable,
+            displayName: "快捷咖啡记录",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "一键记咖啡的时间、杯数与咖啡因剂量"
+        ),
+        PrivacyRegisteredModule(
+            id: "matters",
+            storageKind: .sqliteTable,
+            displayName: "跟进事项",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "由本人承诺升级的跟进事项与状态"
+        ),
+        PrivacyRegisteredModule(
+            id: "matter_history",
+            storageKind: .sqliteTable,
+            displayName: "事项处理过程",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "事项等回复、稍后、完成或放弃的完整过程"
+        ),
+        PrivacyRegisteredModule(
+            id: "spend_candidate_links",
+            storageKind: .sqliteTable,
+            displayName: "支出关联元数据",
+            ownership: .ownPersonal,
+            exportInclusion: .metadataOnly,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "仅保存本机候选与外部账源 ID 的关联状态，不含外来正文"
+        ),
+        PrivacyRegisteredModule(
+            id: "saved_links",
+            storageKind: .sqliteTable,
+            displayName: "收藏链接",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "你主动分享保存的链接与来源名称"
+        ),
+        PrivacyRegisteredModule(
+            id: "saved_link_excerpts",
+            storageKind: .sqliteTable,
+            displayName: "收藏摘录",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "你为收藏链接写下的摘录正文"
+        ),
+        PrivacyRegisteredModule(
+            id: "saved_link_requests",
+            storageKind: .sqliteTable,
+            displayName: "收藏去重记录",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "分享导入的去重请求回执"
+        ),
+        PrivacyRegisteredModule(
+            id: "screenshot_extractions",
+            storageKind: .sqliteTable,
+            displayName: "截图金额核对记录",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "截图识别并由你核对的金额与元数据"
+        ),
+        PrivacyRegisteredModule(
+            id: "places",
+            storageKind: .sqliteTable,
+            displayName: "地点清单与到访记录",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "你标记的地点、城市、到访状态与离线摘录快照"
+        ),
+        PrivacyRegisteredModule(
+            id: "photo_hidden_days",
+            storageKind: .sqliteTable,
+            displayName: "已隐藏的照片回顾日期",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "你主动隐藏每日代表照片的日期列表"
+        ),
+
+        // MARK: Imported external read-only source copies
+        PrivacyRegisteredModule(
+            id: "space_sources",
+            storageKind: .sqliteTable,
+            displayName: "已导入 Persona 空间摘要",
+            ownership: .importedSourceCopy,
+            exportInclusion: .excluded,
+            deletionScopes: [.importedSourcesAndCaches, .allLocalData],
+            ownershipNote: "外来只读来源元数据，仅作本机查阅，不混入个人导出"
+        ),
+        PrivacyRegisteredModule(
+            id: "space_entries",
+            storageKind: .sqliteTable,
+            displayName: "外来空间条目正文",
+            ownership: .importedSourceCopy,
+            exportInclusion: .excluded,
+            deletionScopes: [.importedSourcesAndCaches, .allLocalData],
+            ownershipNote: "原系统拥有的条目副本，严禁混入个人档案导出"
+        ),
+        PrivacyRegisteredModule(
+            id: "space_search_index",
+            storageKind: .sqliteTable,
+            displayName: "外来空间搜索索引",
+            ownership: .importedSourceCopy,
+            exportInclusion: .excluded,
+            deletionScopes: [.importedSourcesAndCaches, .allLocalData],
+            ownershipNote: "外来条目的本机检索索引，随来源一并清除"
+        ),
+
+        // MARK: Derived local caches, pending queues & privacy control metadata
+        PrivacyRegisteredModule(
+            id: "note_parse_requests",
+            storageKind: .sqliteTable,
+            displayName: "单条原文解析请求缓存",
+            ownership: .derivedLocalCacheAndPending,
+            exportInclusion: .excluded,
+            deletionScopes: [.importedSourcesAndCaches, .ownPersonalData, .allLocalData],
+            ownershipNote: "单条解析协议状态与脱敏摘要缓存"
+        ),
+        PrivacyRegisteredModule(
+            id: "note_parse_candidates",
+            storageKind: .sqliteTable,
+            displayName: "单条原文解析建议缓存",
+            ownership: .derivedLocalCacheAndPending,
+            exportInclusion: .excluded,
+            deletionScopes: [.importedSourcesAndCaches, .ownPersonalData, .allLocalData],
+            ownershipNote: "未确认或历史解析建议缓存，不作为正式个人档案导出"
+        ),
+        PrivacyRegisteredModule(
+            id: "photo_recommendations",
+            storageKind: .sqliteTable,
+            displayName: "每日照片推荐缓存",
+            ownership: .derivedLocalCacheAndPending,
+            exportInclusion: .userOverridesOnly,
+            deletionScopes: [.importedSourcesAndCaches, .allLocalData],
+            ownershipNote: "自动推荐为本机派生缓存；仅导出你手动替换的日期覆盖记录"
+        ),
+        PrivacyRegisteredModule(
+            id: "privacy_meta",
+            storageKind: .sqliteTable,
+            displayName: "本机清除代次控制表",
+            ownership: .derivedLocalCacheAndPending,
+            exportInclusion: .excluded,
+            deletionScopes: [],
+            ownershipNote: "仅记录本机清除版本号以阻止旧异步响应回写，不含个人内容"
+        ),
+
+        // MARK: File-backed local storage
+        PrivacyRegisteredModule(
+            id: "screenshots_attachments",
+            storageKind: .fileDirectory,
+            displayName: "受保护截图附件目录",
+            ownership: .ownPersonal,
+            exportInclusion: .excluded,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "本机沙盒保存的受保护截图原图（JSON 档案仅导出核对元数据）"
+        ),
+        PrivacyRegisteredModule(
+            id: "share_handoff_queue",
+            storageKind: .fileDirectory,
+            displayName: "分享扩展待处理任务与查重索引",
+            ownership: .derivedLocalCacheAndPending,
+            exportInclusion: .excluded,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "待导入的分享交接文件、拒收文件与查重索引"
+        )
+    ]
+
+    public static let registeredSQLiteTableNames: Set<String> = Set(
+        allModules
+            .filter { $0.storageKind == .sqliteTable }
+            .map(\.id)
+    )
+
+    public static func unregisteredTables(in discoveredTables: [String]) -> [String] {
+        discoveredTables
+            .filter { !$0.hasPrefix("sqlite_") && !registeredSQLiteTableNames.contains($0) }
+            .sorted()
+    }
+
+    public static func unregisteredTablesErrorMessage(_ tables: [String]) -> String {
+        "发现未登记的数据类型（\(tables.joined(separator: "、"))），禁止宣称完整导出"
+    }
+}

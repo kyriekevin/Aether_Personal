@@ -28,8 +28,11 @@ struct TimelineScreen: View {
     let screenshotViewModel: ScreenshotViewModel?
     // Optional only so pre-PA-14 harnesses/tests can mount the timeline without places list.
     let placesViewModel: PlacesViewModel?
+    // Optional only so pre-PA-21 harnesses/tests can mount the timeline without the 我的 privacy screen.
+    let privacyViewModel: PrivacyViewModel?
     #if DEBUG
     let screenshotFixtureProvider: DebugScreenshotFixtureProvider?
+    let privacyDebugExportDirectory: URL?
     #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
@@ -47,7 +50,9 @@ struct TimelineScreen: View {
         spendViewModel: SpendViewModel? = nil,
         screenshotViewModel: ScreenshotViewModel? = nil,
         placesViewModel: PlacesViewModel? = nil,
-        screenshotFixtureProvider: DebugScreenshotFixtureProvider? = nil
+        privacyViewModel: PrivacyViewModel? = nil,
+        screenshotFixtureProvider: DebugScreenshotFixtureProvider? = nil,
+        privacyDebugExportDirectory: URL? = nil
     ) {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
@@ -59,7 +64,9 @@ struct TimelineScreen: View {
         self.spendViewModel = spendViewModel
         self.screenshotViewModel = screenshotViewModel
         self.placesViewModel = placesViewModel
+        self.privacyViewModel = privacyViewModel
         self.screenshotFixtureProvider = screenshotFixtureProvider
+        self.privacyDebugExportDirectory = privacyDebugExportDirectory
     }
     #else
     init(
@@ -72,7 +79,8 @@ struct TimelineScreen: View {
         matterViewModel: MatterViewModel? = nil,
         spendViewModel: SpendViewModel? = nil,
         screenshotViewModel: ScreenshotViewModel? = nil,
-        placesViewModel: PlacesViewModel? = nil
+        placesViewModel: PlacesViewModel? = nil,
+        privacyViewModel: PrivacyViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
@@ -84,6 +92,7 @@ struct TimelineScreen: View {
         self.spendViewModel = spendViewModel
         self.screenshotViewModel = screenshotViewModel
         self.placesViewModel = placesViewModel
+        self.privacyViewModel = privacyViewModel
     }
     #endif
 
@@ -140,6 +149,27 @@ struct TimelineScreen: View {
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("时光")
             .toolbar {
+                if let privacyViewModel {
+                    ToolbarItem(placement: .topBarLeading) {
+                        NavigationLink {
+                            #if DEBUG
+                            PrivacyScreen(
+                                viewModel: privacyViewModel,
+                                debugExportDirectory: privacyDebugExportDirectory
+                            )
+                            #else
+                            PrivacyScreen(viewModel: privacyViewModel)
+                            #endif
+                        } label: {
+                            Label("我的", systemImage: "person.crop.circle")
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("timeline.openPrivacy")
+                        .accessibilityLabel("我的")
+                    }
+                }
                 if let spacesViewModel {
                     ToolbarItem(placement: .topBarTrailing) {
                         NavigationLink {

@@ -56,7 +56,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         Date(timeIntervalSince1970: Double(ms) / 1000.0)
     }
 
-    private func applyFileProtection() {
+    func applyFileProtection() {
         let fm = FileManager.default
         let paths = [storageURL.path, storageURL.path + "-wal", storageURL.path + "-shm"]
         for path in paths where fm.fileExists(atPath: path) {
@@ -163,6 +163,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createSpendTablesIfNeeded()
         try createScreenshotTablesIfNeeded()
         try createPlaceTablesIfNeeded()
+        try createPrivacyMetaTablesIfNeeded()
     }
 
     /// Quick coffee tables are additive: archives from earlier tickets gain an empty table on open

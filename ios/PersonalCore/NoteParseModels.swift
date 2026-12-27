@@ -32,21 +32,46 @@ public struct LocalResultRevisionSnapshot: Sendable, Equatable, Hashable, Codabl
     }
 }
 
-/// Captures an entry's current version alongside the revision snapshot of its local results so
-/// parse requests, responses, receipts and confirmation guards treat them as a single cohesive basis.
+/// Captures an entry's current version alongside the revision snapshot of its local results and
+/// the store's `privacy_wipe_epoch` so parse requests, responses, receipts and confirmation guards
+/// treat them as a single cohesive basis (preventing post-wipe stale responses from resurrecting data).
 public struct NoteParseBasis: Sendable, Equatable, Hashable, Codable {
     public let entryVersion: Int
     public let localResultSnapshot: [LocalResultRevisionSnapshot]
+    public let privacyWipeEpoch: Int64
 
-    public init(entryVersion: Int = 1, localResultSnapshot: [LocalResultRevisionSnapshot] = []) {
-        self.entryVersion = entryVersion
-        self.localResultSnapshot = localResultSnapshot
+    private enum CodingKeys: String, CodingKey {
+        case entryVersion
+        case localResultSnapshot
+        case privacyWipeEpoch
     }
 
-    public static func capture(entry: TimelineEntry, localResults: [LocalResult]) -> NoteParseBasis {
+    public init(
+        entryVersion: Int = 1,
+        localResultSnapshot: [LocalResultRevisionSnapshot] = [],
+        privacyWipeEpoch: Int64 = 0
+    ) {
+        self.entryVersion = entryVersion
+        self.localResultSnapshot = localResultSnapshot
+        self.privacyWipeEpoch = privacyWipeEpoch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.entryVersion = try container.decode(Int.self, forKey: .entryVersion)
+        self.localResultSnapshot = try container.decode([LocalResultRevisionSnapshot].self, forKey: .localResultSnapshot)
+        self.privacyWipeEpoch = try container.decodeIfPresent(Int64.self, forKey: .privacyWipeEpoch) ?? 0
+    }
+
+    public static func capture(
+        entry: TimelineEntry,
+        localResults: [LocalResult],
+        privacyWipeEpoch: Int64 = 0
+    ) -> NoteParseBasis {
         NoteParseBasis(
             entryVersion: entry.currentVersionNumber,
-            localResultSnapshot: LocalResultRevisionSnapshot.capture(from: localResults)
+            localResultSnapshot: LocalResultRevisionSnapshot.capture(from: localResults),
+            privacyWipeEpoch: privacyWipeEpoch
         )
     }
 }

@@ -120,6 +120,10 @@ public final class TimelineViewModel {
             let receipts = try activeStore.fetchAllReceipts()
             applyEntries(loaded)
             applyLocalData(results: localResults, receipts: receipts)
+            if let lastId = lastSavedEntry?.id, !loaded.contains(where: { $0.id == lastId }) {
+                lastSavedEntry = nil
+            }
+            expandedEntryIds = expandedEntryIds.filter { id in loaded.contains(where: { $0.id == id }) }
             storageErrorMessage = nil
             return true
         } catch {

@@ -110,6 +110,19 @@ public final class PhotoReviewViewModel {
     /// authorized it downgrades to text cards and clears cached identifiers, reasons and thumbnails
     /// once, without touching the photo library. When authorized it keeps existing cached state and
     /// does not read any photo metadata; the full `loadReview()` runs only while the review page is open.
+    /// Clears all in-memory photo review cache & day cards after a confirmed privacy wipe.
+    public func resetAfterPrivacyWipe() {
+        cachedEntries = []
+        cachedAssetsByDay = [:]
+        recommendations = [:]
+        hiddenDays = []
+        thumbnails = [:]
+        dayCards = []
+        didLoadAuthorized = false
+        inFlightDays = []
+        errorMessage = nil
+    }
+
     public func recheckAuthorization() {
         let state = photoLibrary.authorizationState()
         guard !state.isAuthorized else {
