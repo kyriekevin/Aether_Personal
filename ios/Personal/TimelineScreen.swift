@@ -18,6 +18,8 @@ struct TimelineScreen: View {
     let photoReviewViewModel: PhotoReviewViewModel?
     // Optional only so pre-PA-06 harnesses/tests can mount the timeline without the coffee quick action.
     let quickCoffeeViewModel: QuickCoffeeViewModel?
+    // Optional only so pre-PA-07 harnesses/tests can mount the timeline without single-note parsing.
+    let noteParseViewModel: NoteParseViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
     @State private var isOccurrenceSheetPresented = false
@@ -27,13 +29,15 @@ struct TimelineScreen: View {
         spacesViewModel: SpacesViewModel? = nil,
         savedLinksViewModel: SavedLinksViewModel? = nil,
         photoReviewViewModel: PhotoReviewViewModel? = nil,
-        quickCoffeeViewModel: QuickCoffeeViewModel? = nil
+        quickCoffeeViewModel: QuickCoffeeViewModel? = nil,
+        noteParseViewModel: NoteParseViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
         self.savedLinksViewModel = savedLinksViewModel
         self.photoReviewViewModel = photoReviewViewModel
         self.quickCoffeeViewModel = quickCoffeeViewModel
+        self.noteParseViewModel = noteParseViewModel
     }
 
     var body: some View {
@@ -111,7 +115,11 @@ struct TimelineScreen: View {
                 }
             }
             .navigationDestination(for: UUID.self) { entryId in
-                EntryDetailScreen(viewModel: viewModel, entryId: entryId)
+                EntryDetailScreen(
+                    viewModel: viewModel,
+                    entryId: entryId,
+                    noteParseViewModel: noteParseViewModel
+                )
             }
             .sheet(isPresented: $isOccurrenceSheetPresented) {
                 OccurrenceEditorSheet(

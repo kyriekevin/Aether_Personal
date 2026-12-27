@@ -1,14 +1,14 @@
 import Foundation
 import SQLite3
 
-private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     public let storageURL: URL
-    private let clock: any TimelineClock
-    private let faultInjector: WriteFaultInjector
-    private let lock = NSLock()
-    private var db: OpaquePointer?
+    let clock: any TimelineClock
+    let faultInjector: WriteFaultInjector
+    let lock = NSLock()
+    var db: OpaquePointer?
 
     public init(
         storageURL: URL,
@@ -48,11 +48,11 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
-    private static func toEpochMs(_ date: Date) -> Int64 {
+    static func toEpochMs(_ date: Date) -> Int64 {
         Int64((date.timeIntervalSince1970 * 1000.0).rounded())
     }
 
-    private static func fromEpochMs(_ ms: Int64) -> Date {
+    static func fromEpochMs(_ ms: Int64) -> Date {
         Date(timeIntervalSince1970: Double(ms) / 1000.0)
     }
 
@@ -158,6 +158,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createSavedLinkTablesIfNeeded()
         try createPhotoReviewTablesIfNeeded()
         try createQuickCoffeeTablesIfNeeded()
+        try createNoteParseTablesIfNeeded()
     }
 
     /// Quick coffee tables are additive: archives from earlier tickets gain an empty table on open
@@ -1254,24 +1255,24 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         )
     }
 
-    private func queryNextLocalResultSequenceLocked() throws -> Int64 {
+    func queryNextLocalResultSequenceLocked() throws -> Int64 {
         try nextSequenceLocked(table: "local_results") { .diskWriteFailed($0) }
     }
 
-    private func localResultsByAddRequestLocked(requestId: String) throws -> [LocalResult]? {
+    func localResultsByAddRequestLocked(requestId: String) throws -> [LocalResult]? {
         let matches = try queryLocalResultsLocked(whereClause: "WHERE add_request_id = ?") { stmt in
             sqlite3_bind_text(stmt, 1, requestId, -1, sqliteTransient)
         }
         return matches.isEmpty ? nil : matches
     }
 
-    private func localResultLocked(id: UUID) throws -> LocalResult? {
+    func localResultLocked(id: UUID) throws -> LocalResult? {
         try queryLocalResultsLocked(whereClause: "WHERE id = ?") { stmt in
             sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
         }.first
     }
 
-    private func queryLocalResultsLocked(
+    func queryLocalResultsLocked(
         whereClause: String?,
         bind: ((OpaquePointer) -> Void)?
     ) throws -> [LocalResult] {
@@ -1357,7 +1358,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         return receipts
     }
 
-    private func existingReceiptByRequestLocked(requestId: String) throws -> LocalConfirmationReceipt? {
+    func existingReceiptByRequestLocked(requestId: String) throws -> LocalConfirmationReceipt? {
         guard let existing = try queryReceiptsLocked(whereClause: "WHERE request_id = ?", bind: { stmt in
             sqlite3_bind_text(stmt, 1, requestId, -1, sqliteTransient)
         }).first else {
@@ -1373,7 +1374,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         )
     }
 
-    private func receiptResultsLocked(receiptId: String) throws -> [LocalResult] {
+    func receiptResultsLocked(receiptId: String) throws -> [LocalResult] {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         let sql = """
             SELECT r.id, r.entry_id, r.source_version_number, r.category, r.value_cents, r.cups, r.promise_text,
@@ -1446,7 +1447,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
 
     /// Runs `body` inside an immediate transaction, commits on success, rolls back on any error, and
     /// reapplies file protection after the commit.
-    private func withTransaction<T>(_ body: () throws -> T) throws -> T {
+    func withTransaction<T>(_ body: () throws -> T) throws -> T {
         try exec("BEGIN IMMEDIATE TRANSACTION;")
         do {
             let result = try body()
@@ -1459,7 +1460,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
-    private func bindOptionalInt64(_ stmt: OpaquePointer, _ index: Int32, _ value: Int64?) {
+    func bindOptionalInt64(_ stmt: OpaquePointer, _ index: Int32, _ value: Int64?) {
         if let value {
             sqlite3_bind_int64(stmt, index, value)
         } else {
@@ -1549,7 +1550,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         return Int(sqlite3_column_int64(stmt, 0))
     }
 
-    private func currentEntryLocked(id: UUID) throws -> TimelineEntry? {
+    func currentEntryLocked(id: UUID) throws -> TimelineEntry? {
         try queryEntries(whereClause: "WHERE e.id = ?") { stmt in
             sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
         }.first
@@ -1725,7 +1726,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try nextSequenceLocked(table: "events") { .diskWriteFailed($0) }
     }
 
-    private func exec(_ sql: String) throws {
+    func exec(_ sql: String) throws {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         var errMsg: UnsafeMutablePointer<CChar>?
         let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
@@ -1736,7 +1737,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
-    private func runStatement(_ sql: String, bind: (OpaquePointer) -> Void) throws {
+    func runStatement(_ sql: String, bind: (OpaquePointer) -> Void) throws {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -1750,12 +1751,12 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
-    private func columnText(_ stmt: OpaquePointer, _ index: Int32) -> String? {
+    func columnText(_ stmt: OpaquePointer, _ index: Int32) -> String? {
         guard let cString = sqlite3_column_text(stmt, index) else { return nil }
         return String(cString: cString)
     }
 
-    private func lastErrorMessage() -> String {
+    func lastErrorMessage() -> String {
         guard let db else { return "Database closed" }
         return String(cString: sqlite3_errmsg(db))
     }
