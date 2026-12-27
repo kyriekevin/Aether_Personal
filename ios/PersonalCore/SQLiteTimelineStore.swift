@@ -1170,16 +1170,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     }
 
     private func nextSavedLinkSequenceLocked() throws -> Int64 {
-        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(seq), 0) + 1 FROM saved_links;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW else {
-            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
-        }
-        return sqlite3_column_int64(stmt, 0)
+        try nextSequenceLocked(table: "saved_links") { .storageUnavailable($0) }
     }
 
     private func nextSavedLinkExcerptSequenceLocked(linkId: String) throws -> Int64 {
@@ -1264,16 +1255,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     }
 
     private func queryNextLocalResultSequenceLocked() throws -> Int64 {
-        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(seq), 0) + 1 FROM local_results;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            throw TimelineStoreError.diskWriteFailed(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW else {
-            throw TimelineStoreError.diskWriteFailed(lastErrorMessage())
-        }
-        return sqlite3_column_int64(stmt, 0)
+        try nextSequenceLocked(table: "local_results") { .diskWriteFailed($0) }
     }
 
     private func localResultsByAddRequestLocked(requestId: String) throws -> [LocalResult]? {
@@ -1721,17 +1703,26 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
-    private func queryNextSequence() throws -> Int64 {
+    /// Shared `MAX(seq) + 1` lookup for append-ordered tables. `onError` preserves each table's
+    /// error mapping while keeping the query in one place.
+    private func nextSequenceLocked(
+        table: String,
+        onError: (String) -> TimelineStoreError
+    ) throws -> Int64 {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(seq), 0) + 1 FROM events;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            throw TimelineStoreError.diskWriteFailed(lastErrorMessage())
+        guard sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(seq), 0) + 1 FROM \(table);", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw onError(lastErrorMessage())
         }
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_step(stmt) == SQLITE_ROW else {
-            throw TimelineStoreError.diskWriteFailed(lastErrorMessage())
+            throw onError(lastErrorMessage())
         }
         return sqlite3_column_int64(stmt, 0)
+    }
+
+    private func queryNextSequence() throws -> Int64 {
+        try nextSequenceLocked(table: "events") { .diskWriteFailed($0) }
     }
 
     private func exec(_ sql: String) throws {
@@ -1895,10 +1886,10 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     public func recordQuickCoffee(requestId: String, caffeineMg: Int?) throws -> QuickCoffeeRecordReceipt {
         let trimmedRequestId = requestId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedRequestId.isEmpty else {
-            throw TimelineStoreError.invalidQuickCoffee("缺少操作标识")
+            throw TimelineStoreError.invalidQuickCoffee("这次记录没有准备好，请再试一次")
         }
         if let caffeineMg, caffeineMg <= 0 {
-            throw TimelineStoreError.invalidQuickCoffee("咖啡因剂量必须为正整数毫克")
+            throw TimelineStoreError.invalidQuickCoffee("剂量需要填写大于 0 的整数")
         }
         lock.lock()
         defer { lock.unlock() }
@@ -1959,9 +1950,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return try withTransaction {
-            guard let existing = try queryQuickCoffeeLogsLocked(whereClause: "WHERE id = ?", bind: { stmt in
-                sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
-            }).first else {
+            guard let existing = try quickCoffeeLocked(id: id) else {
                 throw TimelineStoreError.quickCoffeeNotFound
             }
             if existing.state == .undone {
@@ -1983,9 +1972,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         if faultInjector.consumeFailureIfArmed() {
             throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
         }
-        guard let updated = try queryQuickCoffeeLogsLocked(whereClause: "WHERE id = ?", bind: { stmt in
-            sqlite3_bind_text(stmt, 1, existing.id.uuidString, -1, sqliteTransient)
-        }).first else {
+        guard let updated = try quickCoffeeLocked(id: existing.id) else {
             throw TimelineStoreError.storageUnavailable("Corrupt quick coffee row in local archive")
         }
         return updated
@@ -1998,21 +1985,18 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     }
 
     private func queryNextQuickCoffeeSequenceLocked() throws -> Int64 {
-        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(seq), 0) + 1 FROM quick_coffee_logs;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            throw TimelineStoreError.diskWriteFailed(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW else {
-            throw TimelineStoreError.diskWriteFailed(lastErrorMessage())
-        }
-        return sqlite3_column_int64(stmt, 0)
+        try nextSequenceLocked(table: "quick_coffee_logs") { .diskWriteFailed($0) }
     }
 
     private func quickCoffeeByRequestLocked(requestId: String) throws -> QuickCoffeeLog? {
         try queryQuickCoffeeLogsLocked(whereClause: "WHERE request_id = ?") { stmt in
             sqlite3_bind_text(stmt, 1, requestId, -1, sqliteTransient)
+        }.first
+    }
+
+    private func quickCoffeeLocked(id: UUID) throws -> QuickCoffeeLog? {
+        try queryQuickCoffeeLogsLocked(whereClause: "WHERE id = ?") { stmt in
+            sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
         }.first
     }
 

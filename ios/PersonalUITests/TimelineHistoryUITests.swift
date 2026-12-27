@@ -7,10 +7,6 @@ final class TimelineHistoryUITests: XCTestCase {
         case undated
     }
 
-    private enum ScrollDirection {
-        case up
-        case down
-    }
 
     private var isolatedStorePath: String!
 
@@ -61,28 +57,7 @@ final class TimelineHistoryUITests: XCTestCase {
         try? data.write(to: url)
     }
 
-    @MainActor
-    private func enterText(_ text: String, into element: XCUIElement, in app: XCUIApplication) {
-        XCTAssertTrue(element.waitForExistence(timeout: 5))
-        element.tap()
-        UIPasteboard.general.string = text
-        element.press(forDuration: 0.8)
-        let pasteItem = app.menuItems["Paste"].firstMatch
-        let pasteZh = app.menuItems["粘贴"].firstMatch
-        if pasteItem.waitForExistence(timeout: 2) {
-            pasteItem.tap()
-        } else if pasteZh.waitForExistence(timeout: 2) {
-            pasteZh.tap()
-        } else {
-            element.typeText(text)
-        }
-    }
 
-    @MainActor
-    private func staticTextLabel(_ identifier: String, in app: XCUIApplication) -> String {
-        let element = app.staticTexts.matching(identifier: identifier).firstMatch
-        return element.exists ? element.label : ""
-    }
 
     @MainActor
     private func waitForDisappear(_ element: XCUIElement, timeout: TimeInterval = 5) {
@@ -111,26 +86,6 @@ final class TimelineHistoryUITests: XCTestCase {
         back.tap()
     }
 
-    @MainActor
-    private func scrollToElement(
-        _ element: XCUIElement,
-        in app: XCUIApplication,
-        direction: ScrollDirection = .up,
-        maxSwipes: Int = 8
-    ) {
-        for _ in 0..<maxSwipes {
-            if element.exists && element.isHittable {
-                return
-            }
-            switch direction {
-            case .up:
-                app.swipeUp()
-            case .down:
-                app.swipeDown()
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
-        }
-    }
 
     /// Drives the real occurrence sheet: precision, quick day button, and time wheel when requested.
     @MainActor

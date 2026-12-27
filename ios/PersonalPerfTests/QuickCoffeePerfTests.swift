@@ -6,7 +6,9 @@ import CryptoKit
 import PersonalCore
 @testable import Personal
 
-private final class QuickCoffeePerfFixedClock: TimelineClock, @unchecked Sendable {
+/// Test clock that advances one second on every read so each measured tap gets a distinct
+/// occurrence timestamp; deterministic and time-zone fixed.
+private final class QuickCoffeePerfAdvancingClock: TimelineClock, @unchecked Sendable {
     let base: Date
     let timeZone: TimeZone
     private let lock = NSLock()
@@ -64,7 +66,7 @@ final class QuickCoffeePerfTests: XCTestCase {
         comps.hour = 12
         comps.minute = 34
         let baseDate = try XCTUnwrap(comps.date)
-        let clock = QuickCoffeePerfFixedClock(base: baseDate, timeZone: tz)
+        let clock = QuickCoffeePerfAdvancingClock(base: baseDate, timeZone: tz)
         let today = EventCalendarDay(year: 2026, month: 12, day: 26)
 
         let seedCount = 1_000
@@ -112,7 +114,7 @@ final class QuickCoffeePerfTests: XCTestCase {
             let quickViewModel = QuickCoffeeViewModel(store: store, clock: clock)
             XCTAssertTrue(quickViewModel.loadLogs())
             XCTAssertTrue(quickViewModel.logs.isEmpty)
-            let allLocalResults = viewModel.localResultsByEntry.values.flatMap { $0 }
+            let allLocalResults = viewModel.allLocalResults
             XCTAssertEqual(allLocalResults.count, manualCoffeeEntries)
             XCTAssertTrue(allLocalResults.allSatisfy { $0.state == .confirmed && $0.category == .coffee })
 
@@ -166,18 +168,18 @@ final class QuickCoffeePerfTests: XCTestCase {
                 let preImage = renderer.image { _ in
                     window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
                 }
-                let preRender = Self.renderedImageFingerprint(
+                let preRender = renderedImageFingerprint(
                     image: preImage,
                     window: window,
                     hostingController: hostingController
                 )
-                let preLocalResults = viewModel.localResultsByEntry.values.flatMap { $0 }
-                let preCount = QuickCoffeeSummary.confirmedCupCount(
+                let preLocalResults = viewModel.allLocalResults
+                let preCount = QuickCoffeeSummary.snapshot(
                     on: today,
                     logs: quickViewModel.logs,
                     entries: viewModel.entries,
                     localResults: preLocalResults
-                )
+                ).totalCups
                 let preStateOK = quickViewModel.logs.count == iteration
                     && preCount == manualCoffeeEntries + iteration
 
@@ -205,24 +207,24 @@ final class QuickCoffeePerfTests: XCTestCase {
                     }
                 }
                 let elapsed = start.duration(to: continuousClock.now)
-                let ms = Self.milliseconds(from: elapsed)
+                let ms = durationMilliseconds(elapsed)
 
-                let postRender = Self.renderedImageFingerprint(
+                let postRender = renderedImageFingerprint(
                     image: renderedImage,
                     window: window,
                     hostingController: hostingController
                 )
-                let postLocalResults = viewModel.localResultsByEntry.values.flatMap { $0 }
-                let postCount = QuickCoffeeSummary.confirmedCupCount(
+                let postLocalResults = viewModel.allLocalResults
+                let postCount = QuickCoffeeSummary.snapshot(
                     on: today,
                     logs: quickViewModel.logs,
                     entries: viewModel.entries,
                     localResults: postLocalResults
-                )
+                ).totalCups
                 let stateOK = receipt != nil
                     && quickViewModel.logs.count == iteration + 1
-                    && quickViewModel.latestLog?.id == receipt?.log.id
-                    && quickViewModel.latestLog?.state == .confirmed
+                    && quickViewModel.logs.last?.id == receipt?.log.id
+                    && quickViewModel.logs.last?.state == .confirmed
                     && postCount == manualCoffeeEntries + iteration + 1
                     && quickViewModel.errorMessage == nil
                 let renderedOK = preStateOK
@@ -299,12 +301,12 @@ final class QuickCoffeePerfTests: XCTestCase {
             XCTAssertEqual(quickLogs.count, warmupCount + measuredCount)
             XCTAssertTrue(quickLogs.allSatisfy { $0.state == .confirmed && $0.occurredDay == today && $0.caffeineMg == nil })
             XCTAssertEqual(
-                QuickCoffeeSummary.confirmedCupCount(
+                QuickCoffeeSummary.snapshot(
                     on: today,
                     logs: quickLogs,
                     entries: entries,
                     localResults: localResults
-                ),
+                ).totalCups,
                 manualCoffeeEntries + warmupCount + measuredCount
             )
         }
@@ -315,48 +317,12 @@ final class QuickCoffeePerfTests: XCTestCase {
     }
 
     @MainActor
-    private static func renderedImageFingerprint(
-        image: UIImage,
-        window: UIWindow,
-        hostingController: UIViewController
-    ) -> (ok: Bool, digest: SHA256.Digest?) {
-        guard !window.isHidden,
-              window.rootViewController === hostingController,
-              hostingController.view.window === window,
-              hostingController.view.bounds.width > 0,
-              hostingController.view.bounds.height > 0,
-              !hostingController.view.subviews.isEmpty,
-              let cgImage = image.cgImage,
-              let data = cgImage.dataProvider?.data as Data?,
-              !data.isEmpty else {
-            return (false, nil)
-        }
-        let bytes = [UInt8](data)
-        let isBlank = bytes.allSatisfy { $0 == bytes[0] }
-        let digest = SHA256.hash(data: data)
-        return (isBlank ? false : true, digest)
-    }
-
-    @MainActor
     private static func scrollToTop(in root: UIView) -> Bool {
         guard let scrollView = findVerticalScrollView(in: root) else {
             return findAnyScrollView(in: root) != nil
         }
         scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: -scrollView.adjustedContentInset.top), animated: false)
         return true
-    }
-
-    @MainActor
-    private static func findVerticalScrollView(in view: UIView) -> UIScrollView? {
-        if let scrollView = view as? UIScrollView, scrollView.contentSize.height > scrollView.bounds.height {
-            return scrollView
-        }
-        for subview in view.subviews {
-            if let found = findVerticalScrollView(in: subview) {
-                return found
-            }
-        }
-        return nil
     }
 
     @MainActor
@@ -372,8 +338,5 @@ final class QuickCoffeePerfTests: XCTestCase {
         return nil
     }
 
-    private static func milliseconds(from duration: Duration) -> Double {
-        let components = duration.components
-        return Double(components.seconds) * 1000.0 + Double(components.attoseconds) / 1e15
-    }
+
 }

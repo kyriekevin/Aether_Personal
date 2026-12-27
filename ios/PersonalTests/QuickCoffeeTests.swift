@@ -1,5 +1,6 @@
 import XCTest
 import SQLite3
+import Observation
 import PersonalCore
 
 private final class QuickCoffeeTestClock: TimelineClock, @unchecked Sendable {
@@ -53,6 +54,23 @@ private func quickCoffeeDate(
     components.minute = minute
     components.second = second
     return try XCTUnwrap(components.date)
+}
+
+private final class QuickCoffeeObservationProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func increment() {
+        lock.lock()
+        value += 1
+        lock.unlock()
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
 }
 
 /// Store decorator that forwards to a real SQLite store and fails the next configured
@@ -138,7 +156,7 @@ final class QuickCoffeeTests: XCTestCase {
         guard logs.count == 2 else { return }
         XCTAssertNotEqual(logs[0].id, logs[1].id)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: viewModel.today, logs: logs, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: viewModel.today, logs: logs, entries: [], localResults: []).totalCups,
             2
         )
 
@@ -165,7 +183,7 @@ final class QuickCoffeeTests: XCTestCase {
         let today = EventCalendarDay(year: 2026, month: 12, day: 26)
         XCTAssertEqual(viewModel.today, today)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: today, logs: viewModel.logs, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: today, logs: viewModel.logs, entries: [], localResults: []).totalCups,
             0
         )
 
@@ -180,16 +198,16 @@ final class QuickCoffeeTests: XCTestCase {
         let logsAfterTap = try store.fetchQuickCoffeeLogs()
         XCTAssertEqual(logsAfterTap.count, 1)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: today, logs: logsAfterTap, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: today, logs: logsAfterTap, entries: [], localResults: []).totalCups,
             1
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.doseSummaryText(on: today, logs: logsAfterTap, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: today, logs: logsAfterTap, entries: [], localResults: []).doseSummaryText,
             "剂量未知"
         )
-        let details = QuickCoffeeSummary.detailItems(on: today, logs: logsAfterTap, entries: [], localResults: [])
+        let details = QuickCoffeeSummary.snapshot(on: today, logs: logsAfterTap, entries: [], localResults: []).detailItems
         XCTAssertEqual(details.count, 1)
-        XCTAssertEqual(details.first?.title, "一点记")
+        XCTAssertEqual(details.first?.source, .quickTap)
         XCTAssertEqual(details.first?.cups, 1)
         XCTAssertEqual(details.first?.doseText, "未知")
         XCTAssertEqual(details.first?.summaryText, "一点记 12:34 · 1 杯 · 剂量 未知")
@@ -204,13 +222,13 @@ final class QuickCoffeeTests: XCTestCase {
         XCTAssertEqual(restartedLogs.first?.caffeineMg, nil)
         XCTAssertEqual(restartedLogs.first?.state, .confirmed)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: today, logs: restartedLogs, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: today, logs: restartedLogs, entries: [], localResults: []).totalCups,
             1
         )
         let restartedViewModel = QuickCoffeeViewModel(store: restartedStore, clock: clock)
         XCTAssertTrue(restartedViewModel.loadLogs())
         XCTAssertEqual(restartedViewModel.logs.count, 1)
-        XCTAssertEqual(restartedViewModel.latestLog?.id, receipt.log.id)
+        XCTAssertEqual(restartedViewModel.logs.last?.id, receipt.log.id)
         XCTAssertEqual(restartedViewModel.today, today)
     }
 
@@ -233,7 +251,7 @@ final class QuickCoffeeTests: XCTestCase {
         XCTAssertEqual(replay.log.id, first.log.id)
         XCTAssertEqual(try store.fetchQuickCoffeeLogs().count, 1)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: today, logs: try store.fetchQuickCoffeeLogs(), entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: today, logs: try store.fetchQuickCoffeeLogs(), entries: [], localResults: []).totalCups,
             1
         )
 
@@ -246,7 +264,7 @@ final class QuickCoffeeTests: XCTestCase {
         let twoLogs = try store.fetchQuickCoffeeLogs()
         XCTAssertEqual(twoLogs.count, 2)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: today, logs: twoLogs, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: today, logs: twoLogs, entries: [], localResults: []).totalCups,
             2
         )
         XCTAssertTrue(viewModel.canUndoLatestTap)
@@ -261,7 +279,7 @@ final class QuickCoffeeTests: XCTestCase {
         XCTAssertEqual(afterUndo.first(where: { $0.id == first.log.id })?.state, .confirmed)
         XCTAssertEqual(afterUndo.first(where: { $0.id == second.log.id })?.state, .undone)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: today, logs: afterUndo, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: today, logs: afterUndo, entries: [], localResults: []).totalCups,
             1
         )
         XCTAssertFalse(viewModel.canUndoLatestTap)
@@ -274,7 +292,7 @@ final class QuickCoffeeTests: XCTestCase {
         let afterRepeatedUndo = try store.fetchQuickCoffeeLogs()
         XCTAssertEqual(afterRepeatedUndo.filter { $0.state == .confirmed }.count, 1)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: today, logs: afterRepeatedUndo, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: today, logs: afterRepeatedUndo, entries: [], localResults: []).totalCups,
             1
         )
 
@@ -284,7 +302,7 @@ final class QuickCoffeeTests: XCTestCase {
         XCTAssertEqual(restartedLogs.first(where: { $0.id == first.log.id })?.state, .confirmed)
         XCTAssertEqual(restartedLogs.first(where: { $0.id == second.log.id })?.state, .undone)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: today, logs: restartedLogs, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: today, logs: restartedLogs, entries: [], localResults: []).totalCups,
             1
         )
         // Replaying the undone tap's request id still stays deduplicated at two recorded logs.
@@ -347,47 +365,47 @@ final class QuickCoffeeTests: XCTestCase {
         let localResults = try store.fetchAllLocalResults()
         XCTAssertEqual(logs.count, 2)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day1, logs: logs, entries: entries, localResults: localResults),
+            QuickCoffeeSummary.snapshot(on: day1, logs: logs, entries: entries, localResults: localResults).totalCups,
             2,
             "day1 has one quick tap plus one confirmed manual-lunch coffee"
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.manualCoffeeCupCount(on: day1, entries: entries, localResults: localResults),
+            QuickCoffeeSummary.snapshot(on: day1, logs: logs, entries: entries, localResults: localResults).manualCupCount,
             1
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.quickCupCount(on: day1, logs: logs),
+            QuickCoffeeSummary.snapshot(on: day1, logs: logs, entries: [], localResults: []).quickCupCount,
             1
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day2, logs: logs, entries: entries, localResults: localResults),
+            QuickCoffeeSummary.snapshot(on: day2, logs: logs, entries: entries, localResults: localResults).totalCups,
             1,
             "day2 has only its own quick tap"
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.manualCoffeeCupCount(on: day2, entries: entries, localResults: localResults),
+            QuickCoffeeSummary.snapshot(on: day2, logs: logs, entries: entries, localResults: localResults).manualCupCount,
             0
         )
 
         // Detail rows list each confirmed cup once: manual lunch coffee is not duplicated by quick taps.
-        let day1Details = QuickCoffeeSummary.detailItems(
+        let day1Details = QuickCoffeeSummary.snapshot(
             on: day1,
             logs: logs,
             entries: entries,
             localResults: localResults
-        )
+        ).detailItems
         XCTAssertEqual(day1Details.count, 2)
-        XCTAssertEqual(day1Details.filter { $0.title == "一点记" }.count, 1)
-        XCTAssertEqual(day1Details.filter { $0.title == "来自记录" }.count, 1)
-        XCTAssertEqual(day1Details.first(where: { $0.title == "来自记录" })?.cups, 1)
-        XCTAssertEqual(day1Details.first(where: { $0.title == "来自记录" })?.doseText, "未知")
+        XCTAssertEqual(day1Details.filter { $0.source == .quickTap }.count, 1)
+        XCTAssertEqual(day1Details.filter { $0.source == .manualEntry }.count, 1)
+        XCTAssertEqual(day1Details.first(where: { $0.source == .manualEntry })?.cups, 1)
+        XCTAssertEqual(day1Details.first(where: { $0.source == .manualEntry })?.doseText, "未知")
         XCTAssertEqual(Set(day1Details.map(\.id)).count, 2)
-        let day2Details = QuickCoffeeSummary.detailItems(
+        let day2Details = QuickCoffeeSummary.snapshot(
             on: day2,
             logs: logs,
             entries: entries,
             localResults: localResults
-        )
+        ).detailItems
         XCTAssertEqual(day2Details.count, 1)
         XCTAssertEqual(day2Details.first?.timeText, "00:01")
 
@@ -399,11 +417,11 @@ final class QuickCoffeeTests: XCTestCase {
         XCTAssertEqual(undoneManual.state, .undone)
         let afterManualUndo = try store.fetchAllLocalResults()
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day1, logs: logs, entries: entries, localResults: afterManualUndo),
+            QuickCoffeeSummary.snapshot(on: day1, logs: logs, entries: entries, localResults: afterManualUndo).totalCups,
             1
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.detailItems(on: day1, logs: logs, entries: entries, localResults: afterManualUndo).count,
+            QuickCoffeeSummary.snapshot(on: day1, logs: logs, entries: entries, localResults: afterManualUndo).detailItems.count,
             1
         )
 
@@ -412,12 +430,12 @@ final class QuickCoffeeTests: XCTestCase {
         let restartedLogs = try restartedStore.fetchQuickCoffeeLogs()
         XCTAssertEqual(restartedLogs.map(\.occurredDay), [day1, day2])
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(
+            QuickCoffeeSummary.snapshot(
                 on: day1,
                 logs: restartedLogs,
                 entries: try restartedStore.fetchEntries(),
                 localResults: try restartedStore.fetchAllLocalResults()
-            ),
+            ).totalCups,
             1
         )
     }
@@ -449,25 +467,25 @@ final class QuickCoffeeTests: XCTestCase {
         var logs = try store.fetchQuickCoffeeLogs()
         XCTAssertEqual(logs.map(\.caffeineMg), [nil, 150])
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day, logs: logs, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: day, logs: logs, entries: [], localResults: []).totalCups,
             2
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.doseSummaryText(on: day, logs: logs, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: day, logs: logs, entries: [], localResults: []).doseSummaryText,
             "已记录剂量 150 毫克 · 其余 1 杯未知"
         )
-        let details = QuickCoffeeSummary.detailItems(on: day, logs: logs, entries: [], localResults: [])
+        let details = QuickCoffeeSummary.snapshot(on: day, logs: logs, entries: [], localResults: []).detailItems
         XCTAssertEqual(details.map(\.doseText), ["未知", "150 毫克"])
 
         // Invalid explicit doses are rejected without creating a cup (no invented value).
         XCTAssertThrowsError(try store.recordQuickCoffee(requestId: "pa06-bad-dose-zero", caffeineMg: 0)) { error in
-            XCTAssertEqual(error as? TimelineStoreError, .invalidQuickCoffee("咖啡因剂量必须为正整数毫克"))
+            XCTAssertEqual(error as? TimelineStoreError, .invalidQuickCoffee("剂量需要填写大于 0 的整数"))
         }
         XCTAssertThrowsError(try store.recordQuickCoffee(requestId: "pa06-bad-dose-negative", caffeineMg: -5)) { error in
-            XCTAssertEqual(error as? TimelineStoreError, .invalidQuickCoffee("咖啡因剂量必须为正整数毫克"))
+            XCTAssertEqual(error as? TimelineStoreError, .invalidQuickCoffee("剂量需要填写大于 0 的整数"))
         }
         XCTAssertThrowsError(try store.recordQuickCoffee(requestId: "   ", caffeineMg: nil)) { error in
-            XCTAssertEqual(error as? TimelineStoreError, .invalidQuickCoffee("缺少操作标识"))
+            XCTAssertEqual(error as? TimelineStoreError, .invalidQuickCoffee("这次记录没有准备好，请再试一次"))
         }
         logs = try store.fetchQuickCoffeeLogs()
         XCTAssertEqual(logs.count, 2)
@@ -484,14 +502,14 @@ final class QuickCoffeeTests: XCTestCase {
         XCTAssertEqual(undone.state, .undone)
         let afterUndo = try store.fetchQuickCoffeeLogs()
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day, logs: afterUndo, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: day, logs: afterUndo, entries: [], localResults: []).totalCups,
             1
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.doseSummaryText(on: day, logs: afterUndo, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: day, logs: afterUndo, entries: [], localResults: []).doseSummaryText,
             "剂量未知"
         )
-        let detailsAfterUndo = QuickCoffeeSummary.detailItems(on: day, logs: afterUndo, entries: [], localResults: [])
+        let detailsAfterUndo = QuickCoffeeSummary.snapshot(on: day, logs: afterUndo, entries: [], localResults: []).detailItems
         XCTAssertEqual(detailsAfterUndo.map(\.doseText), ["未知"])
     }
 
@@ -527,18 +545,18 @@ final class QuickCoffeeTests: XCTestCase {
         XCTAssertNil(faultViewModel.errorMessage)
         XCTAssertEqual(try faultStore.fetchQuickCoffeeLogs().count, 1)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(
+            QuickCoffeeSummary.snapshot(
                 on: day,
                 logs: try faultStore.fetchQuickCoffeeLogs(),
                 entries: [],
                 localResults: []
-            ),
+            ).totalCups,
             1
         )
 
         // 2) Invalid explicit dose surfaces the validation reason and creates no cup.
         XCTAssertNil(faultViewModel.recordTap(caffeineMg: 0))
-        XCTAssertEqual(faultViewModel.errorMessage, "咖啡因剂量必须为正整数毫克")
+        XCTAssertEqual(faultViewModel.errorMessage, "剂量需要填写大于 0 的整数")
         XCTAssertEqual(try faultStore.fetchQuickCoffeeLogs().count, 1)
 
         // 3) Commit succeeds but refresh fails: retry replays the same durable operation once.
@@ -564,7 +582,7 @@ final class QuickCoffeeTests: XCTestCase {
         )
         let undoViewModel = QuickCoffeeViewModel(store: undoFaultStore, clock: clock)
         XCTAssertTrue(undoViewModel.loadLogs())
-        XCTAssertEqual(undoViewModel.latestLog?.id, recovered.log.id)
+        XCTAssertEqual(undoViewModel.logs.last?.id, recovered.log.id)
         XCTAssertTrue(undoViewModel.canUndoLatestTap)
         XCTAssertNil(undoViewModel.undoLastTap())
         XCTAssertEqual(undoViewModel.errorMessage, "未能撤回这一杯，请重试")
@@ -575,12 +593,12 @@ final class QuickCoffeeTests: XCTestCase {
         XCTAssertEqual(undone.state, .undone)
         XCTAssertNil(undoViewModel.errorMessage)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(
+            QuickCoffeeSummary.snapshot(
                 on: day,
                 logs: try faultStore.fetchQuickCoffeeLogs(),
                 entries: [],
                 localResults: []
-            ),
+            ).totalCups,
             1
         )
 
@@ -589,12 +607,161 @@ final class QuickCoffeeTests: XCTestCase {
         XCTAssertEqual(undoViewModel.errorMessage, "未找到这一杯记录")
         XCTAssertEqual(try faultStore.fetchQuickCoffeeLogs().count, 2)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(
+            QuickCoffeeSummary.snapshot(
                 on: day,
                 logs: try faultStore.fetchQuickCoffeeLogs(),
                 entries: [],
                 localResults: []
-            ),
+            ).totalCups,
+            1
+        )
+    }
+
+    /// C1: after a commit succeeds but the post-commit refresh fails, undo must never target a
+    /// stale earlier cup. Undo stays disabled while the pending identity exists, the retry replays
+    /// the same durable cup, and only then does undo affect that newest cup.
+    @MainActor
+    func testC1_PostCommitRefreshFailureNeverUndoesStaleCup() throws {
+        let tz = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let day = EventCalendarDay(year: 2026, month: 12, day: 26)
+        let clock = QuickCoffeeTestClock(
+            date: try quickCoffeeDate(2026, 12, 26, 12, 34, timeZone: tz),
+            timeZone: tz
+        )
+        let storeURL = makeStoreURL("c1.sqlite")
+        let underlyingStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let refreshFailingStore = QuickCoffeePostCommitRefreshFailingStore(underlying: underlyingStore)
+        let viewModel = QuickCoffeeViewModel(store: refreshFailingStore, clock: clock)
+        XCTAssertTrue(viewModel.loadLogs())
+
+        let first = try XCTUnwrap(viewModel.recordTap())
+        XCTAssertEqual(viewModel.logs.map(\.id), [first.log.id])
+
+        // Commit cup2, then fail both the in-action refresh and the catch-path reload so the
+        // view model's display logs are stale and still only contain cup1.
+        refreshFailingStore.armRefreshFailures(2)
+        XCTAssertNil(viewModel.recordTap())
+        XCTAssertEqual(viewModel.errorMessage, "未能保存这一杯，请重试")
+        XCTAssertEqual(viewModel.logs.map(\.id), [first.log.id], "Display logs are still stale after both fetches fail")
+        XCTAssertFalse(viewModel.canUndoLatestTap, "Undo must be disabled while a pending tap identity exists")
+        XCTAssertNil(viewModel.undoLastTap(), "Undo must not run against stale logs while a tap is pending")
+
+        let afterFailedRefresh = try underlyingStore.fetchQuickCoffeeLogs()
+        XCTAssertEqual(afterFailedRefresh.count, 2)
+        XCTAssertEqual(
+            afterFailedRefresh.first(where: { $0.id == first.log.id })?.state,
+            .confirmed,
+            "The stale cup1 must remain confirmed; a pending cup2 must not cause undo of cup1"
+        )
+        XCTAssertEqual(
+            QuickCoffeeSummary.snapshot(on: day, logs: afterFailedRefresh, entries: [], localResults: []).totalCups,
+            2
+        )
+
+        // Retrying replays the same pending operation identity: same durable cup2, no duplicate.
+        let recovered = try XCTUnwrap(viewModel.recordTap())
+        XCTAssertTrue(recovered.wasDeduplicated)
+        XCTAssertEqual(try underlyingStore.fetchQuickCoffeeLogs().count, 2)
+        XCTAssertEqual(viewModel.logs.count, 2)
+        XCTAssertNil(viewModel.errorMessage)
+        XCTAssertTrue(viewModel.canUndoLatestTap)
+        let undone = try XCTUnwrap(viewModel.undoLastTap())
+        XCTAssertEqual(undone.id, recovered.log.id, "Undo after recovery targets cup2, never cup1")
+        XCTAssertEqual(undone.state, .undone)
+        XCTAssertEqual(
+            try underlyingStore.fetchQuickCoffeeLogs().first(where: { $0.id == first.log.id })?.state,
+            .confirmed
+        )
+
+        // If only the in-action refresh fails, the catch-path reload can refresh display logs, but
+        // undo still waits for the pending identity to be resolved by retry.
+        refreshFailingStore.armRefreshFailures(1)
+        XCTAssertNil(viewModel.recordTap())
+        XCTAssertEqual(viewModel.logs.count, 3, "Catch-path reload brought the durable cup3 into display logs")
+        XCTAssertFalse(viewModel.canUndoLatestTap)
+        XCTAssertNil(viewModel.undoLastTap())
+        let confirmedBeforeRetry = try underlyingStore.fetchQuickCoffeeLogs().filter { $0.state == .confirmed }
+        XCTAssertEqual(confirmedBeforeRetry.count, 2, "cup1 and cup3 stay confirmed while undo is suppressed")
+        let recoveredThird = try XCTUnwrap(viewModel.recordTap())
+        XCTAssertTrue(recoveredThird.wasDeduplicated)
+        XCTAssertEqual(viewModel.logs.count, 3)
+        XCTAssertTrue(viewModel.canUndoLatestTap)
+        let undoneThird = try XCTUnwrap(viewModel.undoLastTap())
+        XCTAssertEqual(undoneThird.id, recoveredThird.log.id)
+        XCTAssertEqual(
+            try underlyingStore.fetchQuickCoffeeLogs().filter { $0.state == .confirmed }.count,
+            1,
+            "Only cup1 stays confirmed on disk after undoing cup3"
+        )
+    }
+
+    /// C2: without relaunching, a local-midnight rollover publishes a new day, resets the card's
+    /// today count/undo state to the new day, and keeps the previous day's cup on its own day.
+    @MainActor
+    func testC2_InSessionLocalMidnightRefreshMovesTodayWithoutRelaunch() throws {
+        let tz = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let day1 = EventCalendarDay(year: 2026, month: 12, day: 26)
+        let day2 = EventCalendarDay(year: 2026, month: 12, day: 27)
+        let clock = QuickCoffeeTestClock(
+            date: try quickCoffeeDate(2026, 12, 26, 23, 59, timeZone: tz),
+            timeZone: tz
+        )
+        let store = try SQLiteTimelineStore(storageURL: makeStoreURL("c2.sqlite"), clock: clock)
+        let viewModel = QuickCoffeeViewModel(store: store, clock: clock)
+        XCTAssertTrue(viewModel.loadLogs())
+        XCTAssertEqual(viewModel.today, day1)
+
+        let first = try XCTUnwrap(viewModel.recordTap())
+        XCTAssertEqual(first.log.occurredDay, day1)
+        XCTAssertEqual(
+            QuickCoffeeSummary.snapshot(on: viewModel.today, logs: viewModel.logs, entries: [], localResults: []).totalCups,
+            1
+        )
+
+        let observationChanges = QuickCoffeeObservationProbe()
+        withObservationTracking {
+            _ = viewModel.today
+        } onChange: {
+            observationChanges.increment()
+        }
+
+        // Same local day: refreshing publishes nothing.
+        XCTAssertFalse(viewModel.refreshToday())
+
+        // Local midnight passes while the app stays running; the foreground/midnight refresh runs.
+        clock.set(date: try quickCoffeeDate(2026, 12, 27, 0, 1, timeZone: tz))
+        XCTAssertTrue(viewModel.refreshToday(), "Local midnight must move today without relaunch")
+        XCTAssertEqual(observationChanges.count, 1, "SwiftUI observation must be notified of the day rollover")
+        XCTAssertEqual(viewModel.today, day2)
+        XCTAssertFalse(viewModel.refreshToday(), "A second refresh on the same local day is a no-op")
+        XCTAssertNil(viewModel.latestTodayLog)
+        XCTAssertFalse(viewModel.canUndoLatestTap)
+        XCTAssertEqual(
+            QuickCoffeeSummary.snapshot(on: viewModel.today, logs: viewModel.logs, entries: [], localResults: []).totalCups,
+            0,
+            "Today's count resets to zero on the new local day without relaunching"
+        )
+
+        let second = try XCTUnwrap(viewModel.recordTap())
+        XCTAssertEqual(second.log.occurredDay, day2)
+        XCTAssertEqual(
+            QuickCoffeeSummary.snapshot(on: day2, logs: viewModel.logs, entries: [], localResults: []).totalCups,
+            1
+        )
+        XCTAssertEqual(
+            QuickCoffeeSummary.snapshot(on: day1, logs: viewModel.logs, entries: [], localResults: []).totalCups,
+            1,
+            "The previous day keeps its own cup"
+        )
+        // Undo right after midnight targets only the new day's cup.
+        let undone = try XCTUnwrap(viewModel.undoLastTap())
+        XCTAssertEqual(undone.id, second.log.id)
+        XCTAssertEqual(
+            QuickCoffeeSummary.snapshot(on: day2, logs: viewModel.logs, entries: [], localResults: []).totalCups,
+            0
+        )
+        XCTAssertEqual(
+            QuickCoffeeSummary.snapshot(on: day1, logs: viewModel.logs, entries: [], localResults: []).totalCups,
             1
         )
     }
@@ -625,19 +792,19 @@ final class QuickCoffeeTests: XCTestCase {
         var logs = try store.fetchQuickCoffeeLogs()
         XCTAssertEqual(logs.map(\.occurredDay), [day1, day1, day2])
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day1, logs: logs, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: day1, logs: logs, entries: [], localResults: []).totalCups,
             2
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day2, logs: logs, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: day2, logs: logs, entries: [], localResults: []).totalCups,
             1
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.doseSummaryText(on: day1, logs: logs, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: day1, logs: logs, entries: [], localResults: []).doseSummaryText,
             "已记录剂量 95 毫克 · 其余 1 杯未知"
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.doseSummaryText(on: day2, logs: logs, entries: [], localResults: []),
+            QuickCoffeeSummary.snapshot(on: day2, logs: logs, entries: [], localResults: []).doseSummaryText,
             "剂量未知"
         )
 
@@ -646,21 +813,21 @@ final class QuickCoffeeTests: XCTestCase {
         XCTAssertEqual(undoneThird.id, third.log.id)
         XCTAssertEqual(undoneThird.state, .undone)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(
+            QuickCoffeeSummary.snapshot(
                 on: day2,
                 logs: try store.fetchQuickCoffeeLogs(),
                 entries: [],
                 localResults: []
-            ),
+            ).totalCups,
             0
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(
+            QuickCoffeeSummary.snapshot(
                 on: day1,
                 logs: try store.fetchQuickCoffeeLogs(),
                 entries: [],
                 localResults: []
-            ),
+            ).totalCups,
             2
         )
 
@@ -702,30 +869,30 @@ final class QuickCoffeeTests: XCTestCase {
         var localResults = try store.fetchAllLocalResults()
         logs = try store.fetchQuickCoffeeLogs()
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day1, logs: logs, entries: entries, localResults: localResults),
+            QuickCoffeeSummary.snapshot(on: day1, logs: logs, entries: entries, localResults: localResults).totalCups,
             2,
             "Unconfirmed manual suggestion must not count"
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day2, logs: logs, entries: entries, localResults: localResults),
+            QuickCoffeeSummary.snapshot(on: day2, logs: logs, entries: entries, localResults: localResults).totalCups,
             3,
             "One quick cup plus two confirmed manual cups"
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.doseSummaryText(on: day2, logs: logs, entries: entries, localResults: localResults),
+            QuickCoffeeSummary.snapshot(on: day2, logs: logs, entries: entries, localResults: localResults).doseSummaryText,
             "已记录剂量 200 毫克 · 其余 2 杯未知"
         )
-        let day2Details = QuickCoffeeSummary.detailItems(
+        let day2Details = QuickCoffeeSummary.snapshot(
             on: day2,
             logs: logs,
             entries: entries,
             localResults: localResults
-        )
+        ).detailItems
         XCTAssertEqual(day2Details.count, 2)
         XCTAssertEqual(day2Details.reduce(0) { $0 + $1.cups }, 3)
-        XCTAssertEqual(day2Details.first(where: { $0.title == "一点记" })?.doseText, "200 毫克")
-        XCTAssertEqual(day2Details.first(where: { $0.title == "来自记录" })?.cups, 2)
-        XCTAssertEqual(day2Details.first(where: { $0.title == "来自记录" })?.doseText, "未知")
+        XCTAssertEqual(day2Details.first(where: { $0.source == .quickTap })?.doseText, "200 毫克")
+        XCTAssertEqual(day2Details.first(where: { $0.source == .manualEntry })?.cups, 2)
+        XCTAssertEqual(day2Details.first(where: { $0.source == .manualEntry })?.doseText, "未知")
 
         // Per-id undo of the explicit day1 dose returns day1 to one unknown cup.
         let undoneSecond = try XCTUnwrap(viewModel.undoQuickCoffee(id: second.log.id))
@@ -733,11 +900,11 @@ final class QuickCoffeeTests: XCTestCase {
         logs = try store.fetchQuickCoffeeLogs()
         XCTAssertEqual(logs.first(where: { $0.id == first.log.id })?.state, .confirmed)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day1, logs: logs, entries: entries, localResults: localResults),
+            QuickCoffeeSummary.snapshot(on: day1, logs: logs, entries: entries, localResults: localResults).totalCups,
             1
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.doseSummaryText(on: day1, logs: logs, entries: entries, localResults: localResults),
+            QuickCoffeeSummary.snapshot(on: day1, logs: logs, entries: entries, localResults: localResults).doseSummaryText,
             "剂量未知"
         )
 
@@ -750,15 +917,15 @@ final class QuickCoffeeTests: XCTestCase {
         XCTAssertEqual(restartedLogs.filter { $0.occurredDay == day1 && $0.state == .confirmed }.count, 1)
         XCTAssertEqual(restartedLogs.filter { $0.occurredDay == day2 && $0.state == .confirmed }.count, 1)
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day1, logs: restartedLogs, entries: entries, localResults: localResults),
+            QuickCoffeeSummary.snapshot(on: day1, logs: restartedLogs, entries: entries, localResults: localResults).totalCups,
             1
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day2, logs: restartedLogs, entries: entries, localResults: localResults),
+            QuickCoffeeSummary.snapshot(on: day2, logs: restartedLogs, entries: entries, localResults: localResults).totalCups,
             3
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.detailItems(on: day2, logs: restartedLogs, entries: entries, localResults: localResults).count,
+            QuickCoffeeSummary.snapshot(on: day2, logs: restartedLogs, entries: entries, localResults: localResults).detailItems.count,
             2
         )
 
@@ -766,6 +933,7 @@ final class QuickCoffeeTests: XCTestCase {
         let restartedViewModel = QuickCoffeeViewModel(store: restartedStore, clock: clock)
         XCTAssertTrue(restartedViewModel.loadLogs())
         clock.set(date: try quickCoffeeDate(2026, 3, 1, 23, 30, timeZone: tz))
+        XCTAssertTrue(restartedViewModel.refreshToday(), "In-session day change must be republished before targeting day1")
         XCTAssertEqual(restartedViewModel.today, day1)
         XCTAssertEqual(restartedViewModel.latestTodayLog?.id, second.log.id)
         let day1NewTap = try XCTUnwrap(restartedViewModel.recordTap())
@@ -779,11 +947,11 @@ final class QuickCoffeeTests: XCTestCase {
         entries = try restartedStore.fetchEntries()
         localResults = try restartedStore.fetchAllLocalResults()
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day1, logs: finalLogs, entries: entries, localResults: localResults),
+            QuickCoffeeSummary.snapshot(on: day1, logs: finalLogs, entries: entries, localResults: localResults).totalCups,
             1
         )
         XCTAssertEqual(
-            QuickCoffeeSummary.confirmedCupCount(on: day2, logs: finalLogs, entries: entries, localResults: localResults),
+            QuickCoffeeSummary.snapshot(on: day2, logs: finalLogs, entries: entries, localResults: localResults).totalCups,
             3
         )
     }
@@ -802,49 +970,11 @@ final class QuickCoffeeTests: XCTestCase {
         let eventId = UUID().uuidString
         let versionId = UUID().uuidString
         let receiptId = UUID().uuidString
-        let legacySQL = """
-            PRAGMA journal_mode = WAL;
-            CREATE TABLE captures (
-                id TEXT PRIMARY KEY NOT NULL,
-                request_id TEXT NOT NULL UNIQUE,
-                raw_text TEXT NOT NULL,
-                occurred_at_ms INTEGER,
-                original_tz_id TEXT NOT NULL,
-                original_utc_offset_s INTEGER NOT NULL,
-                received_at_ms INTEGER NOT NULL
-            );
-            CREATE TABLE events (
-                id TEXT PRIMARY KEY NOT NULL,
-                capture_id TEXT NOT NULL REFERENCES captures(id),
-                summary TEXT NOT NULL,
-                occurred_at_ms INTEGER,
-                original_tz_id TEXT NOT NULL,
-                original_utc_offset_s INTEGER NOT NULL,
-                received_at_ms INTEGER NOT NULL,
-                seq INTEGER NOT NULL,
-                current_version INTEGER NOT NULL DEFAULT 1
-            );
-            CREATE TABLE receipts (
-                id TEXT PRIMARY KEY NOT NULL,
-                capture_id TEXT NOT NULL REFERENCES captures(id),
-                event_id TEXT NOT NULL REFERENCES events(id),
-                request_id TEXT NOT NULL,
-                status TEXT NOT NULL,
-                saved_at_ms INTEGER NOT NULL
-            );
-            CREATE TABLE event_versions (
-                id TEXT PRIMARY KEY NOT NULL,
-                event_id TEXT NOT NULL REFERENCES events(id),
-                version_number INTEGER NOT NULL,
-                occurred_at_ms INTEGER,
-                original_tz_id TEXT NOT NULL,
-                original_utc_offset_s INTEGER NOT NULL,
-                date_precision TEXT NOT NULL,
-                occurred_day TEXT,
-                created_at_ms INTEGER NOT NULL,
-                UNIQUE(event_id, version_number)
-            );
-            CREATE INDEX idx_event_versions_event ON event_versions(event_id, version_number);
+        let legacySQL = legacyDiskSchemaSQL(
+            nullableOccurredAt: true,
+            includesSpaceTables: false,
+            includesVersionHistory: true
+        ) + """
             INSERT INTO captures (id, request_id, raw_text, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms)
             VALUES ('\(captureId)', 'legacy-capture', '旧档案原文', \(baseMs), 'Asia/Shanghai', 28800, \(baseMs));
             INSERT INTO events (id, capture_id, summary, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms, seq, current_version)

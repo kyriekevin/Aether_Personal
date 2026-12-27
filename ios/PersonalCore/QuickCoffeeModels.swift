@@ -73,28 +73,46 @@ public struct QuickCoffeeRecordReceipt: Sendable, Equatable {
     }
 }
 
+/// Domain source of one confirmed coffee row, with its user-facing title. Callers and tests
+/// discriminate by source rather than matching on localized display text.
+public enum QuickCoffeeDetailSource: String, Sendable, Equatable {
+    case quickTap
+    case manualEntry
+
+    public var title: String {
+        switch self {
+        case .quickTap:
+            return "一点记"
+        case .manualEntry:
+            return "来自记录"
+        }
+    }
+}
+
 /// One row in the expanded today detail. Quick taps and confirmed coffee from manual notes are
 /// listed separately so each source is counted once and mg is only shown when explicitly given.
 public struct QuickCoffeeDetailItem: Identifiable, Sendable, Equatable {
     public let id: String
-    public let title: String
+    public let source: QuickCoffeeDetailSource
     public let timeText: String
     public let cups: Int
     public let doseText: String
 
     public init(
         id: String,
-        title: String,
+        source: QuickCoffeeDetailSource,
         timeText: String,
         cups: Int,
         doseText: String
     ) {
         self.id = id
-        self.title = title
+        self.source = source
         self.timeText = timeText
         self.cups = cups
         self.doseText = doseText
     }
+
+    public var title: String { source.title }
 
     public var summaryText: String {
         "\(title) \(timeText) · \(cups) 杯 · 剂量 \(doseText)"
@@ -109,100 +127,90 @@ public protocol QuickCoffeeStore: Sendable {
     func fetchQuickCoffeeLogs() throws -> [QuickCoffeeLog]
 }
 
-/// Derived counts and detail over quick taps and the existing local-result coffee entries.
-/// Counts always include only confirmed cups on the requested occurrence local day.
-public enum QuickCoffeeSummary {
-    /// Confirmed quick cups on `day`.
-    public static func quickCupCount(on day: EventCalendarDay, logs: [QuickCoffeeLog]) -> Int {
-        logs.filter { $0.state == .confirmed && $0.occurredDay == day }.count
-    }
+/// Immutable per-day input derived once from logs, entries and local results. Every count, dose
+/// summary and detail row reads from this single snapshot so the AC3 counting rule (confirmed
+/// quick cups on `day` plus each confirmed manual-entry coffee once) lives in one place.
+public struct QuickCoffeeSnapshot: Sendable, Equatable {
+    public let day: EventCalendarDay
+    public let confirmedQuickLogs: [QuickCoffeeLog]
+    public let quickCupCount: Int
+    public let manualCupCount: Int
+    public let totalCups: Int
+    public let doseSummaryText: String
+    public let detailItems: [QuickCoffeeDetailItem]
 
-    /// Confirmed coffee cups that belong to a manual entry whose occurrence local day is `day`.
-    /// Each confirmed local-result coffee row is counted exactly once.
-    public static func manualCoffeeCupCount(
-        on day: EventCalendarDay,
+    public init(
+        day: EventCalendarDay,
+        logs: [QuickCoffeeLog],
         entries: [TimelineEntry],
         localResults: [LocalResult]
-    ) -> Int {
+    ) {
+        let confirmedLogs = logs.filter { $0.state == .confirmed && $0.occurredDay == day }
         let entriesById = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return localResults.reduce(0) { total, result in
+        var manualItems: [QuickCoffeeDetailItem] = []
+        for result in localResults {
             guard result.state == .confirmed,
                   case .coffee(let cups) = result.kind,
                   let entry = entriesById[result.entryId],
                   entry.eventDay == day else {
-                return total
+                continue
             }
-            return total + cups
+            manualItems.append(
+                QuickCoffeeDetailItem(
+                    id: "manual-\(result.id.uuidString)",
+                    source: .manualEntry,
+                    timeText: entry.rowTimeText,
+                    cups: cups,
+                    doseText: "未知"
+                )
+            )
         }
-    }
-
-    /// Today's total confirmed cups: quick taps plus confirmed manual-entry coffee, each once.
-    public static func confirmedCupCount(
-        on day: EventCalendarDay,
-        logs: [QuickCoffeeLog],
-        entries: [TimelineEntry],
-        localResults: [LocalResult]
-    ) -> Int {
-        quickCupCount(on: day, logs: logs)
-            + manualCoffeeCupCount(on: day, entries: entries, localResults: localResults)
-    }
-
-    /// Summary line for explicitly recorded caffeine. Never invents milligrams for unknown cups.
-    public static func doseSummaryText(
-        on day: EventCalendarDay,
-        logs: [QuickCoffeeLog],
-        entries: [TimelineEntry],
-        localResults: [LocalResult]
-    ) -> String {
-        let confirmedLogs = logs.filter { $0.state == .confirmed && $0.occurredDay == day }
-        let manualCups = manualCoffeeCupCount(on: day, entries: entries, localResults: localResults)
-        let totalCups = confirmedLogs.count + manualCups
-        guard totalCups > 0 else { return "尚无剂量记录" }
-        let explicitMg = confirmedLogs.compactMap(\.caffeineMg).reduce(0, +)
-        let unknownCups = confirmedLogs.filter { $0.caffeineMg == nil }.count + manualCups
-        if explicitMg <= 0 {
-            return "剂量未知"
-        }
-        if unknownCups == 0 {
-            return "已记录剂量 \(explicitMg) 毫克"
-        }
-        return "已记录剂量 \(explicitMg) 毫克 · 其余 \(unknownCups) 杯未知"
-    }
-
-    /// Expanded detail rows for confirmed cups on `day` (quick taps and manual-entry coffee).
-    /// Undone quick taps and suggested/undone manual coffee are excluded; manual coffee never
-    /// invents a dose.
-    public static func detailItems(
-        on day: EventCalendarDay,
-        logs: [QuickCoffeeLog],
-        entries: [TimelineEntry],
-        localResults: [LocalResult]
-    ) -> [QuickCoffeeDetailItem] {
-        let quickItems = logs.filter { $0.state == .confirmed && $0.occurredDay == day }.map { log in
+        let quickItems = confirmedLogs.map { log in
             QuickCoffeeDetailItem(
                 id: log.id.uuidString,
-                title: "一点记",
+                source: .quickTap,
                 timeText: log.occurredTimeText,
                 cups: 1,
                 doseText: log.doseText
             )
         }
-        let entriesById = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let manualItems = localResults.compactMap { result -> QuickCoffeeDetailItem? in
-            guard result.state == .confirmed,
-                  case .coffee(let cups) = result.kind,
-                  let entry = entriesById[result.entryId],
-                  entry.eventDay == day else {
-                return nil
+        let manualCups = manualItems.reduce(0) { $0 + $1.cups }
+        let total = confirmedLogs.count + manualCups
+
+        let doseText: String
+        if total == 0 {
+            doseText = "尚无剂量记录"
+        } else {
+            let explicitMg = confirmedLogs.compactMap(\.caffeineMg).reduce(0, +)
+            let unknownCups = confirmedLogs.filter { $0.caffeineMg == nil }.count + manualCups
+            if explicitMg <= 0 {
+                doseText = "剂量未知"
+            } else if unknownCups == 0 {
+                doseText = "已记录剂量 \(explicitMg) 毫克"
+            } else {
+                doseText = "已记录剂量 \(explicitMg) 毫克 · 其余 \(unknownCups) 杯未知"
             }
-            return QuickCoffeeDetailItem(
-                id: "manual-\(result.id.uuidString)",
-                title: "来自记录",
-                timeText: entry.rowTimeText,
-                cups: cups,
-                doseText: "未知"
-            )
         }
-        return quickItems + manualItems
+
+        self.day = day
+        self.confirmedQuickLogs = confirmedLogs
+        self.quickCupCount = confirmedLogs.count
+        self.manualCupCount = manualCups
+        self.totalCups = total
+        self.doseSummaryText = doseText
+        self.detailItems = quickItems + manualItems
+    }
+}
+
+/// Entry point for the shared per-day snapshot used by the timeline card, tap/undo action
+/// announcements and tests.
+public enum QuickCoffeeSummary {
+    public static func snapshot(
+        on day: EventCalendarDay,
+        logs: [QuickCoffeeLog],
+        entries: [TimelineEntry],
+        localResults: [LocalResult]
+    ) -> QuickCoffeeSnapshot {
+        QuickCoffeeSnapshot(day: day, logs: logs, entries: entries, localResults: localResults)
     }
 }

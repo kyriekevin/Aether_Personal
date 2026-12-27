@@ -11,10 +11,16 @@ public final class QuickCoffeeViewModel {
     public private(set) var storageErrorMessage: String?
     public private(set) var lastReceipt: QuickCoffeeRecordReceipt?
 
+    /// Published local day used by the card and undo targeting. Reading `today` observes this
+    /// stored value so a rollover refresh triggers a SwiftUI re-render.
+    private var observedToday: EventCalendarDay
+
     private var store: (any QuickCoffeeStore)?
     private let storeFactory: (@Sendable () throws -> any QuickCoffeeStore)?
     private let clock: any TimelineClock
     private var pendingRecordRequestId: String?
+
+    private static let storeUnavailableMessage = "无法打开本机档案，请重试"
 
     private init(
         store: (any QuickCoffeeStore)?,
@@ -24,6 +30,7 @@ public final class QuickCoffeeViewModel {
         self.store = store
         self.storeFactory = storeFactory
         self.clock = clock
+        self.observedToday = EventCalendarDay(date: clock.now(), timeZone: clock.currentTimeZone())
     }
 
     public convenience init(store: any QuickCoffeeStore, clock: any TimelineClock = SystemTimelineClock()) {
@@ -37,31 +44,60 @@ public final class QuickCoffeeViewModel {
         self.init(store: nil, storeFactory: storeFactory, clock: clock)
     }
 
-    public var today: EventCalendarDay {
-        EventCalendarDay(date: clock.now(), timeZone: clock.currentTimeZone())
+    /// Today's occurrence day. Reads the observed stored day so a midnight/foreground refresh
+    /// invalidates SwiftUI views depending on it.
+    public var today: EventCalendarDay { observedToday }
+
+    /// Republishes `today` from the injected clock. Called on foreground/scene activation and at
+    /// the next local midnight while active; returns true when the local day changed.
+    @discardableResult
+    public func refreshToday() -> Bool {
+        let current = EventCalendarDay(date: clock.now(), timeZone: clock.currentTimeZone())
+        guard current != observedToday else { return false }
+        observedToday = current
+        return true
     }
 
-    /// Most recently created log (by creation order).
-    public var latestLog: QuickCoffeeLog? { logs.last }
+    /// Sleeps until the next local midnight and refreshes `today`, repeating while the task stays
+    /// active. Cancelled by SwiftUI when the scene leaves the active state.
+    public func runMidnightRefreshLoop() async {
+        while !Task.isCancelled {
+            let now = clock.now()
+            let timeZone = clock.currentTimeZone()
+            guard let nextMidnight = Self.nextLocalMidnight(after: now, timeZone: timeZone) else { return }
+            let interval = nextMidnight.timeIntervalSince(now)
+            guard interval > 0 else { return }
+            try? await Task.sleep(for: .seconds(interval))
+            if Task.isCancelled { return }
+            refreshToday()
+        }
+    }
+
+    private static func nextLocalMidnight(after date: Date, timeZone: TimeZone) -> Date? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let startOfDay = calendar.startOfDay(for: date)
+        return calendar.date(byAdding: .day, value: 1, to: startOfDay)
+    }
 
     /// Most recent log created on `day`, used for today's immediate receipt row.
-    public func latestLog(on day: EventCalendarDay) -> QuickCoffeeLog? {
+    private func latestLog(on day: EventCalendarDay) -> QuickCoffeeLog? {
         logs.last { $0.occurredDay == day }
     }
 
     public var latestTodayLog: QuickCoffeeLog? { latestLog(on: today) }
 
+    /// True only when today's latest tap is confirmed and no pending tap identity is unresolved.
+    /// While a committed tap awaits its receipt refresh/retry, undo stays suppressed so it can
+    /// never target a stale earlier cup.
     public var canUndoLatestTap: Bool {
-        latestTodayLog?.state == .confirmed
-    }
-
-    public func clearError() {
-        errorMessage = nil
+        pendingRecordRequestId == nil && latestTodayLog?.state == .confirmed
     }
 
     @discardableResult
     public func loadLogs() -> Bool {
-        guard let activeStore = ensureStore(failureMessage: "无法打开本机档案，请重试") else {
+        refreshToday()
+        guard let activeStore = ensureStore() else {
             return false
         }
         do {
@@ -78,66 +114,57 @@ public final class QuickCoffeeViewModel {
     /// retry of the same operation; ordinary taps generate a fresh identity per gesture.
     @discardableResult
     public func recordTap(requestId: String? = nil, caffeineMg: Int? = nil) -> QuickCoffeeRecordReceipt? {
+        refreshToday()
         let explicitRequestId = requestId != nil
         let resolvedRequestId = requestId ?? pendingRecordRequestId ?? UUID().uuidString
-        guard let activeStore = ensureStore(failureMessage: "无法打开本机档案，请重试") else {
-            errorMessage = "无法打开本机档案，请重试"
-            return nil
-        }
-        do {
+        return withStore(
+            failureMessage: "未能保存这一杯，请重试",
+            onFailure: { _ in
+                if !explicitRequestId {
+                    self.pendingRecordRequestId = resolvedRequestId
+                }
+                // The commit may have succeeded before the refresh failed: try to reload so the
+                // display catches up, and keep undo suppressed through the pending identity.
+                if let activeStore = self.store, let refreshed = try? activeStore.fetchQuickCoffeeLogs() {
+                    self.logs = refreshed
+                }
+            }
+        ) { activeStore in
             let receipt = try activeStore.recordQuickCoffee(requestId: resolvedRequestId, caffeineMg: caffeineMg)
             logs = try activeStore.fetchQuickCoffeeLogs()
             lastReceipt = receipt
             pendingRecordRequestId = nil
             errorMessage = nil
             return receipt
-        } catch {
-            if !explicitRequestId {
-                pendingRecordRequestId = resolvedRequestId
-            }
-            errorMessage = Self.errorText(for: error, fallback: "未能保存这一杯，请重试")
-            return nil
         }
     }
 
     /// Immediately undoes the most recent tap of today's occurrence day. A day with no tap has
     /// nothing to undo, and repeating undo on an already undone latest tap converges to the same
-    /// state without removing an earlier cup.
+    /// state without removing an earlier cup. Suppressed while a pending tap identity is unresolved.
     @discardableResult
     public func undoLastTap() -> QuickCoffeeLog? {
-        guard let activeStore = ensureStore(failureMessage: "无法打开本机档案，请重试") else {
-            errorMessage = "无法打开本机档案，请重试"
-            return nil
-        }
-        guard let latestToday = latestTodayLog else {
-            return nil
-        }
-        do {
+        refreshToday()
+        guard pendingRecordRequestId == nil else { return nil }
+        guard let latestToday = latestTodayLog else { return nil }
+        return withStore(failureMessage: "未能撤回这一杯，请重试") { activeStore in
             let updated = try activeStore.undoQuickCoffee(id: latestToday.id)
             logs = try activeStore.fetchQuickCoffeeLogs()
             errorMessage = nil
             return updated
-        } catch {
-            errorMessage = Self.errorText(for: error, fallback: "未能撤回这一杯，请重试")
-            return nil
         }
     }
 
-    /// Undoes one specific quick coffee log by id (idempotent).
+    /// Undoes one specific quick coffee log by id (idempotent). Public read/mutation API for
+    /// callers and tests that target an explicit cup; the main card only undoes today's latest tap.
     @discardableResult
     public func undoQuickCoffee(id: UUID) -> QuickCoffeeLog? {
-        guard let activeStore = ensureStore(failureMessage: "无法打开本机档案，请重试") else {
-            errorMessage = "无法打开本机档案，请重试"
-            return nil
-        }
-        do {
+        refreshToday()
+        return withStore(failureMessage: "未能撤回这一杯，请重试") { activeStore in
             let updated = try activeStore.undoQuickCoffee(id: id)
             logs = try activeStore.fetchQuickCoffeeLogs()
             errorMessage = nil
             return updated
-        } catch {
-            errorMessage = Self.errorText(for: error, fallback: "未能撤回这一杯，请重试")
-            return nil
         }
     }
 
@@ -152,12 +179,31 @@ public final class QuickCoffeeViewModel {
         }
     }
 
-    private func ensureStore(failureMessage: String) -> (any QuickCoffeeStore)? {
+    /// Shared store-open and error-mapping scaffolding for tap/undo operations.
+    private func withStore<T>(
+        failureMessage: String,
+        onFailure: (Error) -> Void = { _ in },
+        _ operation: (any QuickCoffeeStore) throws -> T
+    ) -> T? {
+        guard let activeStore = ensureStore() else {
+            errorMessage = Self.storeUnavailableMessage
+            return nil
+        }
+        do {
+            return try operation(activeStore)
+        } catch {
+            onFailure(error)
+            errorMessage = Self.errorText(for: error, fallback: failureMessage)
+            return nil
+        }
+    }
+
+    private func ensureStore() -> (any QuickCoffeeStore)? {
         if let existing = store {
             return existing
         }
         guard let storeFactory else {
-            storageErrorMessage = failureMessage
+            storageErrorMessage = Self.storeUnavailableMessage
             return nil
         }
         do {
@@ -165,7 +211,7 @@ public final class QuickCoffeeViewModel {
             store = opened
             return opened
         } catch {
-            storageErrorMessage = failureMessage
+            storageErrorMessage = Self.storeUnavailableMessage
             return nil
         }
     }

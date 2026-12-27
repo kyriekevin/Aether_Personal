@@ -21,7 +21,6 @@ struct TimelineScreen: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
     @State private var isOccurrenceSheetPresented = false
-    @State private var isQuickCoffeeDetailExpanded = false
 
     init(
         viewModel: TimelineViewModel,
@@ -55,7 +54,15 @@ struct TimelineScreen: View {
                         calendarCard
 
                         if let quickCoffeeViewModel {
-                            quickCoffeeCard(viewModel: quickCoffeeViewModel)
+                            QuickCoffeeCardView(
+                                viewModel: quickCoffeeViewModel,
+                                snapshot: viewModel.quickCoffeeSnapshot(
+                                    on: quickCoffeeViewModel.today,
+                                    logs: quickCoffeeViewModel.logs
+                                ),
+                                onTap: { _ = performQuickCoffeeTapAction() },
+                                onUndo: { _ = performQuickCoffeeUndoAction() }
+                            )
                         }
 
                         if viewModel.hasAnyEntries {
@@ -637,204 +644,6 @@ struct TimelineScreen: View {
         )
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("timeline.emptyState")
-    }
-
-    private func quickCoffeeCard(viewModel quickCoffeeViewModel: QuickCoffeeViewModel) -> some View {
-        let day = quickCoffeeViewModel.today
-        let allLocalResults = viewModel.localResultsByEntry.values.flatMap { $0 }
-        let cupCount = QuickCoffeeSummary.confirmedCupCount(
-            on: day,
-            logs: quickCoffeeViewModel.logs,
-            entries: viewModel.entries,
-            localResults: allLocalResults
-        )
-        let doseSummary = QuickCoffeeSummary.doseSummaryText(
-            on: day,
-            logs: quickCoffeeViewModel.logs,
-            entries: viewModel.entries,
-            localResults: allLocalResults
-        )
-        let details = QuickCoffeeSummary.detailItems(
-            on: day,
-            logs: quickCoffeeViewModel.logs,
-            entries: viewModel.entries,
-            localResults: allLocalResults
-        )
-        return VStack(alignment: .leading, spacing: 12) {
-            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
-                Label("咖啡", systemImage: "cup.and.saucer.fill")
-                    .font(.headline)
-                    .fixedSize(horizontal: false, vertical: true)
-            } trailing: {
-                Text("仅存本机")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-
-            Button {
-                performQuickCoffeeTapAction()
-            } label: {
-                Label("记一杯咖啡", systemImage: "plus.circle.fill")
-                    .font(.headline)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .padding(.vertical, 12)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.indigo)
-            .accessibilityIdentifier("timeline.quickCoffee.tapButton")
-            .accessibilityLabel("记一杯咖啡")
-
-            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("今天 \(cupCount) 杯")
-                        .font(.title3.weight(.semibold).monospacedDigit())
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("timeline.quickCoffee.todayCount")
-                    Text(doseSummary)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("timeline.quickCoffee.doseSummary")
-                }
-            } trailing: {
-                Button {
-                    isQuickCoffeeDetailExpanded.toggle()
-                } label: {
-                    Label(
-                        isQuickCoffeeDetailExpanded ? "收起明细" : "展开明细",
-                        systemImage: isQuickCoffeeDetailExpanded ? "chevron.up" : "chevron.down"
-                    )
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.indigo)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("timeline.quickCoffee.detailToggle")
-                .accessibilityLabel(isQuickCoffeeDetailExpanded ? "收起明细" : "展开明细")
-                .accessibilityValue(isQuickCoffeeDetailExpanded ? "已展开" : "已收起")
-            }
-
-            if let errorMessage = quickCoffeeViewModel.errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("timeline.quickCoffee.error")
-            }
-            if let storageError = quickCoffeeViewModel.storageErrorMessage {
-                Label(storageError, systemImage: "externaldrive.badge.exclamationmark")
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("timeline.quickCoffee.storageError")
-            }
-
-            if let latest = quickCoffeeViewModel.latestTodayLog {
-                let receiptText = latest.state == .confirmed
-                    ? "已记 1 杯咖啡，今天共 \(cupCount) 杯"
-                    : "已撤回这一杯，今天共 \(cupCount) 杯"
-                AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
-                    Label(receiptText, systemImage: latest.state == .confirmed ? "checkmark.circle.fill" : "arrow.uturn.backward.circle.fill")
-                        .font(.subheadline.weight(.medium).monospacedDigit())
-                        .foregroundStyle(.indigo)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("timeline.quickCoffee.receipt")
-                } trailing: {
-                    if latest.state == .confirmed {
-                        Button {
-                            performQuickCoffeeUndoAction()
-                        } label: {
-                            Text("撤回这一杯")
-                                .font(.subheadline.weight(.semibold))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(minWidth: 72, minHeight: 44)
-                                .padding(.horizontal, 10)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(.indigo)
-                        .accessibilityIdentifier("timeline.quickCoffee.undo")
-                        .accessibilityLabel("撤回这一杯")
-                    }
-                }
-            }
-
-            if isQuickCoffeeDetailExpanded {
-                Divider()
-                if details.isEmpty {
-                    Text("今天还没有已确认的咖啡")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("timeline.quickCoffee.detailEmpty")
-                } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(details) { item in
-                            Text(item.summaryText)
-                                .font(.subheadline.monospacedDigit())
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityIdentifier("timeline.quickCoffee.detailItem")
-                        }
-                    }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("timeline.quickCoffee.detail")
-                }
-                Text("只计已确认杯数；未填写的剂量显示未知，不会估算。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("timeline.quickCoffee.detailNote")
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("timeline.quickCoffee.card")
-    }
-
-    /// The exact action wired to the one-tap coffee button; also the measured tap for AC5.
-    @MainActor
-    @discardableResult
-    func performQuickCoffeeTapAction() -> QuickCoffeeRecordReceipt? {
-        guard let quickCoffeeViewModel else { return nil }
-        let receipt = quickCoffeeViewModel.recordTap()
-        if let receipt {
-            let day = quickCoffeeViewModel.today
-            let allLocalResults = viewModel.localResultsByEntry.values.flatMap { $0 }
-            let cupCount = QuickCoffeeSummary.confirmedCupCount(
-                on: day,
-                logs: quickCoffeeViewModel.logs,
-                entries: viewModel.entries,
-                localResults: allLocalResults
-            )
-            UIAccessibility.post(notification: .announcement, argument: "已记 1 杯咖啡，今天共 \(cupCount) 杯")
-        } else if let errorMessage = quickCoffeeViewModel.errorMessage {
-            UIAccessibility.post(notification: .announcement, argument: errorMessage)
-        }
-        return receipt
-    }
-
-    /// The exact action wired to the immediate undo button on the latest tap receipt.
-    @MainActor
-    @discardableResult
-    func performQuickCoffeeUndoAction() -> QuickCoffeeLog? {
-        guard let quickCoffeeViewModel else { return nil }
-        let log = quickCoffeeViewModel.undoLastTap()
-        if let log, log.state == .undone {
-            UIAccessibility.post(notification: .announcement, argument: "已撤回这一杯")
-        } else if let errorMessage = quickCoffeeViewModel.errorMessage {
-            UIAccessibility.post(notification: .announcement, argument: errorMessage)
-        }
-        return log
     }
 
     @MainActor
