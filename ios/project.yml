@@ -1,0 +1,104 @@
+name: Personal
+options:
+  bundleIdPrefix: local.personal
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    GENERATE_INFOPLIST_FILE: YES
+targets:
+  PersonalCore:
+    type: framework
+    platform: iOS
+    sources:
+      - path: PersonalCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.personal.core
+        DEFINES_MODULE: YES
+        INSTALL_PATH: "$(LOCAL_LIBRARY_DIR)/Frameworks"
+        SKIP_INSTALL: YES
+  Personal:
+    type: application
+    platform: iOS
+    sources:
+      - path: Personal
+    dependencies:
+      - target: PersonalCore
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.personal.app
+        INFOPLIST_KEY_CFBundleDisplayName: Personal
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: ""
+      configs:
+        Release:
+          ENABLE_TESTABILITY: YES
+  PersonalTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: PersonalTests
+    dependencies:
+      - target: Personal
+      - target: PersonalCore
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.personal.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Personal.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Personal"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+  PersonalPerfTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: PersonalPerfTests
+    dependencies:
+      - target: Personal
+      - target: PersonalCore
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.personal.perftests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Personal.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Personal"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+  PersonalUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: PersonalUITests
+    dependencies:
+      - target: Personal
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.personal.uitests
+        TEST_TARGET_NAME: Personal
+schemes:
+  Personal:
+    build:
+      targets:
+        PersonalCore: all
+        Personal: all
+        PersonalTests: [test]
+        PersonalPerfTests: [test]
+        PersonalUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - PersonalTests
+        - PersonalUITests
+        - PersonalPerfTests
