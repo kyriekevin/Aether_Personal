@@ -1095,6 +1095,36 @@ final class PhotoReviewTests: XCTestCase {
     }
 
     @MainActor
+    func testAC3_ClearedRecommendationCacheLeavesNoCachedPhotoIdentifiersOnDisk() throws {
+        let url = storeURL("residual.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: url, clock: shanghaiClock)
+        let identifier = "PA29-RESIDUAL-CHECK-1234567890/L0/001"
+        try store.savePhotoRecommendation(
+            PhotoRecommendation(
+                day: day26,
+                photoLocalIdentifier: identifier,
+                reason: .timeNearest,
+                source: .userReplaced
+            )
+        )
+        XCTAssertEqual(try store.fetchPhotoRecommendations().count, 1)
+
+        try store.clearPhotoRecommendationCache()
+        XCTAssertTrue(try store.fetchPhotoRecommendations().isEmpty)
+
+        let needle = Data("PA29-RESIDUAL-CHECK-1234567890".utf8)
+        for suffix in ["", "-wal", "-shm"] {
+            let fileURL = URL(fileURLWithPath: url.path + suffix)
+            if let data = try? Data(contentsOf: fileURL) {
+                XCTAssertNil(
+                    data.range(of: needle),
+                    "Cleared cached photo identifier must not remain in \(fileURL.lastPathComponent)"
+                )
+            }
+        }
+    }
+
+    @MainActor
     func testAC3_DeniedAuthorizationRequestClearsExistingCacheAndKeepsTextCards() async throws {
         let store = try SQLiteTimelineStore(storageURL: storeURL(), clock: shanghaiClock)
         try seedTimelineEntries(store)

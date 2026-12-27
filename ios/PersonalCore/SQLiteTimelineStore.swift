@@ -1848,6 +1848,22 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try withTransaction {
             try runStatement("DELETE FROM photo_recommendations;", bind: { _ in })
         }
+        // `secure_delete` zeroes deleted pages in the main database, but old page images can remain
+        // in the WAL until checkpointed. Truncate the WAL so revoked identifiers/reasons do not
+        // linger on disk (AC3).
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA wal_checkpoint(TRUNCATE);", -1, &stmt, nil) == SQLITE_OK,
+              let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        if sqlite3_column_int(stmt, 0) != 0 {
+            throw TimelineStoreError.diskWriteFailed("WAL checkpoint busy while clearing photo cache")
+        }
     }
 
     public static func makeSummary(from rawText: String) -> String {
