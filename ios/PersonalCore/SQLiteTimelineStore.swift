@@ -145,6 +145,53 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             CREATE INDEX IF NOT EXISTS idx_space_search_source ON space_search_index(source_id);
         """)
         try migrateEventVersionsIfNeeded()
+        try createLocalResultTablesIfNeeded()
+    }
+
+    /// Local result tables are additive: databases created by PA-01/PA-03/PA-04 gain empty tables on
+    /// open without touching existing captures, events, versions, receipts or space sources.
+    private func createLocalResultTablesIfNeeded() throws {
+        try exec("""
+            CREATE TABLE IF NOT EXISTS local_results (
+                id TEXT PRIMARY KEY NOT NULL,
+                entry_id TEXT NOT NULL REFERENCES events(id),
+                add_request_id TEXT NOT NULL,
+                source_version_number INTEGER NOT NULL,
+                category TEXT NOT NULL,
+                value_cents INTEGER,
+                cups INTEGER,
+                promise_text TEXT,
+                state TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                seq INTEGER NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                CHECK (
+                    (category = 'expense_candidate' AND value_cents IS NOT NULL AND value_cents > 0 AND cups IS NULL AND promise_text IS NULL) OR
+                    (category = 'coffee' AND cups IS NOT NULL AND cups > 0 AND value_cents IS NULL AND promise_text IS NULL) OR
+                    (category = 'promise' AND promise_text IS NOT NULL AND length(trim(promise_text)) > 0 AND value_cents IS NULL AND cups IS NULL)
+                ),
+                CHECK (state IN ('suggested', 'confirmed', 'undone')),
+                CHECK (revision >= 1),
+                CHECK (source_version_number >= 1)
+            );
+            CREATE INDEX IF NOT EXISTS idx_local_results_entry ON local_results(entry_id, seq);
+            CREATE INDEX IF NOT EXISTS idx_local_results_add_request ON local_results(add_request_id);
+            CREATE TABLE IF NOT EXISTS local_result_receipts (
+                id TEXT PRIMARY KEY NOT NULL,
+                entry_id TEXT NOT NULL REFERENCES events(id),
+                request_id TEXT NOT NULL UNIQUE,
+                confirmed_at_ms INTEGER NOT NULL,
+                confirmed_count INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_local_result_receipts_entry ON local_result_receipts(entry_id, confirmed_at_ms DESC);
+            CREATE TABLE IF NOT EXISTS local_result_receipt_items (
+                receipt_id TEXT NOT NULL REFERENCES local_result_receipts(id),
+                result_id TEXT NOT NULL REFERENCES local_results(id),
+                seq INTEGER NOT NULL,
+                PRIMARY KEY (receipt_id, result_id)
+            );
+            """)
     }
 
     /// PA-01/PA-03 databases already contain `events` rows without `current_version` or version history.
@@ -502,6 +549,547 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             }
             return updated
         }
+    }
+
+    private func validateLocalResultKind(_ kind: LocalResultKind) throws -> LocalResultKind {
+        switch kind {
+        case .expenseCandidate(let amountCents):
+            guard amountCents > 0 else {
+                throw TimelineStoreError.invalidLocalResult("金额必须大于 0")
+            }
+            return kind
+        case .coffee(let cups):
+            guard cups > 0 else {
+                throw TimelineStoreError.invalidLocalResult("杯数必须大于 0")
+            }
+            return kind
+        case .promise(let text):
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                throw TimelineStoreError.invalidLocalResult("承诺内容不能为空")
+            }
+            return .promise(text: trimmed)
+        }
+    }
+
+    public func addLocalResults(entryId: UUID, drafts: [LocalResultDraft], requestId: String) throws -> LocalResultsAddReceipt {
+        guard !drafts.isEmpty else {
+            throw TimelineStoreError.emptyLocalResultBatch
+        }
+        var normalizedKinds: [LocalResultKind] = []
+        var seenCategories = Set<LocalResultCategory>()
+        for draft in drafts {
+            let normalized = try validateLocalResultKind(draft.kind)
+            guard seenCategories.insert(normalized.category).inserted else {
+                throw TimelineStoreError.invalidLocalResult("同一批不能重复添加同类结果")
+            }
+            normalizedKinds.append(normalized)
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+        return try withTransaction {
+            if let existing = try localResultsByAddRequestLocked(requestId: requestId) {
+                return LocalResultsAddReceipt(results: existing, wasDeduplicated: true)
+            }
+            guard let entry = try currentEntryLocked(id: entryId) else {
+                throw TimelineStoreError.entryNotFound
+            }
+            let now = clock.now()
+            let nowMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+            var nextSeq = try queryNextLocalResultSequenceLocked()
+            var created: [LocalResult] = []
+            created.reserveCapacity(normalizedKinds.count)
+            for kind in normalizedKinds {
+                let id = UUID()
+                let columns = Self.kindColumns(kind)
+                try runStatement(
+                    """
+                    INSERT INTO local_results
+                        (id, entry_id, add_request_id, source_version_number, category, value_cents, cups, promise_text, state, revision, seq, created_at_ms, updated_at_ms)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    bind: { stmt in
+                        sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 2, entryId.uuidString, -1, sqliteTransient)
+                        sqlite3_bind_text(stmt, 3, requestId, -1, sqliteTransient)
+                        sqlite3_bind_int64(stmt, 4, Int64(entry.currentVersionNumber))
+                        sqlite3_bind_text(stmt, 5, columns.category, -1, sqliteTransient)
+                        self.bindOptionalInt64(stmt, 6, columns.valueCents)
+                        self.bindOptionalInt64(stmt, 7, columns.cups)
+                        if let promiseText = columns.promiseText {
+                            sqlite3_bind_text(stmt, 8, promiseText, -1, sqliteTransient)
+                        } else {
+                            sqlite3_bind_null(stmt, 8)
+                        }
+                        sqlite3_bind_text(stmt, 9, LocalResultState.suggested.rawValue, -1, sqliteTransient)
+                        sqlite3_bind_int64(stmt, 10, 1)
+                        sqlite3_bind_int64(stmt, 11, nextSeq)
+                        sqlite3_bind_int64(stmt, 12, nowMs)
+                        sqlite3_bind_int64(stmt, 13, nowMs)
+                    }
+                )
+                nextSeq += 1
+                created.append(
+                    LocalResult(
+                        id: id,
+                        entryId: entryId,
+                        sourceVersionNumber: entry.currentVersionNumber,
+                        kind: kind,
+                        state: .suggested,
+                        revision: 1,
+                        createdAt: now,
+                        updatedAt: now
+                    )
+                )
+            }
+            if faultInjector.consumeFailureIfArmed() {
+                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+            }
+            return LocalResultsAddReceipt(results: created, wasDeduplicated: false)
+        }
+    }
+
+    public func editLocalResult(id: UUID, expectedRevision: Int, kind: LocalResultKind) throws -> LocalResult {
+        let normalized = try validateLocalResultKind(kind)
+        lock.lock()
+        defer { lock.unlock() }
+        return try withTransaction {
+            guard let existing = try localResultLocked(id: id) else {
+                throw TimelineStoreError.localResultNotFound
+            }
+            guard existing.state == .suggested else {
+                throw TimelineStoreError.localResultNotEditable
+            }
+            guard existing.revision == expectedRevision else {
+                throw TimelineStoreError.staleLocalResultRevision
+            }
+            guard normalized.category == existing.category else {
+                throw TimelineStoreError.invalidLocalResult("不能改变结果类别")
+            }
+            let nowMs = Int64((clock.now().timeIntervalSince1970 * 1000.0).rounded())
+            let columns = Self.kindColumns(normalized)
+            try runStatement(
+                """
+                UPDATE local_results
+                SET category = ?, value_cents = ?, cups = ?, promise_text = ?, revision = revision + 1, updated_at_ms = ?
+                WHERE id = ?;
+                """,
+                bind: { stmt in
+                    sqlite3_bind_text(stmt, 1, columns.category, -1, sqliteTransient)
+                    self.bindOptionalInt64(stmt, 2, columns.valueCents)
+                    self.bindOptionalInt64(stmt, 3, columns.cups)
+                    if let promiseText = columns.promiseText {
+                        sqlite3_bind_text(stmt, 4, promiseText, -1, sqliteTransient)
+                    } else {
+                        sqlite3_bind_null(stmt, 4)
+                    }
+                    sqlite3_bind_int64(stmt, 5, nowMs)
+                    sqlite3_bind_text(stmt, 6, id.uuidString, -1, sqliteTransient)
+                }
+            )
+            if faultInjector.consumeFailureIfArmed() {
+                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+            }
+            guard let updated = try localResultLocked(id: id) else {
+                throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
+            }
+            return updated
+        }
+    }
+
+    public func rejectLocalResult(id: UUID, expectedRevision: Int) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try withTransaction {
+            guard let existing = try localResultLocked(id: id) else {
+                throw TimelineStoreError.localResultNotFound
+            }
+            guard existing.state == .suggested else {
+                throw TimelineStoreError.localResultNotEditable
+            }
+            guard existing.revision == expectedRevision else {
+                throw TimelineStoreError.staleLocalResultRevision
+            }
+            try runStatement("DELETE FROM local_results WHERE id = ?;") { stmt in
+                sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
+            }
+            if faultInjector.consumeFailureIfArmed() {
+                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+            }
+        }
+    }
+
+    public func confirmLocalResults(entryId: UUID, items: [LocalResultRevision], requestId: String) throws -> LocalConfirmationReceipt {
+        guard !items.isEmpty else {
+            throw TimelineStoreError.emptyLocalResultBatch
+        }
+        guard Set(items.map(\.id)).count == items.count else {
+            throw TimelineStoreError.invalidLocalResult("确认项不能重复")
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+        return try withTransaction {
+            if let existing = try existingReceiptByRequestLocked(requestId: requestId) {
+                return existing
+            }
+            guard try currentEntryLocked(id: entryId) != nil else {
+                throw TimelineStoreError.entryNotFound
+            }
+            var pending: [LocalResult] = []
+            pending.reserveCapacity(items.count)
+            for item in items {
+                guard let result = try localResultLocked(id: item.id), result.entryId == entryId else {
+                    throw TimelineStoreError.localResultNotFound
+                }
+                guard result.state == .suggested else {
+                    throw TimelineStoreError.localResultNotEditable
+                }
+                guard result.revision == item.expectedRevision else {
+                    throw TimelineStoreError.staleLocalResultRevision
+                }
+                pending.append(result)
+            }
+            let now = clock.now()
+            let nowMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+            let receiptId = UUID()
+            for result in pending {
+                try runStatement(
+                    "UPDATE local_results SET state = ?, revision = revision + 1, updated_at_ms = ? WHERE id = ?;"
+                ) { stmt in
+                    sqlite3_bind_text(stmt, 1, LocalResultState.confirmed.rawValue, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 2, nowMs)
+                    sqlite3_bind_text(stmt, 3, result.id.uuidString, -1, sqliteTransient)
+                }
+            }
+            try runStatement(
+                "INSERT INTO local_result_receipts (id, entry_id, request_id, confirmed_at_ms, confirmed_count) VALUES (?, ?, ?, ?, ?);"
+            ) { stmt in
+                sqlite3_bind_text(stmt, 1, receiptId.uuidString, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, entryId.uuidString, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 3, requestId, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 4, nowMs)
+                sqlite3_bind_int64(stmt, 5, Int64(pending.count))
+            }
+            for (index, result) in pending.enumerated() {
+                try runStatement(
+                    "INSERT INTO local_result_receipt_items (receipt_id, result_id, seq) VALUES (?, ?, ?);"
+                ) { stmt in
+                    sqlite3_bind_text(stmt, 1, receiptId.uuidString, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 2, result.id.uuidString, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 3, Int64(index))
+                }
+            }
+            if faultInjector.consumeFailureIfArmed() {
+                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+            }
+            let confirmed = try receiptResultsLocked(receiptId: receiptId.uuidString)
+            return LocalConfirmationReceipt(
+                id: receiptId,
+                entryId: entryId,
+                requestId: requestId,
+                confirmedAt: now,
+                confirmedResults: confirmed,
+                wasDeduplicated: false
+            )
+        }
+    }
+
+    public func undoLocalResult(id: UUID, expectedRevision: Int) throws -> LocalResult {
+        lock.lock()
+        defer { lock.unlock() }
+        return try withTransaction {
+            guard let existing = try localResultLocked(id: id) else {
+                throw TimelineStoreError.localResultNotFound
+            }
+            // Undo is idempotent: a result that is already undone converges to the same state and
+            // never subtracts counts or pending-review value a second time.
+            if existing.state == .undone {
+                return existing
+            }
+            guard existing.state == .confirmed else {
+                throw TimelineStoreError.localResultNotEditable
+            }
+            guard existing.revision == expectedRevision else {
+                throw TimelineStoreError.staleLocalResultRevision
+            }
+            let nowMs = Int64((clock.now().timeIntervalSince1970 * 1000.0).rounded())
+            try runStatement(
+                "UPDATE local_results SET state = ?, revision = revision + 1, updated_at_ms = ? WHERE id = ?;"
+            ) { stmt in
+                sqlite3_bind_text(stmt, 1, LocalResultState.undone.rawValue, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 2, nowMs)
+                sqlite3_bind_text(stmt, 3, id.uuidString, -1, sqliteTransient)
+            }
+            if faultInjector.consumeFailureIfArmed() {
+                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+            }
+            guard let updated = try localResultLocked(id: id) else {
+                throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
+            }
+            return updated
+        }
+    }
+
+    public func fetchLocalResults(entryId: UUID) throws -> [LocalResult] {
+        lock.lock()
+        defer { lock.unlock() }
+        return try queryLocalResultsLocked(whereClause: "WHERE entry_id = ?") { stmt in
+            sqlite3_bind_text(stmt, 1, entryId.uuidString, -1, sqliteTransient)
+        }
+    }
+
+    public func fetchAllLocalResults() throws -> [LocalResult] {
+        lock.lock()
+        defer { lock.unlock() }
+        return try queryLocalResultsLocked(whereClause: nil, bind: nil)
+    }
+
+    public func fetchReceipts(entryId: UUID) throws -> [LocalConfirmationReceipt] {
+        lock.lock()
+        defer { lock.unlock() }
+        return try queryReceiptsLocked(whereClause: "WHERE entry_id = ?") { stmt in
+            sqlite3_bind_text(stmt, 1, entryId.uuidString, -1, sqliteTransient)
+        }
+    }
+
+    public func fetchAllReceipts() throws -> [LocalConfirmationReceipt] {
+        lock.lock()
+        defer { lock.unlock() }
+        return try queryReceiptsLocked(whereClause: nil, bind: nil)
+    }
+
+    private static func kindColumns(
+        _ kind: LocalResultKind
+    ) -> (category: String, valueCents: Int64?, cups: Int64?, promiseText: String?) {
+        switch kind {
+        case .expenseCandidate(let amountCents):
+            return (LocalResultCategory.expenseCandidate.rawValue, Int64(amountCents), nil, nil)
+        case .coffee(let cups):
+            return (LocalResultCategory.coffee.rawValue, nil, Int64(cups), nil)
+        case .promise(let text):
+            return (LocalResultCategory.promise.rawValue, nil, nil, text)
+        }
+    }
+
+    private func queryNextLocalResultSequenceLocked() throws -> Int64 {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(seq), 0) + 1 FROM local_results;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.diskWriteFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            throw TimelineStoreError.diskWriteFailed(lastErrorMessage())
+        }
+        return sqlite3_column_int64(stmt, 0)
+    }
+
+    private func localResultsByAddRequestLocked(requestId: String) throws -> [LocalResult]? {
+        let matches = try queryLocalResultsLocked(whereClause: "WHERE add_request_id = ?") { stmt in
+            sqlite3_bind_text(stmt, 1, requestId, -1, sqliteTransient)
+        }
+        return matches.isEmpty ? nil : matches
+    }
+
+    private func localResultLocked(id: UUID) throws -> LocalResult? {
+        try queryLocalResultsLocked(whereClause: "WHERE id = ?") { stmt in
+            sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
+        }.first
+    }
+
+    private func queryLocalResultsLocked(
+        whereClause: String?,
+        bind: ((OpaquePointer) -> Void)?
+    ) throws -> [LocalResult] {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        let sql = """
+            SELECT id, entry_id, source_version_number, category, value_cents, cups, promise_text, state, revision, created_at_ms, updated_at_ms
+            FROM local_results
+            \(whereClause ?? "")
+            ORDER BY seq ASC;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        bind?(stmt)
+        var results: [LocalResult] = []
+        while true {
+            let step = sqlite3_step(stmt)
+            if step == SQLITE_ROW {
+                results.append(try decodeLocalResult(from: stmt, startColumn: 0))
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+            }
+        }
+        return results
+    }
+
+    private func queryReceiptsLocked(
+        whereClause: String?,
+        bind: ((OpaquePointer) -> Void)?
+    ) throws -> [LocalConfirmationReceipt] {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        let sql = """
+            SELECT id, entry_id, request_id, confirmed_at_ms
+            FROM local_result_receipts
+            \(whereClause ?? "")
+            ORDER BY confirmed_at_ms DESC, rowid DESC;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        bind?(stmt)
+        var rows: [(id: String, entryId: UUID, requestId: String, confirmedAt: Date)] = []
+        while true {
+            let step = sqlite3_step(stmt)
+            if step == SQLITE_ROW {
+                guard let idString = columnText(stmt, 0),
+                      let entryString = columnText(stmt, 1),
+                      let entryId = UUID(uuidString: entryString),
+                      let requestId = columnText(stmt, 2) else {
+                    throw TimelineStoreError.storageUnavailable("Corrupt local receipt row in local archive")
+                }
+                let atMs = sqlite3_column_int64(stmt, 3)
+                rows.append((idString, entryId, requestId, Date(timeIntervalSince1970: Double(atMs) / 1000.0)))
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+            }
+        }
+        var receipts: [LocalConfirmationReceipt] = []
+        receipts.reserveCapacity(rows.count)
+        for row in rows {
+            guard let receiptId = UUID(uuidString: row.id) else {
+                throw TimelineStoreError.storageUnavailable("Corrupt local receipt row in local archive")
+            }
+            receipts.append(
+                LocalConfirmationReceipt(
+                    id: receiptId,
+                    entryId: row.entryId,
+                    requestId: row.requestId,
+                    confirmedAt: row.confirmedAt,
+                    confirmedResults: try receiptResultsLocked(receiptId: row.id),
+                    wasDeduplicated: false
+                )
+            )
+        }
+        return receipts
+    }
+
+    private func existingReceiptByRequestLocked(requestId: String) throws -> LocalConfirmationReceipt? {
+        guard let existing = try queryReceiptsLocked(whereClause: "WHERE request_id = ?", bind: { stmt in
+            sqlite3_bind_text(stmt, 1, requestId, -1, sqliteTransient)
+        }).first else {
+            return nil
+        }
+        return LocalConfirmationReceipt(
+            id: existing.id,
+            entryId: existing.entryId,
+            requestId: existing.requestId,
+            confirmedAt: existing.confirmedAt,
+            confirmedResults: existing.confirmedResults,
+            wasDeduplicated: true
+        )
+    }
+
+    private func receiptResultsLocked(receiptId: String) throws -> [LocalResult] {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        let sql = """
+            SELECT r.id, r.entry_id, r.source_version_number, r.category, r.value_cents, r.cups, r.promise_text,
+                   r.state, r.revision, r.created_at_ms, r.updated_at_ms
+            FROM local_result_receipt_items i
+            JOIN local_results r ON r.id = i.result_id
+            WHERE i.receipt_id = ?
+            ORDER BY i.seq ASC;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, receiptId, -1, sqliteTransient)
+        var results: [LocalResult] = []
+        while true {
+            let step = sqlite3_step(stmt)
+            if step == SQLITE_ROW {
+                results.append(try decodeLocalResult(from: stmt, startColumn: 0))
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+            }
+        }
+        return results
+    }
+
+    private func decodeLocalResult(from stmt: OpaquePointer, startColumn: Int32) throws -> LocalResult {
+        guard
+            let idString = columnText(stmt, startColumn), let id = UUID(uuidString: idString),
+            let entryString = columnText(stmt, startColumn + 1), let entryId = UUID(uuidString: entryString),
+            let categoryRaw = columnText(stmt, startColumn + 3),
+            let stateRaw = columnText(stmt, startColumn + 7),
+            let state = LocalResultState(rawValue: stateRaw)
+        else {
+            throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
+        }
+        let kind: LocalResultKind
+        switch categoryRaw {
+        case LocalResultCategory.expenseCandidate.rawValue:
+            guard sqlite3_column_type(stmt, startColumn + 4) != SQLITE_NULL,
+                  sqlite3_column_type(stmt, startColumn + 5) == SQLITE_NULL,
+                  sqlite3_column_type(stmt, startColumn + 6) == SQLITE_NULL else {
+                throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
+            }
+            let cents = Int(sqlite3_column_int64(stmt, startColumn + 4))
+            guard cents > 0 else {
+                throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
+            }
+            kind = .expenseCandidate(amountCents: cents)
+        case LocalResultCategory.coffee.rawValue:
+            guard sqlite3_column_type(stmt, startColumn + 4) == SQLITE_NULL,
+                  sqlite3_column_type(stmt, startColumn + 5) != SQLITE_NULL,
+                  sqlite3_column_type(stmt, startColumn + 6) == SQLITE_NULL else {
+                throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
+            }
+            let cups = Int(sqlite3_column_int64(stmt, startColumn + 5))
+            guard cups > 0 else {
+                throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
+            }
+            kind = .coffee(cups: cups)
+        case LocalResultCategory.promise.rawValue:
+            guard sqlite3_column_type(stmt, startColumn + 4) == SQLITE_NULL,
+                  sqlite3_column_type(stmt, startColumn + 5) == SQLITE_NULL,
+                  let text = columnText(stmt, startColumn + 6),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
+            }
+            kind = .promise(text: text)
+        default:
+            throw TimelineStoreError.storageUnavailable("Corrupt local result row in local archive")
+        }
+        let sourceVersion = Int(sqlite3_column_int64(stmt, startColumn + 2))
+        let revision = Int(sqlite3_column_int64(stmt, startColumn + 8))
+        let createdAtMs = sqlite3_column_int64(stmt, startColumn + 9)
+        let updatedAtMs = sqlite3_column_int64(stmt, startColumn + 10)
+        return LocalResult(
+            id: id,
+            entryId: entryId,
+            sourceVersionNumber: sourceVersion,
+            kind: kind,
+            state: state,
+            revision: revision,
+            createdAt: Date(timeIntervalSince1970: Double(createdAtMs) / 1000.0),
+            updatedAt: Date(timeIntervalSince1970: Double(updatedAtMs) / 1000.0)
+        )
     }
 
     /// Runs `body` inside an immediate transaction, commits on success, rolls back on any error, and

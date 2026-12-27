@@ -2,11 +2,26 @@ import SwiftUI
 import UIKit
 import PersonalCore
 
+private enum LocalResultEditorContext: Identifiable {
+    case add
+    case edit(LocalResult)
+
+    var id: String {
+        switch self {
+        case .add:
+            return "add"
+        case .edit(let result):
+            return result.id.uuidString
+        }
+    }
+}
+
 struct EntryDetailScreen: View {
     @Bindable var viewModel: TimelineViewModel
     let entryId: UUID
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isCorrectionSheetPresented = false
+    @State private var localResultEditor: LocalResultEditorContext?
 
     private var entry: TimelineEntry? {
         viewModel.entry(id: entryId)
@@ -19,6 +34,7 @@ struct EntryDetailScreen: View {
                     rawTextCard(entry)
                     metadataCard(entry)
                     actionCard(entry)
+                    localResultsCard(entry)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -51,6 +67,9 @@ struct EntryDetailScreen: View {
                     }
                 )
             }
+        }
+        .sheet(item: $localResultEditor) { context in
+            localResultEditorSheet(context)
         }
     }
 
@@ -195,6 +214,294 @@ struct EntryDetailScreen: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(Color(.secondarySystemGroupedBackground))
         )
+    }
+
+    private func localResultsCard(_ entry: TimelineEntry) -> some View {
+        let results = viewModel.localResults(for: entry.id)
+        let suggested = results.filter { $0.state == .suggested }
+        let receipt = viewModel.latestLocalReceipt(for: entry.id)
+        return VStack(alignment: .leading, spacing: 12) {
+            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
+                Text("本地结果")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("detail.localResults.title")
+            } trailing: {
+                Text("仅存本机")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(LocalResultSummary.detailSummaryText(for: results))
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("detail.localResults.summary")
+
+            Text("手动把原文拆成支出候选、咖啡和承诺，不调用模型。每项可单独修正、撤销；原文不变。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ForEach(results) { result in
+                localResultCard(result)
+            }
+
+            Button {
+                viewModel.clearLocalResultError()
+                localResultEditor = .add
+            } label: {
+                Label("手动添加三项", systemImage: "plus.circle")
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.indigo)
+            .accessibilityIdentifier("detail.localResults.addButton")
+
+            if !suggested.isEmpty {
+                Button {
+                    performConfirmLocalResultsAction()
+                } label: {
+                    Label("确认 \(suggested.count) 项", systemImage: "checkmark.seal")
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.indigo)
+                .accessibilityIdentifier("detail.localResults.confirmButton")
+            }
+
+            if let errorMessage = viewModel.localResultErrorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("detail.localResults.error")
+            }
+
+            if let receipt {
+                localReceiptCard(receipt, entry: entry)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+    }
+
+    private func localResultCard(_ result: LocalResult) -> some View {
+        let categoryId = result.category.rawValue
+        return VStack(alignment: .leading, spacing: 8) {
+            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
+                Text(result.categoryText)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("detail.localResult.\(categoryId).category")
+            } trailing: {
+                Text(result.stateText)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(result.state == .confirmed ? Color.indigo : Color.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.indigo.opacity(result.state == .confirmed ? 0.12 : 0.06))
+                    )
+                    .accessibilityIdentifier("detail.localResult.\(categoryId).state")
+            }
+
+            Text(result.valueText)
+                .font(.title3.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("detail.localResult.\(categoryId).value")
+
+            Text(result.sourceText)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("detail.localResult.\(categoryId).source")
+
+            Text(result.noteText)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("detail.localResult.\(categoryId).note")
+
+            localResultActions(result)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(.tertiarySystemGroupedBackground))
+        )
+    }
+
+    @ViewBuilder
+    private func localResultActions(_ result: LocalResult) -> some View {
+        let categoryId = result.category.rawValue
+        switch result.state {
+        case .suggested:
+            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 8) {
+                Button {
+                    viewModel.clearLocalResultError()
+                    localResultEditor = .edit(result)
+                } label: {
+                    Text(editActionTitle(for: result.category))
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+                .accessibilityIdentifier("detail.localResult.\(categoryId).edit")
+            } trailing: {
+                Button {
+                    if viewModel.rejectLocalResult(entryId: entryId, id: result.id, expectedRevision: result.revision) {
+                        UIAccessibility.post(notification: .announcement, argument: "已拒绝建议")
+                    }
+                } label: {
+                    Text("拒绝")
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+                .accessibilityIdentifier("detail.localResult.\(categoryId).reject")
+            }
+        case .confirmed:
+            Button {
+                if viewModel.undoLocalResult(entryId: entryId, id: result.id, expectedRevision: result.revision) {
+                    UIAccessibility.post(notification: .announcement, argument: "已撤销确认")
+                }
+            } label: {
+                Text("撤销确认")
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.bordered)
+            .tint(.indigo)
+            .accessibilityIdentifier("detail.localResult.\(categoryId).undo")
+        case .undone:
+            Text("已撤销确认，可继续查看来源与记录值。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func editActionTitle(for category: LocalResultCategory) -> String {
+        switch category {
+        case .expenseCandidate:
+            return "改金额"
+        case .coffee:
+            return "改杯数"
+        case .promise:
+            return "改内容"
+        }
+    }
+
+    private func localReceiptCard(_ receipt: LocalConfirmationReceipt, entry: TimelineEntry) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.seal.fill")
+                    .foregroundStyle(.indigo)
+                    .accessibilityHidden(true)
+                Text("本地确认收据")
+                    .font(.headline)
+                    .foregroundStyle(.indigo)
+                    .accessibilityIdentifier("detail.localReceipt.title")
+            }
+            Text("已确认 \(receipt.confirmedCount) 项")
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.primary)
+                .accessibilityIdentifier("detail.localReceipt.confirmedCount")
+            Text("确认时间：\(entry.originalTimeZone.format(receipt.confirmedAt, pattern: "yyyy-MM-dd HH:mm"))")
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("detail.localReceipt.time")
+            Text(LocalResultSummary.receiptItemsText(for: receipt))
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("detail.localReceipt.items")
+            Text("仅存本机，不会写入任何外部系统。支出仅待核对，不计入正式账本；承诺为本地意图。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("detail.localReceipt.note")
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.indigo.opacity(0.08))
+        )
+    }
+
+    private func localResultEditorSheet(_ context: LocalResultEditorContext) -> some View {
+        let mode: LocalResultEditorMode
+        switch context {
+        case .add:
+            mode = .add
+        case .edit(let result):
+            mode = .edit(result)
+        }
+        return LocalResultEditorSheet(mode: mode) { submission in
+            switch submission {
+            case .add(let drafts):
+                if viewModel.addLocalResults(entryId: entryId, drafts: drafts) != nil {
+                    UIAccessibility.post(notification: .announcement, argument: "已添加 \(drafts.count) 项建议")
+                    return nil
+                }
+                return viewModel.localResultErrorMessage ?? "未能保存本地结果，请重试"
+            case .edit(let kind):
+                guard case .edit(let result) = context else {
+                    return "未能保存修改，请重试"
+                }
+                if viewModel.editLocalResult(
+                    entryId: entryId,
+                    id: result.id,
+                    expectedRevision: result.revision,
+                    kind: kind
+                ) {
+                    UIAccessibility.post(notification: .announcement, argument: "已保存修改")
+                    return nil
+                }
+                return viewModel.localResultErrorMessage ?? "未能保存修改，请重试"
+            }
+        }
+    }
+
+    /// Confirms every suggested local result for this entry in one atomic commit and refreshes the
+    /// mounted detail (receipt + item states). Also the measured action for the Release perf test.
+    @MainActor
+    @discardableResult
+    func performConfirmLocalResultsAction() -> LocalConfirmationReceipt? {
+        viewModel.clearLocalResultError()
+        let receipt = viewModel.confirmSuggestedResults(entryId: entryId)
+        if let receipt {
+            UIAccessibility.post(notification: .announcement, argument: "已确认 \(receipt.confirmedCount) 项，本地收据已存本机")
+        } else if let errorMessage = viewModel.localResultErrorMessage {
+            UIAccessibility.post(notification: .announcement, argument: errorMessage)
+        }
+        return receipt
     }
 
     private func metadataRow(title: String, value: String, identifier: String, monospaced: Bool) -> some View {
