@@ -1,0 +1,96 @@
+{
+  "format": 1,
+  "seq": 10,
+  "spaces": [
+    {
+      "entities": [
+        {
+          "created": "2026-12-26T04:34:00Z",
+          "id": "e2",
+          "status": "已核",
+          "title": "午饭",
+          "type": "expense",
+          "updated": "2026-12-26T04:34:00Z",
+          "values": {
+            "amount": 286,
+            "note": "周六地铁前午饭"
+          }
+        },
+        {
+          "created": "2026-12-26T04:35:00Z",
+          "id": "e3",
+          "status": "已核",
+          "title": "午饭",
+          "type": "expense",
+          "updated": "2026-12-26T04:35:00Z",
+          "values": {
+            "amount": 120,
+            "note": "同标题第二笔"
+          }
+        },
+        {
+          "created": "2026-12-26T04:36:00Z",
+          "id": "e9",
+          "status": "完成",
+          "title": "无关分类绝密标题",
+          "type": "secret",
+          "updated": "2026-12-26T04:36:00Z",
+          "values": {
+            "body": "DO_NOT_LEAK"
+          }
+        }
+      ],
+      "id": "s1",
+      "name": "合成账本",
+      "types": [
+        {
+          "flow": [
+            {
+              "name": "待核",
+              "phase": "todo"
+            },
+            {
+              "name": "已核",
+              "phase": "done"
+            }
+          ],
+          "key": "expense",
+          "name": "支出",
+          "props": [
+            {
+              "key": "amount",
+              "kind": "number",
+              "name": "金额"
+            },
+            {
+              "key": "note",
+              "kind": "text",
+              "name": "备注"
+            }
+          ]
+        },
+        {
+          "flow": [
+            {
+              "name": "草稿",
+              "phase": "todo"
+            },
+            {
+              "name": "完成",
+              "phase": "done"
+            }
+          ],
+          "key": "secret",
+          "name": "隐私备忘",
+          "props": [
+            {
+              "key": "body",
+              "kind": "text",
+              "name": "内容"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
