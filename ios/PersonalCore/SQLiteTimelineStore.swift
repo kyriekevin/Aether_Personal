@@ -70,6 +70,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             PRAGMA synchronous = FULL;
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
+            PRAGMA secure_delete = ON;
             CREATE TABLE IF NOT EXISTS captures (
                 id TEXT PRIMARY KEY NOT NULL,
                 request_id TEXT NOT NULL UNIQUE,
@@ -155,6 +156,23 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try migrateEventVersionsIfNeeded()
         try createLocalResultTablesIfNeeded()
         try createSavedLinkTablesIfNeeded()
+        try createPhotoReviewTablesIfNeeded()
+    }
+
+    /// Photo review tables are additive: archives from earlier tickets gain empty tables on open
+    /// without touching existing captures, events, local results, sources or saved links.
+    private func createPhotoReviewTablesIfNeeded() throws {
+        try exec("""
+            CREATE TABLE IF NOT EXISTS photo_recommendations (
+                day TEXT PRIMARY KEY NOT NULL,
+                photo_local_identifier TEXT NOT NULL CHECK (length(trim(photo_local_identifier)) > 0),
+                reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+                source TEXT NOT NULL CHECK (source IN ('automatic', 'user_replaced'))
+            );
+            CREATE TABLE IF NOT EXISTS photo_hidden_days (
+                day TEXT PRIMARY KEY NOT NULL
+            );
+            """)
     }
 
     /// Saved-link tables are additive: archives created by PA-01/03/04/05 gain empty tables on
@@ -1727,6 +1745,113 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         return String(cString: sqlite3_errmsg(db))
     }
 
+    public func fetchPhotoRecommendations() throws -> [PhotoRecommendation] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        let sql = """
+            SELECT day, photo_local_identifier, reason, source
+            FROM photo_recommendations
+            ORDER BY day;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        var results: [PhotoRecommendation] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let dayText = columnText(stmt, 0),
+                  let day = EventCalendarDay(isoString: dayText),
+                  let identifier = columnText(stmt, 1),
+                  let reason = columnText(stmt, 2),
+                  let sourceText = columnText(stmt, 3),
+                  let source = PhotoRecommendationSource(rawValue: sourceText) else {
+                throw TimelineStoreError.storageUnavailable("Invalid photo recommendation row")
+            }
+            results.append(
+                PhotoRecommendation(
+                    day: day,
+                    photoLocalIdentifier: identifier,
+                    reason: reason,
+                    source: source
+                )
+            )
+        }
+        return results
+    }
+
+    public func savePhotoRecommendation(_ recommendation: PhotoRecommendation) throws {
+        guard !recommendation.photoLocalIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TimelineStoreError.invalidPhotoRecommendation("缺少本地照片标识")
+        }
+        guard !recommendation.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TimelineStoreError.invalidPhotoRecommendation("缺少推荐原因")
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        try withTransaction {
+            try runStatement(
+                """
+                INSERT OR REPLACE INTO photo_recommendations
+                    (day, photo_local_identifier, reason, source)
+                VALUES (?, ?, ?, ?);
+                """,
+                bind: { stmt in
+                    sqlite3_bind_text(stmt, 1, recommendation.day.isoString, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 2, recommendation.photoLocalIdentifier, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 3, recommendation.reason, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 4, recommendation.source.rawValue, -1, sqliteTransient)
+                }
+            )
+        }
+    }
+
+    public func fetchHiddenPhotoDays() throws -> Set<EventCalendarDay> {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT day FROM photo_hidden_days ORDER BY day;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        var days = Set<EventCalendarDay>()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let dayText = columnText(stmt, 0), let day = EventCalendarDay(isoString: dayText) {
+                days.insert(day)
+            }
+        }
+        return days
+    }
+
+    public func hidePhotoDay(_ day: EventCalendarDay) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try withTransaction {
+            try runStatement(
+                "INSERT OR REPLACE INTO photo_hidden_days (day) VALUES (?);",
+                bind: { stmt in
+                    sqlite3_bind_text(stmt, 1, day.isoString, -1, sqliteTransient)
+                }
+            )
+            try runStatement(
+                "DELETE FROM photo_recommendations WHERE day = ?;",
+                bind: { stmt in
+                    sqlite3_bind_text(stmt, 1, day.isoString, -1, sqliteTransient)
+                }
+            )
+        }
+    }
+
+    public func clearPhotoRecommendationCache() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try withTransaction {
+            try runStatement("DELETE FROM photo_recommendations;", bind: { _ in })
+        }
+    }
+
     public static func makeSummary(from rawText: String) -> String {
         let lines = rawText
             .components(separatedBy: .newlines)
@@ -2169,3 +2294,4 @@ extension SQLiteTimelineStore: PersonalStore {
 }
 
 extension SQLiteTimelineStore: SavedLinksStore {}
+extension SQLiteTimelineStore: PhotoReviewStore {}

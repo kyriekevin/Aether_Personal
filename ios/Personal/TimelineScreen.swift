@@ -13,6 +13,8 @@ struct TimelineScreen: View {
     let spacesViewModel: SpacesViewModel?
     // Optional only so pre-PA-12 harnesses/tests can mount the timeline without the 收藏 entry.
     let savedLinksViewModel: SavedLinksViewModel?
+    // Optional only so pre-PA-29 harnesses/tests can mount the timeline without the 回顾 entry.
+    let photoReviewViewModel: PhotoReviewViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
     @State private var isOccurrenceSheetPresented = false
@@ -20,11 +22,13 @@ struct TimelineScreen: View {
     init(
         viewModel: TimelineViewModel,
         spacesViewModel: SpacesViewModel? = nil,
-        savedLinksViewModel: SavedLinksViewModel? = nil
+        savedLinksViewModel: SavedLinksViewModel? = nil,
+        photoReviewViewModel: PhotoReviewViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
         self.savedLinksViewModel = savedLinksViewModel
+        self.photoReviewViewModel = photoReviewViewModel
     }
 
     var body: some View {
@@ -78,6 +82,16 @@ struct TimelineScreen: View {
                             Label("收藏", systemImage: "bookmark")
                         }
                         .accessibilityIdentifier("timeline.openSavedLinks")
+                    }
+                }
+                if let photoReviewViewModel {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink {
+                            ReviewScreen(viewModel: photoReviewViewModel)
+                        } label: {
+                            Label("回顾", systemImage: "photo.on.rectangle")
+                        }
+                        .accessibilityIdentifier("timeline.openReview")
                     }
                 }
             }
