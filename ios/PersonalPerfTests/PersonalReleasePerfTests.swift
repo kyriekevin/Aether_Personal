@@ -390,9 +390,243 @@ final class PersonalReleasePerfTests: XCTestCase {
         return nil
     }
 
-    /// AC5 "browsable" proof: the real SourceDetailScreen must be pushed and laid out in the
-    /// window hierarchy by NavigationStack (visible title on both the view controller and the
-    /// rendered navigation bar, non-zero bounds, attached to the benchmark window).
+    // AC5 (PA-04): Release build, real mounted TimelineScreen in UIWindow + UIHostingController,
+    // 10,000 pre-seeded synthetic records, switching the selected event day to first screen,
+    // 5 warmups + 30 measured runs, 29th sorted sample (1-indexed) = P95 <= 300 ms.
+    @MainActor
+    func testAC5_PA04_ReleaseSwitchSelectedDateToFirstScreenP95With10000SyntheticRecords() throws {
+        #if DEBUG
+        XCTFail("PA-04 AC5 benchmark must run in Release configuration")
+        #else
+        let tz = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        var comps = DateComponents()
+        comps.calendar = Calendar(identifier: .gregorian)
+        comps.timeZone = tz
+        comps.year = 2026
+        comps.month = 12
+        comps.day = 26
+        comps.hour = 12
+        comps.minute = 34
+        let baseDate = try XCTUnwrap(comps.date)
+        let clock = PerfFixedClock(base: baseDate, timeZone: tz)
+
+        let seedCount = 10_000
+        let dayCount = 25
+        let perDay = seedCount / dayCount
+        let warmupCount = 5
+        let measuredCount = 30
+        let storeURL = tempDir.appendingPathComponent("personal-pa04-perf-10000.sqlite")
+        var warmupMs: [Double] = []
+        var measuredMs: [Double] = []
+        var failureCount = 0
+        var renderedVisibleCount = 0
+        var windowSizeText = "0x0"
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = tz
+        let baseDay = EventCalendarDay(year: 2026, month: 12, day: 26)
+        let targetDays = [
+            EventCalendarDay(year: 2026, month: 12, day: 25),
+            EventCalendarDay(year: 2026, month: 12, day: 24)
+        ]
+
+        do {
+            let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+
+            // Seed 10,000 synthetic records through the real public API (400 per day across 25 days).
+            for i in 1...seedCount {
+                let dayOffset = (i - 1) / perDay
+                let slot = (i - 1) % perDay
+                let dayAnchor = try XCTUnwrap(calendar.date(byAdding: .day, value: -dayOffset, to: baseDate))
+                var dayComponents = calendar.dateComponents([.year, .month, .day], from: dayAnchor)
+                dayComponents.hour = 0
+                dayComponents.minute = slot / 60
+                dayComponents.second = slot % 60
+                let occurred = try XCTUnwrap(calendar.date(from: dayComponents))
+                let text = "合成记录 #\(i)：第 \(dayOffset) 天第 \(slot) 条，用于日历切换性能测试。\n第二条合成样本"
+                _ = try store.saveCapture(
+                    rawText: text,
+                    requestId: "pa04-seed-\(i)",
+                    occurrence: .instant(occurred)
+                )
+            }
+
+            let viewModel = TimelineViewModel(store: store, clock: clock)
+            XCTAssertTrue(viewModel.loadEntries())
+            XCTAssertEqual(viewModel.entries.count, seedCount)
+            XCTAssertEqual(viewModel.count(for: baseDay), perDay)
+            XCTAssertEqual(viewModel.count(for: targetDays[0]), perDay)
+            XCTAssertEqual(viewModel.count(for: targetDays[1]), perDay)
+
+            // Mount the real TimelineScreen on a UIWindow + UIHostingController.
+            let screen = TimelineScreen(viewModel: viewModel)
+            let hostingController = UIHostingController(rootView: screen)
+            let window: UIWindow
+            if let activeScene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive })
+                ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                window = UIWindow(windowScene: activeScene)
+            } else {
+                window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+            }
+            window.rootViewController = hostingController
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+                CATransaction.flush()
+            }
+
+            hostingController.view.setNeedsLayout()
+            window.layoutIfNeeded()
+            CATransaction.flush()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            window.layoutIfNeeded()
+            CATransaction.flush()
+
+            XCTAssertGreaterThan(hostingController.view.bounds.width, 0)
+            XCTAssertGreaterThan(hostingController.view.bounds.height, 0)
+            windowSizeText = "\(Int(hostingController.view.bounds.width))x\(Int(hostingController.view.bounds.height))"
+
+            let continuousClock = ContinuousClock()
+            let rendererFormat = UIGraphicsImageRendererFormat()
+            rendererFormat.scale = 1.0
+            let renderer = UIGraphicsImageRenderer(bounds: window.bounds, format: rendererFormat)
+            var iterationIndex = 0
+            var previousRenderedDigest: SHA256.Digest?
+
+            func runIteration() -> Double {
+                let targetIndex = iterationIndex % targetDays.count
+                iterationIndex += 1
+                let target = targetDays[targetIndex]
+                let targetDayOffset = targetIndex + 1
+                let expectedFirstNumber = (targetDayOffset + 1) * perDay
+                let expectedSummaryFragment = "合成记录 #\(expectedFirstNumber)"
+
+                // Make sure the next measured switch really changes the selected day.
+                if viewModel.selectedDay == target {
+                    viewModel.selectDay(baseDay)
+                    window.layoutIfNeeded()
+                    CATransaction.flush()
+                    RunLoop.main.run(until: Date())
+                }
+
+                let start = continuousClock.now
+                screen.performSelectDay(target)
+                RunLoop.main.run(until: Date())
+                hostingController.view.setNeedsLayout()
+                window.layoutIfNeeded()
+                CATransaction.flush()
+                RunLoop.main.run(until: Date())
+                // Render the real mounted UIWindow to pixels inside the measured interval.
+                let renderedImage = renderer.image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let elapsed = start.duration(to: continuousClock.now)
+                let ms = Self.milliseconds(from: elapsed)
+
+                let stateOK = viewModel.selectedDay == target
+                    && viewModel.dayEntries.count == perDay
+                    && viewModel.dayEntries.first?.summary.contains(expectedSummaryFragment) == true
+                let renderedOK = Self.renderedFirstScreenChanged(
+                    image: renderedImage,
+                    window: window,
+                    hostingController: hostingController,
+                    previousDigest: &previousRenderedDigest
+                )
+                if stateOK && renderedOK {
+                    renderedVisibleCount += 1
+                } else {
+                    failureCount += 1
+                }
+                return ms
+            }
+
+            for _ in 1...warmupCount {
+                warmupMs.append(runIteration())
+            }
+            for _ in 1...measuredCount {
+                measuredMs.append(runIteration())
+            }
+        }
+
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        let sorted = measuredMs.sorted()
+        let p95Ms = sorted[28]
+        let minMs = sorted.first ?? -1
+        let medianMs = (sorted[14] + sorted[15]) / 2.0
+        let maxMs = sorted.last ?? -1
+
+        let warmupList = warmupMs.map { String(format: "%.3f", $0) }.joined(separator: ", ")
+        let rawList = measuredMs.map { String(format: "%.3f", $0) }.joined(separator: ", ")
+        let sortedList = sorted.map { String(format: "%.3f", $0) }.joined(separator: ", ")
+
+        print("""
+        PA04_PERF_REPORT_BEGIN
+        build_config=Release
+        mounted_ui=TimelineScreen(UIWindow+UIHostingController)
+        window_size=\(windowSizeText)
+        seed_records=\(seedCount)
+        days=\(dayCount)
+        records_per_day=\(perDay)
+        warmup_count=\(warmupCount)
+        measured_count=\(measuredCount)
+        rendered_ui_visible_runs=\(renderedVisibleCount)/\(warmupCount + measuredCount)
+        failures=\(failureCount)
+        min_ms=\(String(format: "%.3f", minMs))
+        median_ms=\(String(format: "%.3f", medianMs))
+        p95_rank29_ms=\(String(format: "%.3f", p95Ms))
+        max_ms=\(String(format: "%.3f", maxMs))
+        warmup_ms=[\(warmupList)]
+        raw_samples_ms=[\(rawList)]
+        sorted_samples_ms=[\(sortedList)]
+        PA04_PERF_REPORT_END
+        """)
+
+        do {
+            let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+            XCTAssertEqual(try restartedStore.fetchEntries().count, seedCount)
+        }
+        XCTAssertEqual(renderedVisibleCount, warmupCount + measuredCount, "Rendered first screen must be visible in every run")
+        XCTAssertEqual(failureCount, 0, "Zero day-switch runs may fail during benchmark")
+        XCTAssertLessThanOrEqual(p95Ms, 300.0, "P95 switch-selected-date-to-first-screen latency must be <= 300 ms (actual: \(p95Ms) ms)")
+        #endif
+    }
+
+    /// AC5 "first screen" proof: the mounted TimelineScreen is attached to a visible, sized window and
+    /// rendering the real UIWindow to pixels produces a non-blank image that changes on every day switch.
+    @MainActor
+    private static func renderedFirstScreenChanged(
+        image: UIImage,
+        window: UIWindow,
+        hostingController: UIHostingController<TimelineScreen>,
+        previousDigest: inout SHA256.Digest?
+    ) -> Bool {
+        guard !window.isHidden,
+              window.rootViewController === hostingController,
+              hostingController.view.window === window,
+              hostingController.view.bounds.width > 0,
+              hostingController.view.bounds.height > 0,
+              !hostingController.view.subviews.isEmpty,
+              let cgImage = image.cgImage,
+              let data = cgImage.dataProvider?.data as Data?,
+              !data.isEmpty else {
+            return false
+        }
+        // Reject a uniform/blank render (every byte identical to the first pixel channel pattern).
+        let bytes = [UInt8](data)
+        let isBlank = bytes.allSatisfy { $0 == bytes[0] }
+        if isBlank {
+            return false
+        }
+        let digest = SHA256.hash(data: data)
+        let changed = previousDigest == nil || digest != previousDigest
+        previousDigest = digest
+        return changed
+    }
+
     @MainActor
     private static func detailIsRenderedAndBrowsable(from root: UIViewController, in window: UIWindow) -> Bool {
         guard let nav = findNavigationController(in: root),

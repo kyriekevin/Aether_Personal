@@ -9,6 +9,7 @@ struct TimelineScreen: View {
     let spacesViewModel: SpacesViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
+    @State private var isOccurrenceSheetPresented = false
 
     init(viewModel: TimelineViewModel, spacesViewModel: SpacesViewModel? = nil) {
         self.viewModel = viewModel
@@ -17,27 +18,33 @@ struct TimelineScreen: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(spacing: 12) {
-                    composerCard
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        composerCard
 
-                    if let storageError = viewModel.storageErrorMessage {
-                        storageErrorCard(message: storageError)
-                    }
-
-                    if !viewModel.entries.isEmpty {
-                        ForEach(viewModel.entries) { entry in
-                            NavigationLink(value: entry) {
-                                EntryCardView(entry: entry)
-                            }
-                            .buttonStyle(.plain)
+                        if let storageError = viewModel.storageErrorMessage {
+                            storageErrorCard(message: storageError)
                         }
-                    } else if viewModel.storageErrorMessage == nil {
-                        emptyStateCard
+
+                        calendarCard
+
+                        if viewModel.hasAnyEntries {
+                            filterRow
+                            daySectionHeader
+                            dayEntriesSection
+                            undatedSection
+                        } else if viewModel.storageErrorMessage == nil {
+                            emptyStateCard
+                        }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .onChange(of: viewModel.lastSavedEntry?.id) { _, newValue in
+                    guard dynamicTypeSize.isAccessibilitySize, let newValue else { return }
+                    proxy.scrollTo(newValue, anchor: .top)
+                }
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("时光")
@@ -53,8 +60,21 @@ struct TimelineScreen: View {
                     }
                 }
             }
-            .navigationDestination(for: TimelineEntry.self) { entry in
-                EntryDetailScreen(entry: entry)
+            .navigationDestination(for: UUID.self) { entryId in
+                EntryDetailScreen(viewModel: viewModel, entryId: entryId)
+            }
+            .sheet(isPresented: $isOccurrenceSheetPresented) {
+                OccurrenceEditorSheet(
+                    title: "补记发生时间",
+                    initial: viewModel.draftOccurrence ?? .instant(viewModel.now),
+                    today: viewModel.today,
+                    timeZone: viewModel.timeZone,
+                    confirmTitle: "确定",
+                    onConfirm: { occurrence in
+                        viewModel.draftOccurrence = occurrence
+                        return true
+                    }
+                )
             }
         }
     }
@@ -86,6 +106,8 @@ struct TimelineScreen: View {
                     .fill(Color(.tertiarySystemGroupedBackground))
             )
 
+            occurrencePickerButton
+
             composerActionRow
 
             if let errorMessage = viewModel.saveErrorMessage {
@@ -97,6 +119,42 @@ struct TimelineScreen: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(Color(.secondarySystemGroupedBackground))
         )
+    }
+
+    private var occurrencePickerButton: some View {
+        let summary = TimelinePresentation.occurrenceSummary(
+            viewModel.draftOccurrence,
+            now: viewModel.now,
+            timeZone: viewModel.timeZone
+        )
+        return Button {
+            isComposerFocused = false
+            isOccurrenceSheetPresented = true
+        } label: {
+            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
+                Label("发生时间", systemImage: "calendar.badge.clock")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } trailing: {
+                Text(summary)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.indigo)
+                    .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(.tertiarySystemGroupedBackground))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("timeline.composer.occurrenceButton")
+        .accessibilityLabel("发生时间")
+        .accessibilityValue(summary)
     }
 
     private var composerActionRow: some View {
@@ -119,6 +177,306 @@ struct TimelineScreen: View {
             .accessibilityIdentifier("timeline.composer.saveButton")
             .accessibilityLabel("保存")
             .accessibilityHint(viewModel.canSubmit ? "立即保存到本机" : "输入内容后可保存")
+        }
+    }
+
+    private var calendarCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 8) {
+                Button {
+                    viewModel.toggleCalendar()
+                } label: {
+                    Label(
+                        "\(viewModel.isCalendarExpanded ? "收起日历" : "日历") · \(TimelinePresentation.monthTitle(for: viewModel.visibleMonth))",
+                        systemImage: "calendar"
+                    )
+                    .font(.headline)
+                    .foregroundStyle(.indigo)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("timeline.calendar.toggle")
+                .accessibilityLabel(viewModel.isCalendarExpanded ? "收起日历" : "日历")
+                .accessibilityValue(
+                    "\(TimelinePresentation.monthTitle(for: viewModel.visibleMonth))，\(viewModel.isCalendarExpanded ? "已展开" : "已收起")"
+                )
+            } trailing: {
+                HStack(spacing: 6) {
+                    Button {
+                        viewModel.shiftVisibleMonth(by: -1)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.headline)
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.indigo)
+                    .accessibilityIdentifier("timeline.calendar.prevMonth")
+                    .accessibilityLabel("上个月")
+
+                    Button {
+                        viewModel.shiftVisibleMonth(by: 1)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.headline)
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.indigo)
+                    .accessibilityIdentifier("timeline.calendar.nextMonth")
+                    .accessibilityLabel("下个月")
+
+                    Button {
+                        viewModel.goToToday()
+                    } label: {
+                        Text("今天")
+                            .font(.subheadline.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.indigo)
+                    .accessibilityIdentifier("timeline.calendar.today")
+                }
+            }
+
+            if viewModel.isCalendarExpanded {
+                monthGrid
+            }
+
+            dateStrip
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+    }
+
+    private var monthGrid: some View {
+        let days = viewModel.visibleMonth.days
+        let leading = max(0, (days.first?.weekdayMondayFirst ?? 1) - 1)
+        let totalCells = leading + days.count
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
+        return VStack(spacing: 6) {
+            HStack(spacing: 4) {
+                ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { label in
+                    Text(label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .accessibilityHidden(true)
+
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(0..<totalCells, id: \.self) { index in
+                    if index >= leading, index - leading < days.count {
+                        calendarDayCell(days[index - leading])
+                    } else {
+                        Color.clear.frame(height: 44)
+                    }
+                }
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    private func calendarDayCell(_ day: EventCalendarDay) -> some View {
+        let count = viewModel.count(for: day)
+        let selected = day == viewModel.selectedDay
+        return Button {
+            viewModel.selectDay(day)
+        } label: {
+            VStack(spacing: 2) {
+                Text("\(day.day)")
+                    .font(.subheadline.weight(selected ? .bold : .regular).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(count > 0 ? "\(count)" : " ")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(selected ? Color.white.opacity(0.9) : Color.indigo)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(selected ? Color.indigo : (count > 0 ? Color.indigo.opacity(0.10) : Color.clear))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("calendar.day.\(day.isoString)")
+        .accessibilityLabel("\(day.isoString)，\(count) 条记录")
+        .accessibilityValue("\(count)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var dateStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(-3...3, id: \.self) { offset in
+                    dateStripChip(viewModel.selectedDay.addingDays(offset))
+                }
+            }
+            .padding(.vertical, 1)
+        }
+        .accessibilityIdentifier("timeline.dateStrip")
+    }
+
+    private func dateStripChip(_ day: EventCalendarDay) -> some View {
+        let count = viewModel.count(for: day)
+        let selected = day == viewModel.selectedDay
+        return Button {
+            viewModel.selectDay(day)
+        } label: {
+            VStack(spacing: 2) {
+                Text(TimelinePresentation.weekdayShort(for: day))
+                    .font(.caption2)
+                    .lineLimit(1)
+                Text("\(day.month)/\(day.day)")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(count > 0 ? "\(count) 条" : "无记录")
+                    .font(.caption2.monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            }
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
+            .frame(minWidth: 64, minHeight: 44)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(selected ? Color.indigo : Color(.tertiarySystemGroupedBackground))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("datestrip.day.\(day.isoString)")
+        .accessibilityLabel("\(day.isoString)，\(count) 条记录")
+        .accessibilityValue("\(count)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var filterRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(TimelineFilter.allCases) { filter in
+                    let selected = viewModel.selectedFilter == filter
+                    Button {
+                        viewModel.selectFilter(filter)
+                    } label: {
+                        Text(filter.title)
+                            .font(.subheadline.weight(selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? Color.white : Color.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 14)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(selected ? Color.indigo : Color(.secondarySystemGroupedBackground))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("timeline.filter.\(filter.rawValue)")
+                    .accessibilityValue(filter.title)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(.vertical, 1)
+        }
+        .accessibilityIdentifier("timeline.filterRow")
+    }
+
+    private var daySectionHeader: some View {
+        AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
+            Text(TimelinePresentation.dayTitle(for: viewModel.selectedDay))
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("timeline.selectedDay.title")
+        } trailing: {
+            Text("\(viewModel.dayEntries.count) 条")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("timeline.selectedDay.count")
+        }
+    }
+
+    @ViewBuilder
+    private var dayEntriesSection: some View {
+        let dayEntries = viewModel.dayEntries
+        if dayEntries.isEmpty {
+            emptyDayCard
+        } else {
+            entryList(dayEntries)
+        }
+    }
+
+    /// Large lists stay lazy for memory and day-switch latency. At accessibility text sizes a short
+    /// day list renders eagerly so every row (including a freshly saved receipt below the tall
+    /// composer/calendar/actions) exists for VoiceOver and automation without scrolling quirks.
+    @ViewBuilder
+    private func entryList(_ list: [TimelineEntry]) -> some View {
+        if dynamicTypeSize.isAccessibilitySize && list.count <= 60 {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(list) { entryRow($0) }
+            }
+        } else {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(list) { entryRow($0) }
+            }
+        }
+    }
+
+    private func entryRow(_ entry: TimelineEntry) -> some View {
+        EntryRowView(
+            entry: entry,
+            isExpanded: viewModel.isExpanded(entry.id),
+            onToggleExpand: { viewModel.toggleExpanded(entry.id) }
+        )
+    }
+
+    private var emptyDayCard: some View {
+        let filteredOut = viewModel.count(for: viewModel.selectedDay) > 0 && viewModel.selectedFilter != .all
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(filteredOut ? "没有符合筛选的记录" : "这一天没有记录", systemImage: "calendar")
+                .font(.headline)
+                .foregroundStyle(.primary)
+            Text(filteredOut ? "可以切换到「全部」查看当天的记录。" : "可以从日期带或日历选择其他日期，或点「今天」返回。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("timeline.emptyDay")
+    }
+
+    @ViewBuilder
+    private var undatedSection: some View {
+        let undated = viewModel.undatedEntriesForDisplay
+        if !undated.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("无日期（\(undated.count)）")
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("timeline.undated.title")
+                entryList(undated)
+            }
         }
     }
 
@@ -231,6 +589,11 @@ struct TimelineScreen: View {
         return receipt
     }
 
+    @MainActor
+    func performSelectDay(_ day: EventCalendarDay) {
+        viewModel.selectDay(day)
+    }
+
     private func handleSubmit() {
         isComposerFocused = false
         _ = performSubmitAction()
@@ -246,28 +609,43 @@ struct TimelineScreen: View {
     }
 }
 
-struct EntryCardView: View {
+struct EntryRowView: View {
     let entry: TimelineEntry
+    let isExpanded: Bool
+    let onToggleExpand: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        let timeText = TimelineDateFormatter.formatOccurred(entry)
+        let timeText = TimelinePresentation.timeText(for: entry)
         VStack(alignment: .leading, spacing: 10) {
-            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
-                Text(timeText)
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } trailing: {
-                ReceiptStatusBadge(status: entry.receiptStatus)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    cardLink(timeText: timeText)
+                    expandButton
+                }
+            } else {
+                HStack(alignment: .top, spacing: 8) {
+                    cardLink(timeText: timeText)
+                    expandButton
+                }
             }
 
-            Text(entry.summary)
-                .font(.body)
-                .foregroundStyle(.primary)
-                .multilineTextAlignment(.leading)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 6 : 3)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if isExpanded {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(TimelinePresentation.fullOccurredText(for: entry))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("timeline.entry.expandedOccurredAt")
+                    Text(entry.rawText)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("timeline.entry.rawText")
+                }
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -275,11 +653,59 @@ struct EntryCardView: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(Color(.secondarySystemGroupedBackground))
         )
+    }
+
+    private func cardLink(timeText: String) -> some View {
+        NavigationLink(value: entry.id) {
+            VStack(alignment: .leading, spacing: 4) {
+                AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
+                    Text(timeText)
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } trailing: {
+                    if entry.isCorrected {
+                        Text("已修正")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.indigo)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule(style: .continuous).fill(Color.indigo.opacity(0.12)))
+                    }
+                }
+
+                Text(entry.summary)
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("timeline.entry.card")
         .accessibilityLabel("\(timeText)，\(entry.summary)")
         .accessibilityValue(entry.receiptStatus.displayTitle)
         .accessibilityHint("轻点查看记录详情")
+    }
+
+    private var expandButton: some View {
+        Button(action: onToggleExpand) {
+            Label(isExpanded ? "收起" : "原文", systemImage: isExpanded ? "chevron.up" : "chevron.down")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.indigo)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 13)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("timeline.entry.expand")
+        .accessibilityLabel(isExpanded ? "收起原文" : "展开原文")
     }
 }
 
@@ -297,46 +723,5 @@ struct ReceiptStatusBadge: View {
                     .fill(Color.indigo.opacity(0.12))
             )
             .accessibilityIdentifier("timeline.entry.status")
-    }
-}
-
-@MainActor
-enum TimelineDateFormatter {
-    private static let gregorianCalendar = Calendar(identifier: .gregorian)
-    private static let zhLocale = Locale(identifier: "zh_Hans_CN")
-    private static var formatterCache: [String: DateFormatter] = [:]
-
-    static func formatOccurred(_ entry: TimelineEntry) -> String {
-        format(date: entry.occurredAt, timeZoneId: entry.originalTimeZoneId, utcOffsetSeconds: entry.originalUtcOffsetSeconds)
-    }
-
-    static func formatReceived(_ entry: TimelineEntry) -> String {
-        format(date: entry.receivedAt, timeZoneId: entry.originalTimeZoneId, utcOffsetSeconds: entry.originalUtcOffsetSeconds)
-    }
-
-    static func formatTimeZone(_ entry: TimelineEntry) -> String {
-        let sign = entry.originalUtcOffsetSeconds >= 0 ? "+" : "-"
-        let absSeconds = abs(entry.originalUtcOffsetSeconds)
-        let hours = absSeconds / 3600
-        let minutes = (absSeconds % 3600) / 60
-        let offset = String(format: "UTC%@%02d:%02d", sign, hours, minutes)
-        return "\(entry.originalTimeZoneId) (\(offset))"
-    }
-
-    private static func format(date: Date, timeZoneId: String, utcOffsetSeconds: Int) -> String {
-        let key = "\(timeZoneId)|\(utcOffsetSeconds)"
-        let formatter: DateFormatter
-        if let cached = formatterCache[key] {
-            formatter = cached
-        } else {
-            let created = DateFormatter()
-            created.calendar = gregorianCalendar
-            created.locale = zhLocale
-            created.timeZone = TimeZone(identifier: timeZoneId) ?? TimeZone(secondsFromGMT: utcOffsetSeconds) ?? .current
-            created.dateFormat = "yyyy-MM-dd HH:mm"
-            formatterCache[key] = created
-            formatter = created
-        }
-        return formatter.string(from: date)
     }
 }

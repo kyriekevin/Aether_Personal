@@ -48,7 +48,7 @@ struct PersonalApp: App {
                 faultInjector: faultInjector
             )
         }
-        let vm = TimelineViewModel(storeFactory: makeStore)
+        let vm = TimelineViewModel(storeFactory: makeStore, clock: clock)
         vm.loadEntries()
 
         let spacesVM = SpacesViewModel(storeFactory: makeStore, clock: clock)
