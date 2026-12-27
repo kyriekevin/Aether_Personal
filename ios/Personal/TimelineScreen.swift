@@ -57,9 +57,13 @@ struct TimelineScreen: View {
                             QuickCoffeeCardView(
                                 viewModel: quickCoffeeViewModel,
                                 snapshot: viewModel.quickCoffeeSnapshot(
-                                    on: quickCoffeeViewModel.today,
+                                    on: viewModel.selectedDay,
                                     logs: quickCoffeeViewModel.logs
                                 ),
+                                todayTotalCups: viewModel.quickCoffeeSnapshot(
+                                    on: quickCoffeeViewModel.today,
+                                    logs: quickCoffeeViewModel.logs
+                                ).totalCups,
                                 onTap: { _ = performQuickCoffeeTapAction() },
                                 onUndo: { _ = performQuickCoffeeUndoAction() }
                             )

@@ -8,11 +8,20 @@ import PersonalCore
 struct QuickCoffeeCardView: View {
     let viewModel: QuickCoffeeViewModel
     let snapshot: QuickCoffeeSnapshot
+    let todayTotalCups: Int
     let onTap: () -> Void
     let onUndo: () -> Void
 
     @State private var isDetailExpanded = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var isViewingToday: Bool {
+        snapshot.day == viewModel.today
+    }
+
+    static func confirmedReceiptText(todayTotalCups: Int) -> String {
+        "已记 1 杯咖啡，今天共 \(todayTotalCups) 杯"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -33,11 +42,11 @@ struct QuickCoffeeCardView: View {
                 )
             }
 
-            if let latest = viewModel.latestTodayLog {
+            if isViewingToday, let latest = viewModel.latestTodayLog {
                 let confirmed = latest.state == .confirmed
                 let receiptText = confirmed
-                    ? "已记 1 杯咖啡，今天共 \(snapshot.totalCups) 杯"
-                    : "已撤回这一杯，今天共 \(snapshot.totalCups) 杯"
+                    ? Self.confirmedReceiptText(todayTotalCups: todayTotalCups)
+                    : "已撤回这一杯，今天共 \(todayTotalCups) 杯"
                 Label(
                     receiptText,
                     systemImage: confirmed ? "checkmark.circle.fill" : "arrow.uturn.backward.circle.fill"
@@ -99,7 +108,10 @@ struct QuickCoffeeCardView: View {
     }
 
     private var todayCountText: some View {
-        Text("今天 \(snapshot.totalCups) 杯")
+        let countLabel = isViewingToday
+            ? "今天 \(snapshot.totalCups) 杯"
+            : "\(snapshot.day.month)月\(snapshot.day.day)日 \(snapshot.totalCups) 杯"
+        return Text(countLabel)
             .font(.headline.weight(.semibold).monospacedDigit())
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("timeline.quickCoffee.todayCount")
@@ -131,14 +143,14 @@ struct QuickCoffeeCardView: View {
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 6) {
                 tapButton
-                if viewModel.canUndoLatestTap {
+                if isViewingToday && viewModel.canUndoLatestTap {
                     undoButton
                 }
             }
         } else {
             HStack(spacing: 8) {
                 tapButton
-                if viewModel.canUndoLatestTap {
+                if isViewingToday && viewModel.canUndoLatestTap {
                     undoButton
                 }
             }
@@ -185,7 +197,7 @@ struct QuickCoffeeCardView: View {
     private var detailSection: some View {
         Divider()
         if snapshot.detailItems.isEmpty {
-            Text("今天还没有已确认的咖啡")
+            Text(isViewingToday ? "今天还没有已确认的咖啡" : "该日还没有已确认的咖啡")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -221,8 +233,11 @@ extension TimelineScreen {
         let receipt = quickCoffeeViewModel.recordTap()
         if receipt != nil {
             let day = quickCoffeeViewModel.today
+            if viewModel.selectedDay != day {
+                viewModel.selectDay(day)
+            }
             let snapshot = viewModel.quickCoffeeSnapshot(on: day, logs: quickCoffeeViewModel.logs)
-            announceQuickCoffee("已记 1 杯咖啡，今天共 \(snapshot.totalCups) 杯")
+            announceQuickCoffee(QuickCoffeeCardView.confirmedReceiptText(todayTotalCups: snapshot.totalCups))
         } else if let errorMessage = quickCoffeeViewModel.errorMessage {
             announceQuickCoffee(errorMessage)
         }
@@ -245,8 +260,7 @@ extension TimelineScreen {
 
     /// Shared accessibility announcement used by quick coffee tap and undo actions.
     @MainActor
-    func announceQuickCoffee(_ message: String?) {
-        guard let message else { return }
+    func announceQuickCoffee(_ message: String) {
         UIAccessibility.post(notification: .announcement, argument: message)
     }
 }

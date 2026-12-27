@@ -1010,4 +1010,77 @@ final class QuickCoffeeTests: XCTestCase {
         XCTAssertEqual(restartedLogs.count, 1)
         XCTAssertEqual(restartedLogs.first?.id, receipt.log.id)
     }
+
+    @MainActor
+    func testReviewGuards_ValidationErrorKeepsUndoMidnightClearsPendingAndManualOrderIsDeterministic() throws {
+        let tz = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let day1Date = try quickCoffeeDate(2026, 12, 26, 23, 59, timeZone: tz)
+        let day2Date = try quickCoffeeDate(2026, 12, 27, 0, 1, timeZone: tz)
+        let day1 = EventCalendarDay(year: 2026, month: 12, day: 26)
+        let day2 = EventCalendarDay(year: 2026, month: 12, day: 27)
+        let clock = QuickCoffeeTestClock(date: day1Date, timeZone: tz)
+        let storeURL = makeStoreURL("review-guards.sqlite")
+        let fault = WriteFaultInjector()
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock, faultInjector: fault)
+        let viewModel = QuickCoffeeViewModel(store: store, clock: clock)
+        XCTAssertTrue(viewModel.loadLogs())
+
+        // 1. Pre-write validation error must NOT suppress undo on an existing confirmed cup.
+        let validTap = try XCTUnwrap(viewModel.recordTap())
+        XCTAssertTrue(viewModel.canUndoLatestTap)
+        XCTAssertNil(viewModel.recordTap(caffeineMg: 0))
+        XCTAssertNotNil(viewModel.errorMessage)
+        XCTAssertTrue(viewModel.canUndoLatestTap, "Pre-write validation failure must not lock undo")
+        let undoneValid = try XCTUnwrap(viewModel.undoLastTap())
+        XCTAssertEqual(undoneValid.id, validTap.log.id)
+        XCTAssertEqual(undoneValid.state, .undone)
+
+        // 2. Pending request identity from Day 1 must clear on midnight rollover so Day 2 tap counts.
+        let failingStore = try SQLiteTimelineStore(
+            storageURL: storeURL,
+            clock: clock,
+            faultInjector: WriteFaultInjector(remainingFailures: 1)
+        )
+        let rolloverViewModel = QuickCoffeeViewModel(store: failingStore, clock: clock)
+        XCTAssertTrue(rolloverViewModel.loadLogs())
+        XCTAssertNil(rolloverViewModel.recordTap())
+        XCTAssertNotNil(rolloverViewModel.errorMessage)
+        clock.set(date: day2Date)
+        XCTAssertTrue(rolloverViewModel.refreshToday())
+        let day2Tap = try XCTUnwrap(rolloverViewModel.recordTap())
+        XCTAssertEqual(day2Tap.log.occurredDay, day2)
+        XCTAssertFalse(day2Tap.wasDeduplicated)
+
+        // 3. Multiple manual coffee entries on the same day keep deterministic entry-order rows.
+        clock.set(date: try quickCoffeeDate(2026, 12, 26, 9, 0, timeZone: tz))
+        let morning = try store.saveCapture(rawText: "早上一杯拿铁", requestId: "det-morning").entry
+        let morningAdded = try store.addLocalResults(
+            entryId: morning.id,
+            drafts: [LocalResultDraft(kind: .coffee(cups: 1))],
+            requestId: "det-morning-add"
+        )
+        _ = try store.confirmLocalResults(
+            entryId: morning.id,
+            items: morningAdded.results.map(LocalResultGuard.init),
+            requestId: "det-morning-confirm"
+        )
+        clock.set(date: try quickCoffeeDate(2026, 12, 26, 15, 0, timeZone: tz))
+        let afternoon = try store.saveCapture(rawText: "下午一杯美式", requestId: "det-afternoon").entry
+        let afternoonAdded = try store.addLocalResults(
+            entryId: afternoon.id,
+            drafts: [LocalResultDraft(kind: .coffee(cups: 1))],
+            requestId: "det-afternoon-add"
+        )
+        _ = try store.confirmLocalResults(
+            entryId: afternoon.id,
+            items: afternoonAdded.results.map(LocalResultGuard.init),
+            requestId: "det-afternoon-confirm"
+        )
+        let entries = try store.fetchEntries()
+        let results = try store.fetchAllLocalResults()
+        let order1 = QuickCoffeeSnapshot(day: day1, logs: [], entries: entries, localResults: results).detailItems.map(\.timeText)
+        let order2 = QuickCoffeeSnapshot(day: day1, logs: [], entries: entries, localResults: results.reversed()).detailItems.map(\.timeText)
+        XCTAssertEqual(order1, order2, "Manual coffee detail order must be deterministic regardless of input result order")
+        XCTAssertEqual(order1, ["15:00", "09:00"])
+    }
 }

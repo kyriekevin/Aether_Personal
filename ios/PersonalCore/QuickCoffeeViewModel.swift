@@ -9,7 +9,6 @@ public final class QuickCoffeeViewModel {
     public private(set) var logs: [QuickCoffeeLog] = []
     public private(set) var errorMessage: String?
     public private(set) var storageErrorMessage: String?
-    public private(set) var lastReceipt: QuickCoffeeRecordReceipt?
 
     /// Published local day used by the card and undo targeting. Reading `today` observes this
     /// stored value so a rollover refresh triggers a SwiftUI re-render.
@@ -55,6 +54,8 @@ public final class QuickCoffeeViewModel {
         let current = EventCalendarDay(date: clock.now(), timeZone: clock.currentTimeZone())
         guard current != observedToday else { return false }
         observedToday = current
+        // Never carry a prior day's unresolved tap request across local midnight into a new day.
+        pendingRecordRequestId = nil
         return true
     }
 
@@ -119,8 +120,8 @@ public final class QuickCoffeeViewModel {
         let resolvedRequestId = requestId ?? pendingRecordRequestId ?? UUID().uuidString
         return withStore(
             failureMessage: "未能保存这一杯，请重试",
-            onFailure: { _ in
-                if !explicitRequestId {
+            onFailure: { error in
+                if !explicitRequestId, !Self.isPreWriteValidationError(error) {
                     self.pendingRecordRequestId = resolvedRequestId
                 }
                 // The commit may have succeeded before the refresh failed: try to reload so the
@@ -132,9 +133,9 @@ public final class QuickCoffeeViewModel {
         ) { activeStore in
             let receipt = try activeStore.recordQuickCoffee(requestId: resolvedRequestId, caffeineMg: caffeineMg)
             logs = try activeStore.fetchQuickCoffeeLogs()
-            lastReceipt = receipt
             pendingRecordRequestId = nil
             errorMessage = nil
+            storageErrorMessage = nil
             return receipt
         }
     }
@@ -147,12 +148,7 @@ public final class QuickCoffeeViewModel {
         refreshToday()
         guard pendingRecordRequestId == nil else { return nil }
         guard let latestToday = latestTodayLog else { return nil }
-        return withStore(failureMessage: "未能撤回这一杯，请重试") { activeStore in
-            let updated = try activeStore.undoQuickCoffee(id: latestToday.id)
-            logs = try activeStore.fetchQuickCoffeeLogs()
-            errorMessage = nil
-            return updated
-        }
+        return undoQuickCoffee(id: latestToday.id)
     }
 
     /// Undoes one specific quick coffee log by id (idempotent). Public read/mutation API for
@@ -164,8 +160,16 @@ public final class QuickCoffeeViewModel {
             let updated = try activeStore.undoQuickCoffee(id: id)
             logs = try activeStore.fetchQuickCoffeeLogs()
             errorMessage = nil
+            storageErrorMessage = nil
             return updated
         }
+    }
+
+    private static func isPreWriteValidationError(_ error: Error) -> Bool {
+        if case TimelineStoreError.invalidQuickCoffee = error {
+            return true
+        }
+        return false
     }
 
     private static func errorText(for error: Error, fallback: String) -> String {

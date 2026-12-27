@@ -549,23 +549,27 @@ final class QuickCoffeeUITests: XCTestCase {
             screenshot: "ac3_04_after_midnight_new_day_one_cup",
             in: day2
         )
-        day2.terminate()
 
-        // Reopening the previous local day still shows exactly its own 23:59 cup.
-        let day1Again = makeApp(resetStore: false, clock: "2026-12-26T23:59:00+08:00")
-        day1Again.launch()
-        XCTAssertTrue(day1Again.staticTexts["时光"].waitForExistence(timeout: 10))
-        scrollToQuickCoffee(in: day1Again)
-        waitForLabel("timeline.quickCoffee.todayCount", equals: "今天 1 杯", in: day1Again)
-        waitForLabel("timeline.quickCoffee.receipt", equals: "已记 1 杯咖啡，今天共 1 杯", in: day1Again)
-        day1Again.buttons["timeline.quickCoffee.detailToggle"].tap()
-        XCTAssertEqual(waitForDetailItems(count: 1, in: day1Again).first, "一点记 23:59 · 1 杯 · 剂量 未知")
+        // Directly selecting the previous day on the calendar from Day 2 shows Day 1's 23:59 cup
+        // without rewinding the clock.
+        let calendarToggle = day2.buttons["timeline.calendar.toggle"]
+        scrollToElement(calendarToggle, in: day2, direction: .up)
+        XCTAssertTrue(calendarToggle.waitForExistence(timeout: 5))
+        calendarToggle.tap()
+        let day1Cell = day2.buttons["calendar.day.2026-12-26"]
+        XCTAssertTrue(day1Cell.waitForExistence(timeout: 5))
+        day1Cell.tap()
+        scrollToQuickCoffee(in: day2)
+        waitForLabel("timeline.quickCoffee.todayCount", equals: "12月26日 1 杯", in: day2)
+        XCTAssertFalse(day2.buttons["timeline.quickCoffee.undo"].exists, "Yesterday's cup stays read-only from Day 2")
+        XCTAssertEqual(waitForDetailItems(count: 1, in: day2).first, "一点记 23:59 · 1 杯 · 剂量 未知")
         captureScreenshotShowing(
-            detailItemElements(in: day1Again).firstMatch,
+            detailItemElements(in: day2).firstMatch,
             named: "previousDayDetail",
             screenshot: "ac3_05_previous_day_still_own_cup",
-            in: day1Again
+            in: day2
         )
+        day2.terminate()
     }
 
     // Error recovery (UI): a failed tap commit shows a retryable Chinese message, keeps the count

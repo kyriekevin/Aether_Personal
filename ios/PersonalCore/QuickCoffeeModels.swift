@@ -132,7 +132,6 @@ public protocol QuickCoffeeStore: Sendable {
 /// quick cups on `day` plus each confirmed manual-entry coffee once) lives in one place.
 public struct QuickCoffeeSnapshot: Sendable, Equatable {
     public let day: EventCalendarDay
-    public let confirmedQuickLogs: [QuickCoffeeLog]
     public let quickCupCount: Int
     public let manualCupCount: Int
     public let totalCups: Int
@@ -146,25 +145,37 @@ public struct QuickCoffeeSnapshot: Sendable, Equatable {
         localResults: [LocalResult]
     ) {
         let confirmedLogs = logs.filter { $0.state == .confirmed && $0.occurredDay == day }
-        let entriesById = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var manualItems: [QuickCoffeeDetailItem] = []
+        var entryIndexById: [UUID: (index: Int, entry: TimelineEntry)] = [:]
+        for (index, entry) in entries.enumerated() where entryIndexById[entry.id] == nil {
+            entryIndexById[entry.id] = (index, entry)
+        }
+        var rankedManualItems: [(entryIndex: Int, resultId: String, item: QuickCoffeeDetailItem)] = []
         for result in localResults {
             guard result.state == .confirmed,
                   case .coffee(let cups) = result.kind,
-                  let entry = entriesById[result.entryId],
-                  entry.eventDay == day else {
+                  let found = entryIndexById[result.entryId],
+                  found.entry.eventDay == day else {
                 continue
             }
-            manualItems.append(
-                QuickCoffeeDetailItem(
+            rankedManualItems.append((
+                entryIndex: found.index,
+                resultId: result.id.uuidString,
+                item: QuickCoffeeDetailItem(
                     id: "manual-\(result.id.uuidString)",
                     source: .manualEntry,
-                    timeText: entry.rowTimeText,
+                    timeText: found.entry.rowTimeText,
                     cups: cups,
                     doseText: "未知"
                 )
-            )
+            ))
         }
+        rankedManualItems.sort {
+            if $0.entryIndex != $1.entryIndex {
+                return $0.entryIndex < $1.entryIndex
+            }
+            return $0.resultId < $1.resultId
+        }
+        let manualItems = rankedManualItems.map(\.item)
         let quickItems = confirmedLogs.map { log in
             QuickCoffeeDetailItem(
                 id: log.id.uuidString,
@@ -193,7 +204,6 @@ public struct QuickCoffeeSnapshot: Sendable, Equatable {
         }
 
         self.day = day
-        self.confirmedQuickLogs = confirmedLogs
         self.quickCupCount = confirmedLogs.count
         self.manualCupCount = manualCups
         self.totalCups = total
