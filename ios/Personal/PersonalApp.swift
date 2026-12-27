@@ -20,6 +20,7 @@ struct PersonalApp: App {
     @State private var photoReviewViewModel: PhotoReviewViewModel
     @State private var quickCoffeeViewModel: QuickCoffeeViewModel
     @State private var noteParseViewModel: NoteParseViewModel
+    @State private var matterViewModel: MatterViewModel
 
     init() {
         #if DEBUG
@@ -97,12 +98,19 @@ struct PersonalApp: App {
             timeoutDuration: parseTimeout
         )
 
+        let matterVM = MatterViewModel(
+            storeFactory: makeStore,
+            clock: clock
+        )
+        matterVM.loadMatters()
+
         _viewModel = State(initialValue: vm)
         _spacesViewModel = State(initialValue: spacesVM)
         _savedLinksViewModel = State(initialValue: savedLinksVM)
         _photoReviewViewModel = State(initialValue: photoReviewVM)
         _quickCoffeeViewModel = State(initialValue: quickCoffeeVM)
         _noteParseViewModel = State(initialValue: noteParseVM)
+        _matterViewModel = State(initialValue: matterVM)
     }
 
     var body: some Scene {
@@ -113,7 +121,8 @@ struct PersonalApp: App {
                 savedLinksViewModel: savedLinksViewModel,
                 photoReviewViewModel: photoReviewViewModel,
                 quickCoffeeViewModel: quickCoffeeViewModel,
-                noteParseViewModel: noteParseViewModel
+                noteParseViewModel: noteParseViewModel,
+                matterViewModel: matterViewModel
             )
             .tint(.indigo)
             .onChange(of: scenePhase) { _, newPhase in
@@ -125,6 +134,8 @@ struct PersonalApp: App {
                 photoReviewViewModel.recheckAuthorization()
                 // Republish the quick coffee card's local day on foreground.
                 quickCoffeeViewModel.refreshToday()
+                // Re-evaluate due/actionable local matters against the current clock on foreground.
+                matterViewModel.refreshActionableMatters()
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }

@@ -159,6 +159,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createPhotoReviewTablesIfNeeded()
         try createQuickCoffeeTablesIfNeeded()
         try createNoteParseTablesIfNeeded()
+        try createMatterTablesIfNeeded()
     }
 
     /// Quick coffee tables are additive: archives from earlier tickets gain an empty table on open
@@ -913,6 +914,9 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 sqlite3_bind_text(stmt, 1, LocalResultState.undone.rawValue, -1, sqliteTransient)
                 sqlite3_bind_int64(stmt, 2, nowMs)
                 sqlite3_bind_text(stmt, 3, id.uuidString, -1, sqliteTransient)
+            }
+            if existing.category == .promise {
+                try pauseLinkedMatterForUndoneSourceLocked(localResultId: id, nowMs: nowMs)
             }
             if faultInjector.consumeFailureIfArmed() {
                 throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
