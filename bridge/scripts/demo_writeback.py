@@ -49,69 +49,83 @@ def entity_write_calls(wire_lines):
     return [args for name, args in tool_calls(wire_lines) if name == "entity_write"]
 
 
+def make_server_error_tap(tap_dir: pathlib.Path, real_bin: str, wire_log: pathlib.Path) -> pathlib.Path:
+    """Create a stdio proxy that forwards reads to Spaces but rejects entity_write with a server error."""
+    tap_script = tap_dir / "spaces-server-error-tap"
+    tap_script.write_text(
+        f"""#!/usr/bin/python3
+import json, os, subprocess, sys, threading
+
+real_bin = {json.dumps(real_bin)}
+log_path = {json.dumps(str(wire_log))}
+write_lock = threading.Lock()
+
+proc = subprocess.Popen(
+    [real_bin] + sys.argv[1:],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+)
+
+def send_stdout(line_bytes):
+    with write_lock:
+        os.write(sys.stdout.fileno(), line_bytes)
+
+def pump_in():
+    with open(log_path, "ab") as lf:
+        while True:
+            line = sys.stdin.buffer.readline()
+            if not line:
+                break
+            with write_lock:
+                lf.write(line)
+                lf.flush()
+            try:
+                msg = json.loads(line.decode("utf-8"))
+            except Exception:
+                msg = {{}}
+            params = msg.get("params") or {{}}
+            if msg.get("method") == "tools/call" and params.get("name") == "entity_write" and "id" in msg:
+                err = {{"jsonrpc": "2.0", "id": msg["id"], "error": {{"code": -32000, "message": "permission denied (injected server error)"}}}}
+                send_stdout((json.dumps(err, ensure_ascii=False) + "\\n").encode("utf-8"))
+                continue
+            proc.stdin.write(line)
+            proc.stdin.flush()
+    proc.stdin.close()
+
+def pump_out(src, dst_fd, lock_output):
+    src_fd = src.fileno()
+    while True:
+        chunk = os.read(src_fd, 4096)
+        if not chunk:
+            break
+        if lock_output:
+            with write_lock:
+                os.write(dst_fd, chunk)
+        else:
+            os.write(dst_fd, chunk)
+
+t_in = threading.Thread(target=pump_in, daemon=True)
+t_out = threading.Thread(target=pump_out, args=(proc.stdout, sys.stdout.fileno(), True), daemon=True)
+t_err = threading.Thread(target=pump_out, args=(proc.stderr, sys.stderr.fileno(), False), daemon=True)
+t_in.start()
+t_out.start()
+t_err.start()
+rc = proc.wait()
+t_in.join(timeout=2)
+t_out.join(timeout=2)
+t_err.join(timeout=2)
+sys.exit(rc)
+""",
+        encoding="utf-8",
+    )
+    os.chmod(tap_script, 0o755)
+    return tap_script
+
+
 def writeback_fixture():
-    return {
-        "format": 1,
-        "seq": 10,
-        "spaces": [
-            {
-                "id": "s1",
-                "name": "合成账本",
-                "types": [
-                    {
-                        "key": "expense",
-                        "name": "支出",
-                        "props": [
-                            {"key": "amount", "name": "金额", "kind": "number"},
-                            {"key": "note", "name": "备注", "kind": "text"},
-                        ],
-                        "flow": [
-                            {"name": "待核", "phase": "todo"},
-                            {"name": "已核", "phase": "done"},
-                        ],
-                    },
-                    {
-                        "key": "secret",
-                        "name": "隐私备忘",
-                        "props": [{"key": "body", "name": "内容", "kind": "text"}],
-                        "flow": [
-                            {"name": "草稿", "phase": "todo"},
-                            {"name": "完成", "phase": "done"},
-                        ],
-                    },
-                ],
-                "entities": [
-                    {
-                        "id": "e2",
-                        "type": "expense",
-                        "title": "午饭",
-                        "status": "已核",
-                        "values": {"amount": 286, "note": "周六地铁前午饭"},
-                        "created": "2026-12-26T04:34:00Z",
-                        "updated": "2026-12-26T04:34:00Z",
-                    },
-                    {
-                        "id": "e3",
-                        "type": "expense",
-                        "title": "午饭",
-                        "status": "已核",
-                        "values": {"amount": 120, "note": "同标题第二笔"},
-                        "created": "2026-12-26T04:35:00Z",
-                        "updated": "2026-12-26T04:35:00Z",
-                    },
-                    {
-                        "id": "e9",
-                        "type": "secret",
-                        "title": "无关分类绝密标题",
-                        "status": "完成",
-                        "values": {"body": "DO_NOT_LEAK"},
-                        "created": "2026-12-26T04:36:00Z",
-                        "updated": "2026-12-26T04:36:00Z",
-                    },
-                ],
-            }
-        ],
-    }
+    fixture_path = pathlib.Path(__file__).with_name("writeback_fixture.json")
+    return json.loads(fixture_path.read_text(encoding="utf-8"))
 
 
 def managed_fixture():
@@ -337,8 +351,11 @@ def main() -> int:
         assert after_entities["e2"]["values"]["note"] == "周六地铁前午饭（已核对）"
         assert after_entities["e2"]["values"]["amount"] == 286
         readback_entity = receipt["readback"]["entity"]
-        for key in ("id", "type", "title", "status", "phase", "values", "created", "updated"):
-            assert after_entities["e2"][key] == readback_entity[key], "receipt readback != independent query on " + key
+        compared_keys = ("id", "type", "title", "status", "phase", "values", "created", "updated")
+        receipt_matches_independent_query = all(
+            after_entities["e2"][key] == readback_entity[key] for key in compared_keys
+        )
+        assert receipt_matches_independent_query, "receipt readback != independent query"
         assert after_entities["e2"]["title"] == before_entities["e2"]["title"]
         assert after_entities["e2"]["status"] == before_entities["e2"]["status"]
         assert after_entities["e2"]["created"] == before_entities["e2"]["created"]
@@ -351,7 +368,8 @@ def main() -> int:
         )
         assert rc == 0, "lookup_sibling_after failed: " + out + err
         sibling_after = parse_json(out)["entity"]
-        assert sibling_after["values"] == sibling_before["values"]
+        sibling_unchanged = sibling_after["values"] == sibling_before["values"]
+        assert sibling_unchanged
 
         rc, out, err = run_case(
             "replay_confirm_same_request",
@@ -559,6 +577,59 @@ def main() -> int:
             "reason": "missing --allow and OS chmod 000 both access_denied with zero writes",
         })
 
+        # ---- Explicit server error: surfaced (not unknown), readback attempted, zero blind retry ----
+        fault_wire_log = root / "wire_fault.jsonl"
+        fault_tap = make_server_error_tap(tap_dir, args.spaces_bin, fault_wire_log)
+        server_error_dir = root / "data_server_error"
+        server_error_dir.mkdir()
+        server_error_file = server_error_dir / "spaces.json"
+        server_error_hash_before = write_json(server_error_file, writeback_fixture())
+        server_error_proposal = root / "server_error_proposal.json"
+        rc, out, err = run_case(
+            "server_error_preview",
+            ["write-preview", "--data", str(server_error_dir), "--spaces-bin", str(fault_tap), "--space", "s1",
+             "--category", "expense", "--id", "e2", "--allow", "s1:expense", "--field", "note",
+             "--value", "服务端拒绝不得写入", "--out", str(server_error_proposal), "--format", "json"],
+            server_error_dir,
+        )
+        assert rc == 0, "server error preview failed: " + out + err
+        rc, out, err = run_case(
+            "server_error_confirm_surfaces_error_no_retry",
+            ["write-confirm", "--data", str(server_error_dir), "--spaces-bin", str(fault_tap),
+             "--proposal", str(server_error_proposal), "--allow", "s1:expense", "--confirm",
+             "--exclusive-test-copy", "--format", "json"],
+            server_error_dir,
+        )
+        assert rc == 12, "server error confirm expected exit 12, got %s: %s" % (rc, out)
+        server_error_json = parse_json(out)
+        assert "status" not in server_error_json
+        assert server_error_json["error"]["code"] == "access_denied"
+        assert "permission denied" in server_error_json["error"].get("detail", "")
+        server_error_hash_after = sha256_file(server_error_file)
+        assert server_error_hash_after == server_error_hash_before
+        fault_wire = read_wire(fault_wire_log)
+        fault_tools = tool_calls(fault_wire)
+        fault_write_positions = [i for i, (name, _) in enumerate(fault_tools) if name == "entity_write"]
+        assert len(fault_write_positions) == 1, "must not blind-retry on server error"
+        readback_after_write = any(name == "query" for name, _ in fault_tools[fault_write_positions[0] + 1:])
+        assert readback_after_write, "independent readback query must run after explicit server error"
+        server_error_behavior = {
+            "exit_code": rc,
+            "error_code": server_error_json["error"]["code"],
+            "write_attempts_on_fault_wire": len(fault_write_positions),
+            "readback_query_after_write": readback_after_write,
+            "blind_retry": len(fault_write_positions) > 1,
+            "delete_called": "delete" in [name for name, _ in fault_tools],
+            "fixture_unchanged": server_error_hash_after == server_error_hash_before,
+        }
+        hash_proofs.append({
+            "fixture": "data_server_error/spaces.json",
+            "sha256_before": server_error_hash_before,
+            "sha256_after": server_error_hash_after,
+            "unchanged": server_error_hash_after == server_error_hash_before,
+            "reason": "explicit server error surfaced; independent readback attempted; zero blind retry",
+        })
+
         # ---- External wire proof ----
         wire_lines = read_wire(wire_log)
         calls = tool_calls(wire_lines)
@@ -569,15 +640,17 @@ def main() -> int:
         assert len(writes) == 2, "expected exactly 2 entity_write calls, got %d" % len(writes)
         assert writes[0] == {"space": "s1", "id": "e2", "values": {"note": "周六地铁前午饭（已核对）"}}
         assert writes[1] == {"space": "s1", "id": "e2", "values": {"note": "周六地铁前午饭"}}
-        assert "delete" not in tool_counts
-        assert set(tool_counts.keys()).issubset({"schema", "query", "entity_write"})
+        delete_called = "delete" in tool_counts
+        only_allowed_tools = set(tool_counts.keys()).issubset({"schema", "query", "entity_write"})
+        assert not delete_called
+        assert only_allowed_tools
         for w in writes:
             assert set(w.keys()) == {"space", "id", "values"}
             assert set(w["values"].keys()) == {"note"}
 
         proof = {
             "permission_status": {
-                "isolated_temp_synthetic_write": "granted by PA-27 ticket red lines; executed in temp copy only",
+                "isolated_temp_synthetic_write": "granted by owner 2026-12-27 instruction for isolated synthetic temp copies only (see authorization.md); executed in temp copy only",
                 "real_production_write": "blocked (not requested; out of scope for PA-27)",
                 "missing_permission_cases": "refused with access_denied exit 12; zero writes",
             },
@@ -585,14 +658,15 @@ def main() -> int:
             "tool_counts": tool_counts,
             "entity_write_calls": writes,
             "exact_write_count": len(writes),
-            "delete_called": False,
-            "only_schema_query_entity_write_called": True,
+            "delete_called": delete_called,
+            "only_schema_query_entity_write_called": only_allowed_tools,
             "fixture_sha256_proofs": hash_proofs,
             "before_entities": before_entities,
             "after_entities": after_entities,
             "after_compensation_entities": undo_entities,
-            "sibling_unchanged": sibling_after["values"] == sibling_before["values"],
-            "receipt_matches_independent_query": True,
+            "sibling_unchanged": sibling_unchanged,
+            "receipt_matches_independent_query": receipt_matches_independent_query,
+            "server_error_behavior": server_error_behavior,
         }
 
         if evidence_dir:

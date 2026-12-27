@@ -102,70 +102,17 @@ final class WritebackTests: XCTestCase {
     }
 
     private func standardFixture() -> [String: Any] {
-        [
-            "format": 1,
-            "seq": 10,
-            "spaces": [
-                [
-                    "id": "s1",
-                    "name": "合成账本",
-                    "types": [
-                        [
-                            "key": "expense",
-                            "name": "支出",
-                            "props": [
-                                ["key": "amount", "name": "金额", "kind": "number"],
-                                ["key": "note", "name": "备注", "kind": "text"]
-                            ],
-                            "flow": [
-                                ["name": "待核", "phase": "todo"],
-                                ["name": "已核", "phase": "done"]
-                            ]
-                        ],
-                        [
-                            "key": "secret",
-                            "name": "隐私备忘",
-                            "props": [
-                                ["key": "body", "name": "内容", "kind": "text"]
-                            ],
-                            "flow": [
-                                ["name": "草稿", "phase": "todo"],
-                                ["name": "完成", "phase": "done"]
-                            ]
-                        ]
-                    ],
-                    "entities": [
-                        [
-                            "id": "e2",
-                            "type": "expense",
-                            "title": "午饭",
-                            "status": "已核",
-                            "values": ["amount": 286, "note": "周六地铁前午饭"],
-                            "created": "2026-12-26T04:34:00Z",
-                            "updated": "2026-12-26T04:34:00Z"
-                        ],
-                        [
-                            "id": "e3",
-                            "type": "expense",
-                            "title": "午饭",
-                            "status": "已核",
-                            "values": ["amount": 120, "note": "同标题第二笔"],
-                            "created": "2026-12-26T04:35:00Z",
-                            "updated": "2026-12-26T04:35:00Z"
-                        ],
-                        [
-                            "id": "e9",
-                            "type": "secret",
-                            "title": "无关分类绝密标题",
-                            "status": "完成",
-                            "values": ["body": "DO_NOT_LEAK"],
-                            "created": "2026-12-26T04:36:00Z",
-                            "updated": "2026-12-26T04:36:00Z"
-                        ]
-                    ]
-                ]
-            ]
-        ]
+        let fixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("scripts/writeback_fixture.json")
+        guard let data = try? Data(contentsOf: fixtureURL),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            XCTFail("failed to load shared writeback fixture at \(fixtureURL.path)")
+            return [:]
+        }
+        return obj
     }
 
     private func makeStandardFixture(root: URL) throws -> (dataDir: URL, file: URL, hash: String) {
@@ -295,29 +242,32 @@ final class WritebackTests: XCTestCase {
                         sc = {"total": len(ents), "groups": [{"key": "", "name": "", "count": len(ents)}], "entities": ents}
                         res = {"isError": False, "content": [{"type": "text", "text": json.dumps(sc, ensure_ascii=False)}], "structuredContent": sc}
                 elif name == "entity_write":
-                    if mode in ("break_after_apply", "timeout_after_apply"):
+                    if mode == "server_error":
+                        res = {"isError": True, "content": [{"type": "text", "text": "permission denied (injected server error)"}]}
+                    else:
+                        if mode in ("break_after_apply", "timeout_after_apply"):
+                            st = load_state()
+                            eid = args.get("id")
+                            vals = args.get("values", {})
+                            for e in st["entities"]:
+                                if e["id"] == eid:
+                                    for k, v in vals.items():
+                                        if v is None:
+                                            e["values"].pop(k, None)
+                                        else:
+                                            e["values"][k] = v
+                                    e["updated"] = "2026-12-27T00:00:00Z"
+                            save_state(st)
+                        if mode.startswith("break"):
+                            sys.stdout.flush()
+                            os._exit(0)
+                        if mode.startswith("timeout"):
+                            time.sleep(10)
+                            os._exit(0)
                         st = load_state()
-                        eid = args.get("id")
-                        vals = args.get("values", {})
-                        for e in st["entities"]:
-                            if e["id"] == eid:
-                                for k, v in vals.items():
-                                    if v is None:
-                                        e["values"].pop(k, None)
-                                    else:
-                                        e["values"][k] = v
-                                e["updated"] = "2026-12-27T00:00:00Z"
-                        save_state(st)
-                    if mode.startswith("break"):
-                        sys.stdout.flush()
-                        os._exit(0)
-                    if mode.startswith("timeout"):
-                        time.sleep(10)
-                        os._exit(0)
-                    st = load_state()
-                    ents = [e for e in st["entities"] if e["id"] == args.get("id")]
-                    sc = ents[0] if ents else {}
-                    res = {"isError": False, "content": [{"type": "text", "text": json.dumps(sc, ensure_ascii=False)}], "structuredContent": sc}
+                        ents = [e for e in st["entities"] if e["id"] == args.get("id")]
+                        sc = ents[0] if ents else {}
+                        res = {"isError": False, "content": [{"type": "text", "text": json.dumps(sc, ensure_ascii=False)}], "structuredContent": sc}
                 else:
                     res = {"isError": True, "content": [{"type": "text", "text": "disallowed"}]}
             else:
@@ -361,6 +311,10 @@ final class WritebackTests: XCTestCase {
         return text.split(separator: "\n").compactMap {
             try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
         }
+    }
+
+    private func parseAuditLog(_ url: URL) throws -> [[String: Any]] {
+        try parseRequestLog(url)
     }
 
     private func toolCallNames(_ entries: [[String: Any]]) -> [String] {
@@ -542,9 +496,7 @@ final class WritebackTests: XCTestCase {
         XCTAssertNotEqual(sha256Hex(try Data(contentsOf: fileURL)), beforeHash)
 
         // Audit log: exactly one entity_write with exact narrowed arguments, never delete
-        let auditLines = try String(contentsOf: auditFile, encoding: .utf8)
-            .split(separator: "\n")
-            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        let auditLines = try parseAuditLog(auditFile)
         let writeEntries = auditLines.filter { ($0["tool"] as? String) == "entity_write" }
         XCTAssertEqual(writeEntries.count, 1)
         let writeArgs = try XCTUnwrap(writeEntries.first?["arguments"] as? [String: Any])
@@ -876,9 +828,9 @@ final class WritebackTests: XCTestCase {
         let tools = toolCallNames(requests)
         XCTAssertEqual(tools.filter { $0 == "entity_write" }.count, 1)
         XCTAssertFalse(tools.contains("delete"))
-        let auditText = try String(contentsOf: auditFile, encoding: .utf8)
-        XCTAssertEqual(auditText.components(separatedBy: "\"tool\":\"entity_write\"").count - 1, 1)
-        XCTAssertFalse(auditText.contains("delete"))
+        let auditEntries = try parseAuditLog(auditFile)
+        XCTAssertEqual(auditEntries.filter { ($0["tool"] as? String) == "entity_write" }.count, 1)
+        XCTAssertFalse(auditEntries.contains { ($0["tool"] as? String) == "delete" })
     }
 
     // MARK: - Slice 10 (AC3): Stream break after execute, inconsistent readback => unknown, zero blind retry
@@ -1013,6 +965,78 @@ final class WritebackTests: XCTestCase {
         XCTAssertFalse(tools.contains("delete"))
     }
 
+
+    // MARK: - AC3: Explicit server error on mismatch is surfaced (not unknown), readback attempted, zero retry
+
+    func testPA27_AC3_serverErrorMismatch_surfacesExplicitErrorWithoutBlindRetry() throws {
+        let root = try makeTempDir(prefix: "pa27-s11b")
+        let homeDir = try makeTempDir(prefix: "pa27-s11b-home")
+        let dataDir = root.appendingPathComponent("data", isDirectory: true)
+        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        let stateFile = dataDir.appendingPathComponent("spaces.json")
+        _ = try writeJSON(makeStubState(), to: stateFile)
+        let requestsLog = root.appendingPathComponent("requests.jsonl")
+        let stub = try makeWritebackStub(root: root, stateFile: stateFile, requestsLog: requestsLog, mode: "server_error")
+        let proposal = homeDir.appendingPathComponent("proposal.json")
+        let auditFile = homeDir.appendingPathComponent("server_error_audit.jsonl")
+
+        let preview = try runBridge(
+            args: [
+                "write-preview",
+                "--data", dataDir.path,
+                "--spaces-bin", stub.path,
+                "--space", "s1",
+                "--category", "expense",
+                "--id", "e2",
+                "--allow", "s1:expense",
+                "--field", "note",
+                "--value", "服务端拒绝不得写入",
+                "--out", proposal.path,
+                "--format", "json"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(preview.exitCode, 0, "preview failed: \(preview.stdout) \(preview.stderr)")
+
+        let confirm = try runBridge(
+            args: [
+                "write-confirm",
+                "--data", dataDir.path,
+                "--spaces-bin", stub.path,
+                "--proposal", proposal.path,
+                "--allow", "s1:expense",
+                "--confirm",
+                "--exclusive-test-copy",
+                "--write-timeout-ms", "2000",
+                "--audit-log", auditFile.path,
+                "--format", "json"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(confirm.exitCode, 12, "Expected explicit access_denied (12), got \(confirm.exitCode): \(confirm.stdout)")
+        let errJSON = try jsonObject(confirm.stdout)
+        XCTAssertNil(errJSON["status"], "server_error mismatch must surface an error, not an unknown receipt")
+        let err = try XCTUnwrap(errJSON["error"] as? [String: Any])
+        XCTAssertEqual(err["code"] as? String, "access_denied")
+        XCTAssertTrue((err["detail"] as? String ?? "").contains("permission denied"))
+
+        // Fixture unchanged and exactly one write attempt (no blind retry); readback query happened after write.
+        let state = try jsonObject(String(decoding: try Data(contentsOf: stateFile), as: UTF8.self))
+        let stateEntities = try XCTUnwrap(state["entities"] as? [[String: Any]])
+        let e2 = try XCTUnwrap(stateEntities.first { ($0["id"] as? String) == "e2" })
+        XCTAssertEqual((e2["values"] as? [String: Any])?["note"] as? String, "周六地铁前午饭")
+        let requests = try parseRequestLog(requestsLog)
+        let tools = toolCallNames(requests)
+        XCTAssertEqual(tools.filter { $0 == "entity_write" }.count, 1, "Must never blindly retry entity_write")
+        XCTAssertFalse(tools.contains("delete"))
+        let auditEntries = try parseAuditLog(auditFile)
+        XCTAssertEqual(auditEntries.filter { ($0["tool"] as? String) == "entity_write" }.count, 1)
+        let writeIdx = try XCTUnwrap(auditEntries.firstIndex { ($0["tool"] as? String) == "entity_write" })
+        XCTAssertTrue(
+            auditEntries[(writeIdx + 1)...].contains { ($0["tool"] as? String) == "query" },
+            "Independent readback query must run after explicit server error"
+        )
+    }
 
     // MARK: - Slice 12a (AC3): Compensation conflict refuses overwrite, zero write, never delete
 
@@ -1178,9 +1202,7 @@ final class WritebackTests: XCTestCase {
         XCTAssertEqual((lookupEntity["values"] as? [String: Any])?["note"] as? String, "周六地铁前午饭")
 
         // Audit proves compensating write uses entity_write only, exact single field, never delete
-        let auditLines = try String(contentsOf: compAudit, encoding: .utf8)
-            .split(separator: "\n")
-            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        let auditLines = try parseAuditLog(compAudit)
         let writeEntries = auditLines.filter { ($0["tool"] as? String) == "entity_write" }
         XCTAssertEqual(writeEntries.count, 1)
         let writeArgs = try XCTUnwrap(writeEntries.first?["arguments"] as? [String: Any])
@@ -1520,6 +1542,50 @@ final class WritebackTests: XCTestCase {
         )
         XCTAssertEqual(missingCopy.exitCode, 2)
         XCTAssertTrue(missingCopy.stdout.contains("write_target_not_temp_copy"))
+
+        // A writable directory outside the OS temp roots and outside home is not an isolated temp copy
+        let nonTempWritableDir = "/Users/Shared"
+        XCTAssertTrue(FileManager.default.isWritableFile(atPath: nonTempWritableDir))
+        let nonTempRes = try runBridge(
+            args: [
+                "write-confirm",
+                "--data", nonTempWritableDir,
+                "--spaces-bin", Self.spacesBinary,
+                "--proposal", dummyProposal.path,
+                "--allow", "s1:expense",
+                "--confirm",
+                "--exclusive-test-copy",
+                "--format", "json"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(nonTempRes.exitCode, 2)
+        XCTAssertTrue(nonTempRes.stdout.contains("write_target_not_temp_copy"))
+        XCTAssertTrue(nonTempRes.stdout.contains("系统临时目录"))
+
+        // A legitimate temp synthetic fixture still works end to end (preview + exclusive confirm)
+        let root = try makeTempDir(prefix: "pa27-temp-ok")
+        let tempHome = try makeTempDir(prefix: "pa27-temp-ok-home")
+        let (dataDir, _, beforeHash) = try makeStandardFixture(root: root)
+        let tempProposal = tempHome.appendingPathComponent("proposal.json")
+        let preview = try runBridge(args: writePreviewArgs(dataDir: dataDir, outFile: tempProposal), isolatedHome: tempHome)
+        XCTAssertEqual(preview.exitCode, 0, "temp preview failed: \(preview.stdout) \(preview.stderr)")
+        let confirm = try runBridge(
+            args: [
+                "write-confirm",
+                "--data", dataDir.path,
+                "--spaces-bin", Self.spacesBinary,
+                "--proposal", tempProposal.path,
+                "--allow", "s1:expense",
+                "--confirm",
+                "--exclusive-test-copy",
+                "--format", "json"
+            ],
+            isolatedHome: tempHome
+        )
+        XCTAssertEqual(confirm.exitCode, 0, "temp confirm failed: \(confirm.stdout) \(confirm.stderr)")
+        XCTAssertEqual((try jsonObject(confirm.stdout))["status"] as? String, "verified")
+        XCTAssertNotEqual(sha256Hex(try Data(contentsOf: dataDir.appendingPathComponent("spaces.json"))), beforeHash)
     }
 
     // MARK: - Free exploration: clearing a field via value-json null and restoring via compensation
@@ -1661,9 +1727,7 @@ final class WritebackTests: XCTestCase {
         XCTAssertEqual(replayValues["amount"] as? Int, 286)
 
         // No new write call on replay; state unchanged
-        let audit2Lines = try String(contentsOf: audit2, encoding: .utf8)
-            .split(separator: "\n")
-            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        let audit2Lines = try parseAuditLog(audit2)
         XCTAssertFalse(audit2Lines.contains { ($0["tool"] as? String) == "entity_write" })
         XCTAssertEqual(sha256Hex(try Data(contentsOf: fileURL)), afterFirstHash)
     }

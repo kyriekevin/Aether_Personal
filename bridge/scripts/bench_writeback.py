@@ -10,23 +10,16 @@ Protocol (GEMINI.md + 27-writeback.md AC5):
 - Never drops timeouts or outliers; failures counted; budget <= 1000 ms.
 """
 import argparse
-import hashlib
 import json
 import os
-import pathlib
 import platform
+import pathlib
 import subprocess
 import tempfile
 import time
 
-DEFAULT_SPACES_BIN = str(
-    pathlib.Path.home()
-    / ".persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64"
-)
-
-
-def sha256_file(path: pathlib.Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+from demo_replay import DEFAULT_SPACES_BIN, sha256_file
+from demo_writeback import writeback_fixture
 
 
 def run_single_preview(bridge_bin: str, spaces_bin: str, data_dir: pathlib.Path, home_dir: pathlib.Path, timeout_sec: float = 30.0):
@@ -101,68 +94,7 @@ def main() -> int:
     if not os.path.isfile(args.spaces_bin):
         raise SystemExit("Spaces binary not found: " + args.spaces_bin)
 
-    fixture = {
-        "format": 1,
-        "seq": 10,
-        "spaces": [
-            {
-                "id": "s1",
-                "name": "合成账本",
-                "types": [
-                    {
-                        "key": "expense",
-                        "name": "支出",
-                        "props": [
-                            {"key": "amount", "name": "金额", "kind": "number"},
-                            {"key": "note", "name": "备注", "kind": "text"},
-                        ],
-                        "flow": [
-                            {"name": "待核", "phase": "todo"},
-                            {"name": "已核", "phase": "done"},
-                        ],
-                    },
-                    {
-                        "key": "secret",
-                        "name": "隐私备忘",
-                        "props": [{"key": "body", "name": "内容", "kind": "text"}],
-                        "flow": [
-                            {"name": "草稿", "phase": "todo"},
-                            {"name": "完成", "phase": "done"},
-                        ],
-                    },
-                ],
-                "entities": [
-                    {
-                        "id": "e2",
-                        "type": "expense",
-                        "title": "午饭",
-                        "status": "已核",
-                        "values": {"amount": 286, "note": "周六地铁前午饭"},
-                        "created": "2026-12-26T04:34:00Z",
-                        "updated": "2026-12-26T04:34:00Z",
-                    },
-                    {
-                        "id": "e3",
-                        "type": "expense",
-                        "title": "午饭",
-                        "status": "已核",
-                        "values": {"amount": 120, "note": "同标题第二笔"},
-                        "created": "2026-12-26T04:35:00Z",
-                        "updated": "2026-12-26T04:35:00Z",
-                    },
-                    {
-                        "id": "e9",
-                        "type": "secret",
-                        "title": "无关分类标题",
-                        "status": "完成",
-                        "values": {"body": "hidden"},
-                        "created": "2026-12-26T04:36:00Z",
-                        "updated": "2026-12-26T04:36:00Z",
-                    },
-                ],
-            }
-        ],
-    }
+    fixture = writeback_fixture()
 
     with tempfile.TemporaryDirectory(prefix="pa27-bench-") as root_str:
         root = pathlib.Path(root_str)

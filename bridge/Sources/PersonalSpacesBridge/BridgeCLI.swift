@@ -177,24 +177,15 @@ public struct BridgeCLI {
             return 0
         }
 
+        let writeConfirmProposalPath: String
         if subcommand == "write-confirm" {
-            guard proposalPath != nil else {
-                throw BridgeError(code: .invalidArguments, message: "write-confirm 必须提供 --proposal <file>")
-            }
-            guard confirmFlag else {
-                throw BridgeError(
-                    code: .confirmationRequired,
-                    message: "写回需要显式确认（--confirm）",
-                    detail: "confirmation_required"
-                )
-            }
-            guard exclusiveTestCopy else {
-                throw BridgeError(
-                    code: .exclusiveCopyRequired,
-                    message: "entity_write 为无条件写（无版本条件或幂等键）；共享目标必须停留在预览，未发送任何写入。仅一次性独占测试副本可演示，需显式 --exclusive-test-copy",
-                    detail: "unconditional_write_shared_target_preview_only"
-                )
-            }
+            writeConfirmProposalPath = try WritebackService.validateConfirmRequest(
+                proposalPath: proposalPath,
+                confirmExplicit: confirmFlag,
+                exclusiveTestCopy: exclusiveTestCopy
+            )
+        } else {
+            writeConfirmProposalPath = ""
         }
 
         let observedAt = try ReaderService.makeObservedAt(overrideClock: clockOverride)
@@ -267,7 +258,7 @@ public struct BridgeCLI {
                     message: "write-preview 必须且只能提供 --value 或 --value-json 之一"
                 )
             }
-            let input: NewValueInput = valueJSON.map(NewValueInput.json) ?? .raw(valueRaw ?? "")
+            let input: NewValueInput = valueJSON.map(NewValueInput.json) ?? .text(valueRaw ?? "")
             let result = try WritebackService.preview(
                 client: client,
                 allowedPairs: allows,
@@ -281,15 +272,10 @@ public struct BridgeCLI {
             output = try renderWritePreview(result, format: format)
 
         case "write-confirm":
-            guard let proposalPath else {
-                throw BridgeError(code: .invalidArguments, message: "write-confirm 必须提供 --proposal <file>")
-            }
             let outcome = try WritebackService.confirm(
                 client: client,
-                proposalPath: proposalPath,
+                proposalPath: writeConfirmProposalPath,
                 allowedPairs: allows,
-                confirmExplicit: confirmFlag,
-                exclusiveTestCopy: exclusiveTestCopy,
                 timeoutMs: writeTimeoutMs,
                 observedAt: observedAt,
                 makeReadOnlyClient: {
@@ -390,16 +376,16 @@ public struct BridgeCLI {
         }
         let statusLabel: String
         switch result.status {
-        case "verified": statusLabel = "已核实 (verified)"
-        case "already_applied": statusLabel = "已核实（此前已完成，未重发）(already_applied)"
-        default: statusLabel = "结果未知 (unknown)"
+        case .verified: statusLabel = "已核实 (verified)"
+        case .alreadyApplied: statusLabel = "已核实（此前已完成，未重发）(already_applied)"
+        case .unknown: statusLabel = "结果未知 (unknown)"
         }
         var lines: [String] = []
         lines.append("【单字段写回回执】状态：\(statusLabel)")
         lines.append("目标：\(result.spaceName) / \(result.categoryName) / \(result.entityId) | 字段：\(result.field)")
-        lines.append("变更：\(result.oldValuePresent ? result.oldValue.displayString : "（未设置）") → \(result.newValue == .null ? "（清空）" : result.newValue.displayString)")
+        lines.append("变更：\(result.oldValue.present ? result.oldValue.value.displayString : "（未设置）") → \(result.newValue == .null ? "（清空）" : result.newValue.displayString)")
         lines.append("预览摘要：\(result.previewDigest)")
-        lines.append("写入调用：\(result.writeCallsSent) 次 | 传输：\(result.writeTransport) | 重试：否")
+        lines.append("写入调用：\(result.writeCallsSent) 次 | 传输：\(result.writeTransport.rawValue) | 重试：否")
         if let readback = result.readback {
             let changed = readback.changedFields.isEmpty ? "（无）" : readback.changedFields.joined(separator: ", ")
             lines.append("独立回读：\(readback.matchesExpected ? "与预期一致" : "与预期不一致") | 变更字段：\(changed)")
@@ -409,7 +395,7 @@ public struct BridgeCLI {
         if let message = result.message {
             lines.append(message)
         }
-        if result.status == "unknown" {
+        if result.status == .unknown {
             lines.append("不确定时已停止：未盲重试；请人工检查后再决定是否重新预览")
         }
         return lines.joined(separator: "\n") + "\n"
@@ -434,7 +420,7 @@ public struct BridgeCLI {
         var lines: [String] = []
         lines.append("【单字段差异预览】\(result.spaceName) / \(result.categoryName) | 条目：\(result.entityTitle)（\(result.entityId)）")
         lines.append("字段：\(result.field)（\(result.fieldKind)）")
-        lines.append("旧值：\(result.oldValuePresent ? result.oldValue.displayString : "（未设置）")")
+        lines.append("旧值：\(result.oldValue.present ? result.oldValue.value.displayString : "（未设置）")")
         lines.append("新值：\(result.newValue == .null ? "（清空）" : result.newValue.displayString)")
         lines.append("预览摘要：\(result.previewDigest)")
         lines.append("来源实例：\(result.sourceInstance) | 观测时刻：\(result.observedAt)")

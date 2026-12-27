@@ -43,6 +43,48 @@ public struct ReaderService {
         func contentFingerprint() -> String {
             sha256Hex(canonicalJSONValue().canonicalJSONString())
         }
+
+        func fieldValue(_ key: String) -> FieldValue {
+            FieldValue.from(values: values, field: key)
+        }
+
+        func settingField(_ key: String, to newValue: JSONValue) -> RawEntity {
+            var updatedValues = values
+            if newValue == .null {
+                updatedValues.removeValue(forKey: key)
+            } else {
+                updatedValues[key] = newValue
+            }
+            return RawEntity(
+                id: id,
+                type: type,
+                title: title,
+                status: status,
+                phase: phase,
+                values: updatedValues,
+                created: created,
+                updated: updated
+            )
+        }
+
+        func matchesExpectedContent(of expected: RawEntity) -> Bool {
+            id == expected.id
+                && type == expected.type
+                && title == expected.title
+                && status == expected.status
+                && phase == expected.phase
+                && created == expected.created
+                && values == expected.values
+        }
+
+        func changedFieldKeys(from base: RawEntity) -> [String] {
+            let keySet = Set(base.values.keys).union(values.keys)
+            return keySet.filter { key in
+                let before = base.values[key] ?? .null
+                let after = values[key] ?? .null
+                return before != after
+            }.sorted()
+        }
     }
 
     private struct ScanSnapshot {
@@ -263,7 +305,7 @@ public struct ReaderService {
             allowedFields: allowedFields
         )
 
-        let verified = try fetchVerifiedEntityById(
+        let verified = try fetchVerifiedEntityWithRounds(
             client: client,
             spaceId: spaceId,
             categoryKey: categoryKey,
@@ -553,6 +595,20 @@ public struct ReaderService {
         spaceId: String,
         categoryKey: String,
         entityId: String
+    ) throws -> RawEntity {
+        try fetchVerifiedEntityWithRounds(
+            client: client,
+            spaceId: spaceId,
+            categoryKey: categoryKey,
+            entityId: entityId
+        ).raw
+    }
+
+    private static func fetchVerifiedEntityWithRounds(
+        client: SpacesMCPClient,
+        spaceId: String,
+        categoryKey: String,
+        entityId: String
     ) throws -> (raw: RawEntity, rounds: Int) {
         var verifiedRaw: RawEntity?
         var roundsUsed = 0
@@ -574,7 +630,7 @@ public struct ReaderService {
         return (raw, roundsUsed)
     }
 
-    static func fetchEntityById(
+    private static func fetchEntityById(
         client: SpacesMCPClient,
         spaceId: String,
         categoryKey: String,

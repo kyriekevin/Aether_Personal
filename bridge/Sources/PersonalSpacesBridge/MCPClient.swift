@@ -93,14 +93,6 @@ public final class SpacesMCPClient {
     public private(set) var auditLog: [AuditEntry] = []
     public let sourceInstanceId: String
 
-    private static let conditionalWriteParameterNames: Set<String> = [
-        "revision", "version", "expected_version", "expected_revision",
-        "if_match", "expected", "etag", "conditional", "base_version"
-    ]
-    private static let idempotencyParameterNames: Set<String> = [
-        "idempotency_key", "request_id", "client_request_id", "idempotency"
-    ]
-
     /// Returns the real OS user home directory via `getpwuid(getuid())`, independent of `$HOME`.
     public static func realUserHomeDirectory() -> String {
         if let pw = getpwuid(getuid()), let homeCStr = pw.pointee.pw_dir {
@@ -195,6 +187,36 @@ public final class SpacesMCPClient {
         return url
     }
 
+    private static func isWithinTempRoots(_ resolvedPath: String) -> Bool {
+        var roots: Set<String> = []
+        func addRoot(_ raw: String) {
+            guard !raw.isEmpty else { return }
+            let url = URL(fileURLWithPath: raw).standardizedFileURL
+            roots.insert(url.path)
+            roots.insert(url.resolvingSymlinksInPath().path)
+        }
+        addRoot(FileManager.default.temporaryDirectory.path)
+        if let tmp = ProcessInfo.processInfo.environment["TMPDIR"], !tmp.isEmpty {
+            addRoot(tmp)
+        }
+        for fixed in ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"] {
+            addRoot(fixed)
+        }
+        let realHome = URL(fileURLWithPath: realUserHomeDirectory()).resolvingSymlinksInPath().path
+        for rawRoot in roots {
+            guard !rawRoot.isEmpty, rawRoot != "/" else { continue }
+            if !realHome.isEmpty && realHome != "/"
+                && (rawRoot == realHome || rawRoot.hasPrefix(realHome + "/")) {
+                continue
+            }
+            let root = rawRoot.hasSuffix("/") ? String(rawRoot.dropLast()) : rawRoot
+            if resolvedPath == root || resolvedPath.hasPrefix(root + "/") {
+                return true
+            }
+        }
+        return false
+    }
+
     public static func validateExclusiveWriteCopyDirectory(_ rawPath: String) throws -> URL {
         let dataURL = try validateIsolatedDataDirectory(rawPath)
         let resolved = dataURL.resolvingSymlinksInPath()
@@ -204,6 +226,13 @@ public final class SpacesMCPClient {
             throw BridgeError(
                 code: .invalidArguments,
                 message: "拒绝在真实用户主目录内启用写回；只允许一次性临时合成副本",
+                detail: "write_target_not_temp_copy"
+            )
+        }
+        guard isWithinTempRoots(resolved.path) else {
+            throw BridgeError(
+                code: .invalidArguments,
+                message: "写回只允许系统临时目录下的一次性合成副本；拒绝其他可写目录",
                 detail: "write_target_not_temp_copy"
             )
         }
@@ -399,12 +428,12 @@ public final class SpacesMCPClient {
             }
         }
         self.availableTools = discovered
-        let conditionalSupported = !entityWriteParamKeys.isDisjoint(with: Self.conditionalWriteParameterNames)
-        let idempotencySupported = !entityWriteParamKeys.isDisjoint(with: Self.idempotencyParameterNames)
+        // Verified Spaces 0.8.x entity_write schema exposes only unconditional fields
+        // (entities/id/space/status/title/type/values): no version condition or idempotency key.
         self.writeCapability = WriteCapability(
             toolAvailable: discovered.contains("entity_write"),
-            conditionalWriteSupported: conditionalSupported,
-            idempotencySupported: idempotencySupported,
+            conditionalWriteSupported: false,
+            idempotencySupported: false,
             parameters: entityWriteParamKeys.sorted()
         )
 
