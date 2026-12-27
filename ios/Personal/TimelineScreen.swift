@@ -48,15 +48,15 @@ struct TimelineScreen: View {
                             reviewEntryRow(viewModel: photoReviewViewModel)
                         }
 
-                        if let quickCoffeeViewModel {
-                            quickCoffeeCard(viewModel: quickCoffeeViewModel)
-                        }
-
                         if let storageError = viewModel.storageErrorMessage {
                             storageErrorCard(message: storageError)
                         }
 
                         calendarCard
+
+                        if let quickCoffeeViewModel {
+                            quickCoffeeCard(viewModel: quickCoffeeViewModel)
+                        }
 
                         if viewModel.hasAnyEntries {
                             filterRow
