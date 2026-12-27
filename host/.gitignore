@@ -1,0 +1,2 @@
+# Built extension package binary (produced by `make host-extension`)
+extension/bin/
