@@ -166,6 +166,7 @@ public struct ScreenshotExtractionRecord: Identifiable, Sendable, Equatable, Has
     public let protectedImagePath: String
     public let amountCents: Int
     public let selectedLabel: String
+    public let localResultState: LocalResultState
     public let observations: [ScreenshotTextObservation]
     public let candidates: [ScreenshotAmountCandidate]
     public let ignoredInstructions: [String]
@@ -180,6 +181,7 @@ public struct ScreenshotExtractionRecord: Identifiable, Sendable, Equatable, Has
         protectedImagePath: String,
         amountCents: Int,
         selectedLabel: String,
+        localResultState: LocalResultState = .confirmed,
         observations: [ScreenshotTextObservation],
         candidates: [ScreenshotAmountCandidate],
         ignoredInstructions: [String],
@@ -193,6 +195,7 @@ public struct ScreenshotExtractionRecord: Identifiable, Sendable, Equatable, Has
         self.protectedImagePath = protectedImagePath
         self.amountCents = amountCents
         self.selectedLabel = selectedLabel
+        self.localResultState = localResultState
         self.observations = observations
         self.candidates = candidates
         self.ignoredInstructions = ignoredInstructions
@@ -202,6 +205,48 @@ public struct ScreenshotExtractionRecord: Identifiable, Sendable, Equatable, Has
 
     public var formattedAmount: String {
         LocalResultKind.formatCNY(cents: amountCents)
+    }
+
+    /// Matches the actually confirmed OCR candidate for highlight overlays after save or duplicate
+    /// reopen: prefers an exact `(label, amountCents)` match, then falls back to `selectedLabel`
+    /// when the confirmed amount was later edited.
+    public var matchedSelectedCandidateId: String? {
+        if let exact = candidates.first(where: { $0.label == selectedLabel && $0.amountCents == amountCents }) {
+            return exact.id
+        }
+        if let byLabel = candidates.first(where: { $0.label == selectedLabel }) {
+            return byLabel.id
+        }
+        return nil
+    }
+}
+
+/// Input payload for persisting a local screenshot extraction and its linked PA-05 expense candidate.
+public struct ScreenshotExtractionDraft: Sendable, Equatable {
+    public let contentSha256: String
+    public let imageData: Data
+    public let amountCents: Int
+    public let selectedLabel: String
+    public let observations: [ScreenshotTextObservation]
+    public let candidates: [ScreenshotAmountCandidate]
+    public let ignoredInstructions: [String]
+
+    public init(
+        contentSha256: String,
+        imageData: Data,
+        amountCents: Int,
+        selectedLabel: String,
+        observations: [ScreenshotTextObservation] = [],
+        candidates: [ScreenshotAmountCandidate] = [],
+        ignoredInstructions: [String] = []
+    ) {
+        self.contentSha256 = contentSha256
+        self.imageData = imageData
+        self.amountCents = amountCents
+        self.selectedLabel = selectedLabel
+        self.observations = observations
+        self.candidates = candidates
+        self.ignoredInstructions = ignoredInstructions
     }
 }
 
@@ -224,31 +269,15 @@ public struct ScreenshotExtractionCommitReceipt: Sendable, Equatable {
     }
 }
 
-public enum ScreenshotPickerState: Sendable, Equatable {
-    case idle
-    case denied
-    case cancelled
-}
-
 public protocol ScreenshotRecognizer: Sendable {
     func recognize(imageData: Data) async throws -> ScreenshotRecognitionResult
 }
 
-public protocol ScreenshotStore: Sendable {
+public protocol ScreenshotStore: TimelineStore {
     func fetchScreenshotExtraction(contentSha256: String) throws -> ScreenshotExtractionRecord?
     func fetchScreenshotExtraction(id: UUID) throws -> ScreenshotExtractionRecord?
-    func fetchScreenshotExtraction(localResultId: UUID) throws -> ScreenshotExtractionRecord?
     func fetchAllScreenshotExtractions() throws -> [ScreenshotExtractionRecord]
-    func saveScreenshotExtraction(
-        contentSha256: String,
-        imageData: Data,
-        amountCents: Int,
-        selectedLabel: String,
-        observations: [ScreenshotTextObservation],
-        candidates: [ScreenshotAmountCandidate],
-        ignoredInstructions: [String],
-        noteSummary: String?
-    ) throws -> ScreenshotExtractionCommitReceipt
+    func saveScreenshotExtraction(_ draft: ScreenshotExtractionDraft) throws -> ScreenshotExtractionCommitReceipt
     func updateScreenshotExtractionAmount(
         extractionId: UUID,
         amountCents: Int

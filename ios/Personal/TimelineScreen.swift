@@ -210,37 +210,21 @@ struct TimelineScreen: View {
     }
 
     private func reviewEntryLink(viewModel photoReviewViewModel: PhotoReviewViewModel) -> some View {
-        NavigationLink {
+        secondaryEntryCard(
+            title: "回顾",
+            systemImage: "photo.on.rectangle",
+            identifier: "timeline.openReview"
+        ) {
             ReviewScreen(viewModel: photoReviewViewModel)
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "photo.on.rectangle")
-                    .accessibilityHidden(true)
-                Text("回顾")
-                    .font(.headline)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.subheadline.weight(.semibold))
-                    .accessibilityHidden(true)
-            }
-            .foregroundStyle(.indigo)
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("timeline.openReview")
-        .accessibilityLabel("回顾")
     }
 
     private func screenshotEntryLink(viewModel screenshotViewModel: ScreenshotViewModel) -> some View {
-        NavigationLink {
+        secondaryEntryCard(
+            title: "截图记金额",
+            systemImage: "doc.text.viewfinder",
+            identifier: "timeline.openScreenshot"
+        ) {
             #if DEBUG
             ScreenshotExtractScreen(
                 viewModel: screenshotViewModel,
@@ -257,11 +241,22 @@ struct TimelineScreen: View {
                 matterViewModel: matterViewModel
             )
             #endif
+        }
+    }
+
+    private func secondaryEntryCard<Destination: View>(
+        title: String,
+        systemImage: String,
+        identifier: String,
+        @ViewBuilder destination: () -> Destination
+    ) -> some View {
+        NavigationLink {
+            destination()
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: "doc.text.viewfinder")
+                Image(systemName: systemImage)
                     .accessibilityHidden(true)
-                Text("截图记金额")
+                Text(title)
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
@@ -280,8 +275,8 @@ struct TimelineScreen: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("timeline.openScreenshot")
-        .accessibilityLabel("截图记金额")
+        .accessibilityIdentifier(identifier)
+        .accessibilityLabel(title)
     }
 
     private var composerCard: some View {

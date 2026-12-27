@@ -59,7 +59,8 @@ public struct VisionReceiptRecognizer: ScreenshotRecognizer, Sendable {
             )
         }
 
-        let observations = try performVisionOCR(on: cgImage)
+        let orientation = Self.exifOrientation(from: source)
+        let observations = try performVisionOCR(on: cgImage, orientation: orientation)
         return ReceiptTextParser.parse(
             contentSha256: sha256,
             sharpnessScore: sharpness,
@@ -68,14 +69,26 @@ public struct VisionReceiptRecognizer: ScreenshotRecognizer, Sendable {
         )
     }
 
-    private func performVisionOCR(on cgImage: CGImage) throws -> [ScreenshotTextObservation] {
+    static func exifOrientation(from source: CGImageSource) -> CGImagePropertyOrientation {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let rawNumber = properties[kCGImagePropertyOrientation] as? NSNumber,
+              let orientation = CGImagePropertyOrientation(rawValue: rawNumber.uint32Value) else {
+            return .up
+        }
+        return orientation
+    }
+
+    private func performVisionOCR(
+        on cgImage: CGImage,
+        orientation: CGImagePropertyOrientation
+    ) throws -> [ScreenshotTextObservation] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = recognitionLevel
         request.recognitionLanguages = ["zh-Hans", "en-US"]
         request.usesLanguageCorrection = true
         request.minimumTextHeight = 0.01
 
-        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
         try handler.perform([request])
 
         let results = request.results ?? []
@@ -187,39 +200,19 @@ public enum ReceiptTextParser {
             let minRowConfidence = confidentRow.map(\.confidence).min() ?? 0.0
 
             // Extract amounts from the row; handle both single-observation and multi-column lines.
-            var matches = extractAmounts(from: rowText)
+            let matches = extractAmounts(from: rowText)
             if matches.isEmpty { continue }
 
-            // If a single line contains multiple labeled amounts (e.g. "原价300 实付268"),
-            // assign each match its local preceding context role.
-            if matches.count > 1 {
-                for (matchIdx, match) in matches.enumerated() {
-                    let localRole = detectRole(in: match.leadingContext) ?? rowRole ?? .genericAmount
-                    guard !match.isNegative && localRole != .discount else { continue }
-                    let candidateId = "\(confidentRow[0].id)-\(matchIdx)-\(match.amountCents)"
-                    rawCandidates.append(
-                        ScreenshotAmountCandidate(
-                            id: candidateId,
-                            amountCents: match.amountCents,
-                            label: localRole.defaultLabel,
-                            role: localRole,
-                            isRecommendedActual: false,
-                            observationId: confidentRow[0].id,
-                            boundingBox: rowBox,
-                            confidence: minRowConfidence,
-                            matchedText: rowText
-                        )
-                    )
-                }
-            } else {
-                let match = matches[0]
-                let role = rowRole ?? .genericAmount
-                if match.isNegative || role == .discount {
-                    // Discount amounts are helpful context but not selectable final charge candidates.
-                    continue
-                }
-                let primaryObs = confidentRow.last ?? confidentRow[0]
-                let candidateId = "\(primaryObs.id)-\(match.amountCents)"
+            // When a line contains multiple labeled amounts (e.g. "原价300 实付268"), assign each
+            // match its local preceding context role; discount amounts are excluded as charges.
+            let isMultiMatch = matches.count > 1
+            let primaryObs = isMultiMatch ? confidentRow[0] : (confidentRow.last ?? confidentRow[0])
+            for (matchIdx, match) in matches.enumerated() {
+                let role = (isMultiMatch ? detectRole(in: match.leadingContext) : nil) ?? rowRole ?? .genericAmount
+                guard !match.isNegative && role != .discount else { continue }
+                let candidateId = isMultiMatch
+                    ? "\(primaryObs.id)-\(matchIdx)-\(match.amountCents)"
+                    : "\(primaryObs.id)-\(match.amountCents)"
                 rawCandidates.append(
                     ScreenshotAmountCandidate(
                         id: candidateId,

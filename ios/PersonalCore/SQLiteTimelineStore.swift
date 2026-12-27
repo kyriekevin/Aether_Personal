@@ -782,9 +782,6 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                     sqlite3_bind_text(stmt, 6, id.uuidString, -1, sqliteTransient)
                 }
             )
-            if case .expenseCandidate(let updatedCents) = normalized {
-                try syncScreenshotExtractionAmountLocked(localResultId: id, amountCents: updatedCents, nowMs: nowMs)
-            }
             if faultInjector.consumeFailureIfArmed() {
                 throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
             }

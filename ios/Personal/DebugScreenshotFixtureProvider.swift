@@ -4,11 +4,28 @@ import Foundation
 /// DEBUG-only synthetic screenshot fixture provider for UI tests and AC4 recording.
 /// Reads a local manifest + synthetic 1080p PNG files from `--personal-screenshot-fixture-dir`;
 /// NEVER accesses PhotoKit or the user's real photo album. Excluded completely from Release builds.
+enum DebugScreenshotFixtureAction: String, Decodable, Equatable {
+    case image
+    case denied
+    case cancelled
+
+    var iconName: String {
+        switch self {
+        case .image:
+            return "photo"
+        case .denied:
+            return "lock.shield"
+        case .cancelled:
+            return "xmark.circle"
+        }
+    }
+}
+
 struct DebugScreenshotFixtureItem: Identifiable, Decodable, Equatable {
     let id: String
     let title: String
     let file: String
-    let action: String
+    let action: DebugScreenshotFixtureAction
 }
 
 struct DebugScreenshotFixtureProvider {

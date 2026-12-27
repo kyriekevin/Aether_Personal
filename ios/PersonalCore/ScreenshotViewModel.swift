@@ -13,6 +13,27 @@ public final class ScreenshotViewModel {
         case saved(ScreenshotExtractionCommitReceipt)
         case permissionDenied
         case pickerCancelled
+        case imageLoadFailed
+
+        public var recognitionResult: ScreenshotRecognitionResult? {
+            switch self {
+            case .reviewCandidates(let result), .uncertain(let result):
+                return result
+            default:
+                return nil
+            }
+        }
+
+        public var extractionRecord: ScreenshotExtractionRecord? {
+            switch self {
+            case .duplicateOpened(let record):
+                return record
+            case .saved(let receipt):
+                return receipt.extraction
+            default:
+                return nil
+            }
+        }
     }
 
     public private(set) var phase: SessionPhase = .idle
@@ -81,40 +102,33 @@ public final class ScreenshotViewModel {
     }
 
     public var activeExtractionRecord: ScreenshotExtractionRecord? {
+        phase.extractionRecord
+    }
+
+    public var highlightedCandidateId: String? {
         switch phase {
+        case .reviewCandidates:
+            return selectedCandidate?.id
         case .duplicateOpened(let record):
-            return record
+            return record.matchedSelectedCandidateId
         case .saved(let receipt):
-            return receipt.extraction
+            return receipt.extraction.matchedSelectedCandidateId
         default:
             return nil
         }
     }
 
     public var activeIgnoredInstructions: [String] {
-        switch phase {
-        case .reviewCandidates(let result), .uncertain(let result):
-            return result.ignoredInstructionSnippets
-        case .duplicateOpened(let record):
-            return record.ignoredInstructions
-        case .saved(let receipt):
-            return receipt.extraction.ignoredInstructions
-        default:
-            return []
-        }
+        phase.recognitionResult?.ignoredInstructionSnippets
+            ?? phase.extractionRecord?.ignoredInstructions
+            ?? []
     }
 
     public var activeEvidenceCandidates: [ScreenshotAmountCandidate] {
-        switch phase {
-        case .reviewCandidates(let result):
+        if case .reviewCandidates(let result) = phase {
             return result.candidates
-        case .duplicateOpened(let record):
-            return record.candidates
-        case .saved(let receipt):
-            return receipt.extraction.candidates
-        default:
-            return []
         }
+        return phase.extractionRecord?.candidates ?? []
     }
 
     @discardableResult
@@ -122,6 +136,7 @@ public final class ScreenshotViewModel {
         guard let activeStore = ensureStore() else { return false }
         do {
             recentExtractions = try activeStore.fetchAllScreenshotExtractions()
+            refreshActiveExtractionIfNeeded()
             return true
         } catch {
             errorMessage = "无法读取本地截图记录，请重试"
@@ -142,14 +157,12 @@ public final class ScreenshotViewModel {
         // AC2: Detect exact same screenshot by SHA-256 before creating any new record.
         if let activeStore = ensureStore(),
            let existing = try? activeStore.fetchScreenshotExtraction(contentSha256: sha256) {
-            if let protectedData = try? activeStore.loadProtectedScreenshotData(relativePath: existing.protectedImagePath) {
-                currentImageData = protectedData
-            }
-            selectedCandidateId = existing.candidates.first(where: \.isRecommendedActual)?.id
-            editAmountText = LocalResultKind.yuanInputText(cents: existing.amountCents)
-            statusBannerMessage = "这张截图已提取过，已打开原有记录"
-            phase = .duplicateOpened(existing)
-            _ = loadExtractions()
+            presentExistingExtraction(
+                existing,
+                bannerMessage: duplicateBannerMessage(for: existing),
+                store: activeStore,
+                reloadList: true
+            )
             return
         }
 
@@ -163,10 +176,12 @@ public final class ScreenshotViewModel {
             // Re-check store in case another action persisted the same image while OCR was running.
             if let activeStore = ensureStore(),
                let existing = try? activeStore.fetchScreenshotExtraction(contentSha256: result.contentSha256) {
-                editAmountText = LocalResultKind.yuanInputText(cents: existing.amountCents)
-                statusBannerMessage = "这张截图已提取过，已打开原有记录"
-                phase = .duplicateOpened(existing)
-                _ = loadExtractions()
+                presentExistingExtraction(
+                    existing,
+                    bannerMessage: duplicateBannerMessage(for: existing),
+                    store: activeStore,
+                    reloadList: true
+                )
                 return
             }
 
@@ -211,13 +226,15 @@ public final class ScreenshotViewModel {
             return nil
         }
         return persistExtraction(
-            contentSha256: result.contentSha256,
-            imageData: imageData,
-            amountCents: chosen.amountCents,
-            selectedLabel: chosen.label,
-            observations: result.observations,
-            candidates: result.candidates,
-            ignoredInstructions: result.ignoredInstructionSnippets
+            ScreenshotExtractionDraft(
+                contentSha256: result.contentSha256,
+                imageData: imageData,
+                amountCents: chosen.amountCents,
+                selectedLabel: chosen.label,
+                observations: result.observations,
+                candidates: result.candidates,
+                ignoredInstructions: result.ignoredInstructionSnippets
+            )
         )
     }
 
@@ -229,52 +246,60 @@ public final class ScreenshotViewModel {
             return nil
         }
         guard let imageData = currentImageData, let sha256 = currentSha256 else {
-            // Standalone manual entry when no screenshot was granted/picked: create a regular
-            // timeline note + PA-05 expense candidate without touching any photo library.
+            // Standalone manual entry when no screenshot was granted/picked: persist directly via
+            // store with fresh request IDs and default clock occurrence, leaving TimelineViewModel's
+            // unsent draftText, draftOccurrence, and currentRequestId completely untouched.
+            guard let activeStore = ensureStore() else { return nil }
             let amountText = LocalResultKind.formatCNY(cents: cents)
-            timelineViewModel.draftText = "手动记录待核对金额：\(amountText)"
-            guard let saveReceipt = timelineViewModel.submitDraft(),
-                  timelineViewModel.addLocalResults(
+            let baseRequestId = "screenshot-manual-\(UUID().uuidString)"
+            do {
+                let saveReceipt = try activeStore.saveCapture(
+                    rawText: "手动记录待核对金额：\(amountText)",
+                    requestId: baseRequestId
+                )
+                let addReceipt = try activeStore.addLocalResults(
                     entryId: saveReceipt.entry.id,
-                    drafts: [LocalResultDraft(kind: .expenseCandidate(amountCents: cents))]
-                  ) != nil,
-                  timelineViewModel.confirmSuggestedResults(entryId: saveReceipt.entry.id) != nil else {
+                    drafts: [LocalResultDraft(kind: .expenseCandidate(amountCents: cents))],
+                    requestId: "add-\(baseRequestId)"
+                )
+                let items = addReceipt.results.map(LocalResultGuard.init)
+                _ = try activeStore.confirmLocalResults(
+                    entryId: saveReceipt.entry.id,
+                    items: items,
+                    requestId: "confirm-\(baseRequestId)"
+                )
+                _ = timelineViewModel.loadEntries()
+                manualAmountText = ""
+                statusBannerMessage = "已手动保存待核对金额 \(amountText)（未读取相册）"
+                phase = .idle
+                return nil
+            } catch {
                 errorMessage = "未能保存手动金额，请重试"
                 return nil
             }
-            manualAmountText = ""
-            statusBannerMessage = "已手动保存待核对金额 \(amountText)（未读取相册）"
-            phase = .idle
-            return nil
         }
 
-        let observations: [ScreenshotTextObservation]
-        let candidates: [ScreenshotAmountCandidate]
-        let ignored: [String]
-        switch phase {
-        case .reviewCandidates(let result), .uncertain(let result):
-            observations = result.observations
-            candidates = result.candidates
-            ignored = result.ignoredInstructionSnippets
-        default:
-            observations = []
-            candidates = []
-            ignored = []
-        }
-
+        let recognition = phase.recognitionResult
         return persistExtraction(
-            contentSha256: sha256,
-            imageData: imageData,
-            amountCents: cents,
-            selectedLabel: "手动输入",
-            observations: observations,
-            candidates: candidates,
-            ignoredInstructions: ignored
+            ScreenshotExtractionDraft(
+                contentSha256: sha256,
+                imageData: imageData,
+                amountCents: cents,
+                selectedLabel: "手动输入",
+                observations: recognition?.observations ?? [],
+                candidates: recognition?.candidates ?? [],
+                ignoredInstructions: recognition?.ignoredInstructionSnippets ?? []
+            )
         )
     }
 
     public func beginEditingSavedAmount() {
         guard let record = activeExtractionRecord else { return }
+        guard record.localResultState == .confirmed else {
+            errorMessage = "该支出候选已撤销，无法修改金额"
+            isEditingSavedAmount = false
+            return
+        }
         editAmountText = LocalResultKind.yuanInputText(cents: record.amountCents)
         isEditingSavedAmount = true
         errorMessage = nil
@@ -290,6 +315,11 @@ public final class ScreenshotViewModel {
         errorMessage = nil
         guard let record = activeExtractionRecord else {
             errorMessage = "未找到可修改的截图记录"
+            return nil
+        }
+        guard record.localResultState == .confirmed else {
+            isEditingSavedAmount = false
+            errorMessage = "该支出候选已撤销，无法修改金额"
             return nil
         }
         guard let newCents = LocalResultKind.parseCNYToCents(editAmountText) else {
@@ -309,6 +339,19 @@ public final class ScreenshotViewModel {
             _ = timelineViewModel.loadEntries()
             _ = loadExtractions()
             return updated
+        } catch TimelineStoreError.localResultNotEditable {
+            isEditingSavedAmount = false
+            errorMessage = "该支出候选已撤销，无法修改金额"
+            if let refreshed = try? activeStore.fetchScreenshotExtraction(id: record.id) {
+                presentExistingExtraction(
+                    refreshed,
+                    bannerMessage: "原待核对候选已撤销",
+                    store: activeStore,
+                    reloadList: true
+                )
+                errorMessage = "该支出候选已撤销，无法修改金额"
+            }
+            return nil
         } catch {
             errorMessage = "未能保存金额修改，请重试"
             return nil
@@ -316,84 +359,122 @@ public final class ScreenshotViewModel {
     }
 
     public func openExistingExtraction(_ record: ScreenshotExtractionRecord) {
-        errorMessage = nil
-        isEditingSavedAmount = false
-        currentSha256 = record.contentSha256
-        if let activeStore = ensureStore() {
-            currentImageData = try? activeStore.loadProtectedScreenshotData(relativePath: record.protectedImagePath)
-        }
-        editAmountText = LocalResultKind.yuanInputText(cents: record.amountCents)
-        statusBannerMessage = "已打开已有截图记录"
-        phase = .duplicateOpened(record)
+        let activeStore = ensureStore()
+        let latest = (try? activeStore?.fetchScreenshotExtraction(id: record.id)) ?? record
+        let banner = latest.localResultState == .undone ? "原待核对候选已撤销" : "已打开已有截图记录"
+        presentExistingExtraction(
+            latest,
+            bannerMessage: banner,
+            store: activeStore,
+            reloadList: false
+        )
     }
 
     public func handlePermissionDenied() {
-        errorMessage = nil
-        currentImageData = nil
-        currentSha256 = nil
-        selectedCandidateId = nil
-        manualAmountText = ""
-        isManualInputExpanded = false
-        isEditingSavedAmount = false
-        statusBannerMessage = "未读取相册，未保存记录，也未发送任何网络请求"
-        phase = .permissionDenied
+        clearSessionState(
+            phase: .permissionDenied,
+            statusBanner: "未读取相册，未保存记录，也未发送任何网络请求"
+        )
     }
 
     public func handlePickerCancelled() {
-        errorMessage = nil
-        currentImageData = nil
-        currentSha256 = nil
-        selectedCandidateId = nil
-        manualAmountText = ""
-        isManualInputExpanded = false
-        isEditingSavedAmount = false
-        statusBannerMessage = "已取消选图，未保存任何记录"
-        phase = .pickerCancelled
+        clearSessionState(
+            phase: .pickerCancelled,
+            statusBanner: "已取消选图，未保存任何记录"
+        )
+    }
+
+    public func handleImageLoadFailed() {
+        clearSessionState(
+            phase: .imageLoadFailed,
+            error: "未能读取所选图片，请重试或手动输入金额"
+        )
     }
 
     public func resetSession() {
-        errorMessage = nil
-        statusBannerMessage = nil
-        currentImageData = nil
-        currentSha256 = nil
-        selectedCandidateId = nil
-        manualAmountText = ""
-        isManualInputExpanded = false
-        isEditingSavedAmount = false
-        phase = .idle
+        clearSessionState(phase: .idle)
     }
 
     // MARK: - Private
 
-    private func persistExtraction(
-        contentSha256: String,
-        imageData: Data,
-        amountCents: Int,
-        selectedLabel: String,
-        observations: [ScreenshotTextObservation],
-        candidates: [ScreenshotAmountCandidate],
-        ignoredInstructions: [String]
-    ) -> ScreenshotExtractionCommitReceipt? {
+    private func duplicateBannerMessage(for record: ScreenshotExtractionRecord) -> String {
+        record.localResultState == .undone
+            ? "这张截图已提取过，原待核对候选已撤销"
+            : "这张截图已提取过，已打开原有记录"
+    }
+
+    private func clearSessionState(
+        phase newPhase: SessionPhase,
+        statusBanner: String? = nil,
+        error: String? = nil
+    ) {
+        errorMessage = error
+        statusBannerMessage = statusBanner
+        currentImageData = nil
+        currentSha256 = nil
+        selectedCandidateId = nil
+        manualAmountText = ""
+        isManualInputExpanded = false
+        isEditingSavedAmount = false
+        phase = newPhase
+    }
+
+    private func presentExistingExtraction(
+        _ record: ScreenshotExtractionRecord,
+        bannerMessage: String,
+        store activeStore: (any ScreenshotStore)?,
+        reloadList: Bool
+    ) {
+        errorMessage = nil
+        isEditingSavedAmount = false
+        currentSha256 = record.contentSha256
+        if let activeStore,
+           let protectedData = try? activeStore.loadProtectedScreenshotData(relativePath: record.protectedImagePath) {
+            currentImageData = protectedData
+        }
+        selectedCandidateId = record.matchedSelectedCandidateId
+        editAmountText = LocalResultKind.yuanInputText(cents: record.amountCents)
+        statusBannerMessage = bannerMessage
+        phase = .duplicateOpened(record)
+        if reloadList {
+            _ = loadExtractions()
+        }
+    }
+
+    private func refreshActiveExtractionIfNeeded() {
+        guard let active = activeExtractionRecord,
+              let refreshed = recentExtractions.first(where: { $0.id == active.id }),
+              refreshed != active else {
+            return
+        }
+        selectedCandidateId = refreshed.matchedSelectedCandidateId
+        editAmountText = LocalResultKind.yuanInputText(cents: refreshed.amountCents)
+        if refreshed.localResultState == .undone {
+            isEditingSavedAmount = false
+            statusBannerMessage = "原待核对候选已撤销"
+            phase = .duplicateOpened(refreshed)
+        } else if case .duplicateOpened = phase {
+            phase = .duplicateOpened(refreshed)
+        }
+    }
+
+    private func persistExtraction(_ draft: ScreenshotExtractionDraft) -> ScreenshotExtractionCommitReceipt? {
         guard let activeStore = ensureStore() else { return nil }
         do {
-            let receipt = try activeStore.saveScreenshotExtraction(
-                contentSha256: contentSha256,
-                imageData: imageData,
-                amountCents: amountCents,
-                selectedLabel: selectedLabel,
-                observations: observations,
-                candidates: candidates,
-                ignoredInstructions: ignoredInstructions,
-                noteSummary: nil
-            )
+            let receipt = try activeStore.saveScreenshotExtraction(draft)
             manualAmountText = ""
             isManualInputExpanded = false
             isEditingSavedAmount = false
             editAmountText = LocalResultKind.yuanInputText(cents: receipt.extraction.amountCents)
             if receipt.wasDuplicate {
-                statusBannerMessage = "这张截图已提取过，已打开原有记录"
-                phase = .duplicateOpened(receipt.extraction)
+                presentExistingExtraction(
+                    receipt.extraction,
+                    bannerMessage: duplicateBannerMessage(for: receipt.extraction),
+                    store: activeStore,
+                    reloadList: false
+                )
             } else {
+                selectedCandidateId = receipt.extraction.matchedSelectedCandidateId
                 statusBannerMessage = "已生成 1 条待核对支出候选，不计入正式账本"
                 phase = .saved(receipt)
             }

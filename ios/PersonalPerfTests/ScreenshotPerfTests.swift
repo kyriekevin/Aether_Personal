@@ -118,7 +118,7 @@ final class ScreenshotPerfTests: XCTestCase {
             let preDigest = preImage.cgImage?.dataProvider?.data.map { SHA256.hash(data: $0 as Data) }
 
             let start = continuousClock.now
-            await screen.performPerfRecognition(imageData: receiptData)
+            await vm.processSelectedImageData(receiptData)
             hostingVC.view.setNeedsLayout()
             window.layoutIfNeeded()
             CATransaction.flush()

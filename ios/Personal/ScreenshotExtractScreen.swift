@@ -43,12 +43,6 @@ struct ScreenshotExtractScreen: View {
     }
     #endif
 
-    /// Entry point used by Release performance tests on a mounted real ScreenshotExtractScreen.
-    @MainActor
-    func performPerfRecognition(imageData: Data) async {
-        await viewModel.processSelectedImageData(imageData)
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -94,10 +88,10 @@ struct ScreenshotExtractScreen: View {
                     if let data = try await newItem.loadTransferable(type: Data.self), !data.isEmpty {
                         await viewModel.processSelectedImageData(data)
                     } else {
-                        viewModel.handlePermissionDenied()
+                        viewModel.handleImageLoadFailed()
                     }
                 } catch {
-                    viewModel.handlePermissionDenied()
+                    viewModel.handleImageLoadFailed()
                 }
             }
         }
@@ -149,7 +143,7 @@ struct ScreenshotExtractScreen: View {
                             handleDebugFixture(item, provider: debugFixtureProvider)
                         } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: debugIconName(for: item.action))
+                                Image(systemName: item.action.iconName)
                                     .accessibilityHidden(true)
                                 Text(item.title)
                                     .font(.subheadline.weight(.medium))
@@ -179,26 +173,15 @@ struct ScreenshotExtractScreen: View {
     }
 
     #if DEBUG
-    private func debugIconName(for action: String) -> String {
-        switch action {
-        case "denied":
-            return "lock.shield"
-        case "cancelled":
-            return "xmark.circle"
-        default:
-            return "photo"
-        }
-    }
-
     private func handleDebugFixture(_ item: DebugScreenshotFixtureItem, provider: DebugScreenshotFixtureProvider) {
         switch item.action {
-        case "denied":
+        case .denied:
             viewModel.handlePermissionDenied()
-        case "cancelled":
+        case .cancelled:
             viewModel.handlePickerCancelled()
-        default:
+        case .image:
             guard let data = provider.loadImageData(for: item) else {
-                viewModel.handlePermissionDenied()
+                viewModel.handleImageLoadFailed()
                 return
             }
             Task { @MainActor in
@@ -316,7 +299,7 @@ struct ScreenshotExtractScreen: View {
         candidate: ScreenshotAmountCandidate,
         canvasSize: CGSize
     ) -> some View {
-        let isSelected = viewModel.selectedCandidate?.id == candidate.id || candidate.isRecommendedActual
+        let isSelected = viewModel.highlightedCandidateId == candidate.id
         let box = candidate.boundingBox
         let rectWidth = max(24, box.width * canvasSize.width)
         let rectHeight = max(20, box.height * canvasSize.height)
@@ -354,13 +337,10 @@ struct ScreenshotExtractScreen: View {
         }
         .frame(width: rectWidth, height: rectHeight)
         .position(x: centerX, y: centerY)
-        .onTapGesture {
-            if case .reviewCandidates = viewModel.phase {
-                viewModel.selectCandidate(candidate)
-            }
-        }
+        .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(candidate.label) \(candidate.formattedAmount)")
+        .accessibilityValue(isSelected ? "已选" : "未选")
         .accessibilityIdentifier("screenshot.evidenceBox.\(candidate.role.rawValue).\(candidate.amountCents)")
     }
 
@@ -394,13 +374,17 @@ struct ScreenshotExtractScreen: View {
         case .duplicateOpened(let record):
             savedOrDuplicateCard(
                 record: record,
-                heading: "已打开原有记录（未重复计入）"
+                heading: record.localResultState == .undone
+                    ? "原待核对候选已撤销"
+                    : "已打开原有记录（未重复计入）"
             )
 
         case .saved(let receipt):
             savedOrDuplicateCard(
                 record: receipt.extraction,
-                heading: "待核对金额已存本机"
+                heading: receipt.extraction.localResultState == .undone
+                    ? "原待核对候选已撤销"
+                    : "待核对金额已存本机"
             )
 
         case .permissionDenied:
@@ -408,6 +392,9 @@ struct ScreenshotExtractScreen: View {
 
         case .pickerCancelled:
             pickerCancelledCard
+
+        case .imageLoadFailed:
+            imageLoadFailedCard
         }
     }
 
@@ -571,6 +558,26 @@ struct ScreenshotExtractScreen: View {
         .background(cardBackground)
     }
 
+    private var imageLoadFailedCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("未能读取所选图片", systemImage: "exclamationmark.triangle.fill")
+                .font(.headline)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("screenshot.imageLoadFailedHeading")
+
+            Text("请重新选择一张截图，或直接手动输入一笔待核对金额。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            manualInputSection(showCancel: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground)
+    }
+
     private func manualInputSection(showCancel: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("手动输入金额（元）")
@@ -621,7 +628,8 @@ struct ScreenshotExtractScreen: View {
         record: ScreenshotExtractionRecord,
         heading: String
     ) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let isUndone = record.localResultState == .undone
+        return VStack(alignment: .leading, spacing: 12) {
             AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
                 Text(heading)
                     .font(.headline)
@@ -629,89 +637,97 @@ struct ScreenshotExtractScreen: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("screenshot.savedHeading")
             } trailing: {
-                Text(record.selectedLabel)
+                Text(isUndone ? "已撤销" : record.selectedLabel)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.indigo)
+                    .foregroundStyle(isUndone ? Color.secondary : Color.indigo)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(Color.indigo.opacity(0.12))
+                            .fill((isUndone ? Color.secondary : Color.indigo).opacity(0.12))
                     )
             }
 
             AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
-                Text("支出候选待核对")
+                Text(isUndone ? "原待核对候选已撤销" : "支出候选待核对")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } trailing: {
                 Text(record.formattedAmount)
                     .font(.title3.weight(.bold).monospacedDigit())
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(isUndone ? .secondary : .primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("screenshot.savedAmountValue")
             }
 
-            Text("支出仅待核对，不计入正式账本；原图已受系统文件保护存放在本机。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if isUndone {
+                Text("该支出候选已在时光详情中撤销，不可再修改金额；原图与记录仍保留在本机。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("screenshot.undoneNotice")
+            } else {
+                Text("支出仅待核对，不计入正式账本；原图已受系统文件保护存放在本机。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
-            if viewModel.isEditingSavedAmount {
-                VStack(alignment: .leading, spacing: 10) {
-                    TextField("输入正确金额（元）", text: $viewModel.editAmountText)
-                        .keyboardType(.decimalPad)
-                        .font(.body.monospacedDigit())
-                        .padding(12)
-                        .frame(minHeight: 44)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color(.tertiarySystemGroupedBackground))
-                        )
-                        .accessibilityIdentifier("screenshot.editAmountInput")
-                        .accessibilityLabel("修改待核对金额（元）")
-
-                    Button {
-                        if let updated = viewModel.commitEditedAmount() {
-                            UIAccessibility.post(
-                                notification: .announcement,
-                                argument: "已修改为 \(updated.extraction.formattedAmount)"
+                if viewModel.isEditingSavedAmount {
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextField("输入正确金额（元）", text: $viewModel.editAmountText)
+                            .keyboardType(.decimalPad)
+                            .font(.body.monospacedDigit())
+                            .padding(12)
+                            .frame(minHeight: 44)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color(.tertiarySystemGroupedBackground))
                             )
+                            .accessibilityIdentifier("screenshot.editAmountInput")
+                            .accessibilityLabel("修改待核对金额（元）")
+
+                        Button {
+                            if let updated = viewModel.commitEditedAmount() {
+                                UIAccessibility.post(
+                                    notification: .announcement,
+                                    argument: "已修改为 \(updated.extraction.formattedAmount)"
+                                )
+                            }
+                        } label: {
+                            Label("保存修改", systemImage: "checkmark.circle.fill")
+                                .font(.headline)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.indigo)
+                        .accessibilityIdentifier("screenshot.saveEditedAmountButton")
+
+                        Button {
+                            viewModel.cancelEditingSavedAmount()
+                        } label: {
+                            Text("取消修改")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.indigo)
+                        .accessibilityIdentifier("screenshot.cancelEditAmountButton")
+                    }
+                } else {
+                    Button {
+                        viewModel.beginEditingSavedAmount()
                     } label: {
-                        Label("保存修改", systemImage: "checkmark.circle.fill")
+                        Label("修改金额", systemImage: "pencil")
                             .font(.headline)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.indigo)
-                    .accessibilityIdentifier("screenshot.saveEditedAmountButton")
-
-                    Button {
-                        viewModel.cancelEditingSavedAmount()
-                    } label: {
-                        Text("取消修改")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.indigo)
-                    .accessibilityIdentifier("screenshot.cancelEditAmountButton")
+                    .accessibilityIdentifier("screenshot.editAmountButton")
                 }
-            } else {
-                Button {
-                    viewModel.beginEditingSavedAmount()
-                } label: {
-                    Label("修改金额", systemImage: "pencil")
-                        .font(.headline)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.indigo)
-                .accessibilityIdentifier("screenshot.editAmountButton")
             }
 
             NavigationLink {
@@ -770,9 +786,13 @@ struct ScreenshotExtractScreen: View {
                     AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
                         HStack(spacing: 8) {
                             Image(systemName: "photo.fill")
-                                .foregroundStyle(.indigo)
+                                .foregroundStyle(record.localResultState == .undone ? Color.secondary : Color.indigo)
                                 .accessibilityHidden(true)
-                            Text("\(record.selectedLabel) · 待核对")
+                            Text(
+                                record.localResultState == .undone
+                                    ? "\(record.selectedLabel) · 已撤销"
+                                    : "\(record.selectedLabel) · 待核对"
+                            )
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: false, vertical: true)

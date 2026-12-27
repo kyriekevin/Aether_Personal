@@ -165,18 +165,71 @@ final class ScreenshotUITests: XCTestCase {
         return samples > 0 ? total / Double(samples) : nil
     }
 
+    @MainActor
+    private func verifyAndDismissSystemPhotosPicker(in app: XCUIApplication) {
+        let pickerButton = app.buttons["screenshot.pickerButton"]
+        assertTouchTarget(pickerButton, named: "screenshot.pickerButton")
+        pickerButton.tap()
+
+        // The real system PhotosPicker presents an out-of-process / system photo picker sheet
+        // (Cancel / 取消 / Close button or Photos picker navigation bar). Wait for it to appear
+        // and dismiss cleanly without ever selecting or reading any real user album photo.
+        let cancelCandidates: [XCUIElement] = [
+            app.buttons["取消"],
+            app.buttons["Cancel"],
+            app.navigationBars.buttons["取消"],
+            app.navigationBars.buttons["Cancel"],
+            app.buttons["关闭"],
+            app.buttons["Close"]
+        ]
+        var presented = false
+        var dismissButton: XCUIElement?
+        let deadline = Date().addingTimeInterval(8.0)
+        while Date() < deadline {
+            if let found = cancelCandidates.first(where: { $0.exists && $0.isHittable }) {
+                presented = true
+                dismissButton = found
+                break
+            }
+            if !app.navigationBars["截图记金额"].isHittable {
+                presented = true
+                if let anyCancel = cancelCandidates.first(where: { $0.exists }) {
+                    dismissButton = anyCancel
+                    break
+                }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTAssertTrue(presented, "Tapping screenshot.pickerButton must present the real system PhotosPicker sheet")
+        saveScreenshot("ac4_00_real_photos_picker")
+
+        if let dismissButton, dismissButton.isHittable {
+            dismissButton.tap()
+        } else {
+            // Fallback interactive sheet dismissal (swipe down from top of picker sheet).
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        XCTAssertTrue(
+            app.buttons["screenshot.pickerButton"].waitForExistence(timeout: 8),
+            "Dismissing PhotosPicker must return cleanly to ScreenshotExtractScreen"
+        )
+    }
+
     // MARK: - AC4 Full End-to-End Flow
 
     @MainActor
     func testAC4_FullFlowPickEvidenceConfirmEditRestartDuplicateDifferentBlurryAndDenied() throws {
-        // Session 1: Pick synthetic receipt A (原价 300 / 实付 268) -> inspect evidence -> confirm 268 -> edit to 286.
+        // Session 1: Verify real PhotosPicker presentation & clean dismissal -> pick synthetic
+        // receipt A (原价 300 / 实付 268) -> verify single-box highlight switching -> confirm 268
+        // -> edit to 286 -> open Entry Detail and verify PA-05 expense candidate & receipt.
         let app1 = makeApp(resetStore: true)
         app1.launch()
         openScreenshotScreen(in: app1)
 
-        // Real single-image PhotosPicker button is present and >= 44pt.
-        let pickerButton = app1.buttons["screenshot.pickerButton"]
-        assertTouchTarget(pickerButton, named: "screenshot.pickerButton")
+        // 0. Real single-image PhotosPicker button presents system sheet and dismisses cleanly.
+        verifyAndDismissSystemPhotosPicker(in: app1)
 
         // 1. Pick synthetic 1080p receipt A (原价 300 / 实付 268).
         tapFixture("receipt-a", in: app1)
@@ -189,6 +242,20 @@ final class ScreenshotUITests: XCTestCase {
         let originalCandidate = app1.buttons["screenshot.candidate.original_price.30000"]
         scrollToElement(originalCandidate, in: app1, direction: .up, maxSwipes: 6)
         XCTAssertTrue(originalCandidate.waitForExistence(timeout: 5), "原价 ¥300.00 candidate must also appear")
+
+        // Verify tapping 原价 switches highlight exclusively to 原价, then switch back to 实付.
+        originalCandidate.tap()
+        XCTAssertTrue(originalCandidate.isSelected, "原价 ¥300.00 must become selected")
+        XCTAssertFalse(actualCandidate.isSelected, "实付 ¥268.00 must deselect when 原价 is tapped")
+        let originalBox = app1.otherElements["screenshot.evidenceBox.original_price.30000"]
+        let actualBox = app1.otherElements["screenshot.evidenceBox.actual_paid.26800"]
+        if originalBox.exists && actualBox.exists {
+            XCTAssertEqual(originalBox.value as? String, "已选")
+            XCTAssertEqual(actualBox.value as? String, "未选")
+        }
+        actualCandidate.tap()
+        XCTAssertTrue(actualCandidate.isSelected, "实付 ¥268.00 must re-select")
+        XCTAssertFalse(originalCandidate.isSelected, "原价 ¥300.00 must deselect")
         saveScreenshot("ac4_01_evidence_300_268")
 
         // 2. Confirm 268 -> creates 1 PA-05 expense candidate.
@@ -222,6 +289,28 @@ final class ScreenshotUITests: XCTestCase {
         XCTAssertTrue(savedAmount.waitForExistence(timeout: 5))
         XCTAssertEqual(savedAmount.label, "¥286.00")
         saveScreenshot("ac4_03_edited_286")
+
+        // 3b. Open EntryDetailScreen and verify PA-05 expense candidate & confirmation receipt exist.
+        let openDetailButton = app1.buttons["screenshot.openEntryDetailButton"]
+        scrollToElement(openDetailButton, in: app1, direction: .up, maxSwipes: 8)
+        assertTouchTarget(openDetailButton, named: "screenshot.openEntryDetailButton")
+        openDetailButton.tap()
+
+        XCTAssertTrue(app1.navigationBars["记录详情"].waitForExistence(timeout: 5), "Must navigate to EntryDetailScreen")
+        let detailValue = app1.staticTexts["detail.localResult.expense_candidate.value"]
+        scrollToElement(detailValue, in: app1, direction: .up, maxSwipes: 10)
+        XCTAssertTrue(detailValue.waitForExistence(timeout: 5), "PA-05 expense candidate must appear in EntryDetailScreen")
+        XCTAssertEqual(detailValue.label, "¥286.00")
+
+        let receiptTitle = app1.staticTexts["detail.localReceipt.title"]
+        scrollToElement(receiptTitle, in: app1, direction: .up, maxSwipes: 8)
+        XCTAssertTrue(receiptTitle.waitForExistence(timeout: 5), "PA-05 local confirmation receipt must appear in EntryDetailScreen")
+        XCTAssertTrue(app1.staticTexts["detail.localReceipt.confirmedCount"].exists)
+        XCTAssertTrue(app1.staticTexts["detail.localReceipt.items"].exists)
+        saveScreenshot("ac4_03b_entry_detail_pa05_receipt")
+
+        app1.navigationBars["记录详情"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app1.navigationBars["截图记金额"].waitForExistence(timeout: 5))
 
         app1.terminate()
 
