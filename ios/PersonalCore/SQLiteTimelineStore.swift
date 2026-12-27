@@ -429,15 +429,7 @@ extension SQLiteTimelineStore: PersonalStore {
 
         try exec("BEGIN IMMEDIATE TRANSACTION;")
         do {
-            try runStatement("DELETE FROM space_search_index WHERE source_id = ?;") { stmt in
-                sqlite3_bind_text(stmt, 1, package.sourceId, -1, sqliteTransient)
-            }
-            try runStatement("DELETE FROM space_entries WHERE source_id = ?;") { stmt in
-                sqlite3_bind_text(stmt, 1, package.sourceId, -1, sqliteTransient)
-            }
-            try runStatement("DELETE FROM space_sources WHERE id = ?;") { stmt in
-                sqlite3_bind_text(stmt, 1, package.sourceId, -1, sqliteTransient)
-            }
+            try deleteSourceRows(ids: [package.sourceId])
             try runStatement(
                 """
                 INSERT INTO space_sources (id, source_instance, space_id, space_name, observed_at_text, observed_at_ms, scope_id, categories_json, content_fingerprint, entry_count, is_stale, stale_reason, imported_at_ms)
@@ -553,11 +545,8 @@ extension SQLiteTimelineStore: PersonalStore {
         applyFileProtection()
     }
 
-    public func revokeSource(id: String) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        try exec("BEGIN IMMEDIATE TRANSACTION;")
-        do {
+    private func deleteSourceRows(ids: [String]) throws {
+        for id in ids {
             try runStatement("DELETE FROM space_search_index WHERE source_id = ?;") { stmt in
                 sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
             }
@@ -567,9 +556,77 @@ extension SQLiteTimelineStore: PersonalStore {
             try runStatement("DELETE FROM space_sources WHERE id = ?;") { stmt in
                 sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
             }
+        }
+    }
+
+    /// All scope rows sharing the underlying source instance + space of `id`.
+    private func sourceScopeRowIds(for id: String) throws -> [String] {
+        guard let db else { throw SpaceStoreError.storageFailed("Database closed") }
+        var lookupStmt: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            db,
+            "SELECT source_instance, space_id FROM space_sources WHERE id = ? LIMIT 1;",
+            -1,
+            &lookupStmt,
+            nil
+        ) == SQLITE_OK, let lookupStmt else {
+            throw SpaceStoreError.storageFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(lookupStmt) }
+        sqlite3_bind_text(lookupStmt, 1, id, -1, sqliteTransient)
+        let lookupStep = sqlite3_step(lookupStmt)
+        if lookupStep == SQLITE_DONE {
+            return [id]
+        }
+        guard lookupStep == SQLITE_ROW,
+              let sourceInstance = columnText(lookupStmt, 0),
+              let spaceId = columnText(lookupStmt, 1) else {
+            throw SpaceStoreError.storageFailed(lastErrorMessage())
+        }
+
+        var listStmt: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            db,
+            "SELECT id FROM space_sources WHERE source_instance = ? AND space_id = ?;",
+            -1,
+            &listStmt,
+            nil
+        ) == SQLITE_OK, let listStmt else {
+            throw SpaceStoreError.storageFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(listStmt) }
+        sqlite3_bind_text(listStmt, 1, sourceInstance, -1, sqliteTransient)
+        sqlite3_bind_text(listStmt, 2, spaceId, -1, sqliteTransient)
+        var ids: [String] = []
+        while true {
+            let step = sqlite3_step(listStmt)
+            if step == SQLITE_ROW {
+                if let rowId = columnText(listStmt, 0) {
+                    ids.append(rowId)
+                }
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw SpaceStoreError.storageFailed(lastErrorMessage())
+            }
+        }
+        return ids.isEmpty ? [id] : ids
+    }
+
+    public func revokeSource(id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try exec("BEGIN IMMEDIATE TRANSACTION;")
+        do {
+            // Revoking any scope row removes every scope of that source instance + space.
+            let ids = try sourceScopeRowIds(for: id)
+            try deleteSourceRows(ids: ids)
             try exec("COMMIT TRANSACTION;")
         } catch {
             try? exec("ROLLBACK TRANSACTION;")
+            if let spaceError = error as? SpaceStoreError {
+                throw spaceError
+            }
             throw SpaceStoreError.storageFailed(lastErrorMessage())
         }
         applyFileProtection()
@@ -583,7 +640,8 @@ extension SQLiteTimelineStore: PersonalStore {
         guard let db else { throw SpaceStoreError.storageFailed("Database closed") }
         let sql = """
             SELECT e.source_id, e.entry_id, e.category_key, e.category_name, e.title, e.status, e.phase,
-                   e.values_json, e.fingerprint, e.observed_at_text, s.source_instance, s.space_id, i.haystack
+                   e.values_json, e.fingerprint, e.observed_at_text, s.source_instance, s.space_id,
+                   s.scope_id, i.haystack
             FROM space_search_index i
             JOIN space_entries e ON e.source_id = i.source_id AND e.entry_id = i.entry_id
             JOIN space_sources s ON s.id = e.source_id
@@ -599,9 +657,14 @@ extension SQLiteTimelineStore: PersonalStore {
         while true {
             let step = sqlite3_step(stmt)
             if step == SQLITE_ROW {
-                let haystack = columnText(stmt, 12) ?? ""
+                let haystack = columnText(stmt, 13) ?? ""
                 guard haystack.contains(lowered) else { continue }
-                let entry = try decodeSpaceEntry(from: stmt, sourceInstanceColumn: 10, spaceIdColumn: 11)
+                let entry = try decodeSpaceEntry(
+                    from: stmt,
+                    sourceInstanceColumn: 10,
+                    spaceIdColumn: 11,
+                    scopeIdColumn: 12
+                )
                 let sourceId = columnText(stmt, 0) ?? entry.sourceId
                 hits.append(.sourceEntry(sourceId: sourceId, entry: entry))
             } else if step == SQLITE_DONE {
@@ -617,7 +680,8 @@ extension SQLiteTimelineStore: PersonalStore {
         guard let db else { throw SpaceStoreError.storageFailed("Database closed") }
         let sql = """
             SELECT id, source_instance, space_id, space_name, observed_at_text, observed_at_ms,
-                   categories_json, content_fingerprint, entry_count, is_stale, stale_reason, imported_at_ms
+                   scope_id, categories_json, content_fingerprint, entry_count, is_stale, stale_reason,
+                   imported_at_ms
             FROM space_sources
             \(whereClause);
             """
@@ -637,8 +701,9 @@ extension SQLiteTimelineStore: PersonalStore {
                       let spaceId = columnText(stmt, 2),
                       let spaceName = columnText(stmt, 3),
                       let observedAtText = columnText(stmt, 4),
-                      let categoriesJSON = columnText(stmt, 6),
-                      let contentFingerprint = columnText(stmt, 7) else {
+                      let scopeId = columnText(stmt, 6),
+                      let categoriesJSON = columnText(stmt, 7),
+                      let contentFingerprint = columnText(stmt, 8) else {
                     throw SpaceStoreError.storageFailed("Corrupt space source row in local archive")
                 }
                 let observedAtMs = sqlite3_column_int64(stmt, 5)
@@ -646,15 +711,16 @@ extension SQLiteTimelineStore: PersonalStore {
                 guard let categories = try? JSONDecoder().decode([SpacePackageCategory].self, from: categoriesData) else {
                     throw SpaceStoreError.storageFailed("Corrupt space categories in local archive")
                 }
-                let entryCount = Int(sqlite3_column_int64(stmt, 8))
-                let isStale = sqlite3_column_int64(stmt, 9) != 0
-                let staleReason = columnText(stmt, 10)
-                let importedAtMs = sqlite3_column_int64(stmt, 11)
+                let entryCount = Int(sqlite3_column_int64(stmt, 9))
+                let isStale = sqlite3_column_int64(stmt, 10) != 0
+                let staleReason = columnText(stmt, 11)
+                let importedAtMs = sqlite3_column_int64(stmt, 12)
                 sources.append(ImportedSpaceSource(
                     id: id,
                     sourceInstance: sourceInstance,
                     spaceId: spaceId,
                     spaceName: spaceName,
+                    scopeId: scopeId,
                     observedAt: observedAtText,
                     observedAtDate: Date(timeIntervalSince1970: Double(observedAtMs) / 1000.0),
                     categories: categories,
@@ -677,7 +743,8 @@ extension SQLiteTimelineStore: PersonalStore {
         guard let db else { throw SpaceStoreError.storageFailed("Database closed") }
         let sql = """
             SELECT e.source_id, e.entry_id, e.category_key, e.category_name, e.title, e.status, e.phase,
-                   e.values_json, e.fingerprint, e.observed_at_text, s.source_instance, s.space_id
+                   e.values_json, e.fingerprint, e.observed_at_text, s.source_instance, s.space_id,
+                   s.scope_id
             FROM space_entries e
             JOIN space_sources s ON s.id = e.source_id
             WHERE e.source_id = ?
@@ -694,7 +761,12 @@ extension SQLiteTimelineStore: PersonalStore {
         while true {
             let step = sqlite3_step(stmt)
             if step == SQLITE_ROW {
-                entries.append(try decodeSpaceEntry(from: stmt, sourceInstanceColumn: 10, spaceIdColumn: 11))
+                entries.append(try decodeSpaceEntry(
+                    from: stmt,
+                    sourceInstanceColumn: 10,
+                    spaceIdColumn: 11,
+                    scopeIdColumn: 12
+                ))
             } else if step == SQLITE_DONE {
                 break
             } else {
@@ -704,7 +776,12 @@ extension SQLiteTimelineStore: PersonalStore {
         return entries
     }
 
-    private func decodeSpaceEntry(from stmt: OpaquePointer, sourceInstanceColumn: Int32, spaceIdColumn: Int32) throws -> StoredSpaceEntry {
+    private func decodeSpaceEntry(
+        from stmt: OpaquePointer,
+        sourceInstanceColumn: Int32,
+        spaceIdColumn: Int32,
+        scopeIdColumn: Int32
+    ) throws -> StoredSpaceEntry {
         guard let id = columnText(stmt, 1),
               let categoryKey = columnText(stmt, 2),
               let categoryName = columnText(stmt, 3),
@@ -715,7 +792,8 @@ extension SQLiteTimelineStore: PersonalStore {
               let fingerprint = columnText(stmt, 8),
               let observedAtText = columnText(stmt, 9),
               let sourceInstance = columnText(stmt, sourceInstanceColumn),
-              let spaceId = columnText(stmt, spaceIdColumn) else {
+              let spaceId = columnText(stmt, spaceIdColumn),
+              let scopeId = columnText(stmt, scopeIdColumn) else {
             throw SpaceStoreError.storageFailed("Corrupt space entry row in local archive")
         }
         let valuesData = Data(valuesJSON.utf8)
@@ -733,6 +811,7 @@ extension SQLiteTimelineStore: PersonalStore {
             provenance: SpaceProvenance(
                 sourceInstance: sourceInstance,
                 spaceId: spaceId,
+                scopeId: scopeId,
                 categoryKey: categoryKey,
                 entryId: id,
                 fingerprint: fingerprint,

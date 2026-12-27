@@ -9,6 +9,9 @@ IOS_DERIVED_DATA ?= /private/tmp/personal-pa01-derived-data-$(IOS_WORKTREE_HASH)
 IOS_BUNDLE_ID := local.personal.app
 IOS_DEVICEHUB_APP ?= /Applications/Xcode.app/Contents/Applications/DeviceHub.app
 IOS_AX5_TEST := PersonalUITests/PersonalOfflineUITests/testAC4_AccessibilityExtraExtraLargeSubmitAndVoiceOverStatus
+# Optional override for the AC4 Mac-generated package demo; verify-ios leaves this empty and
+# uses the committed shared fixtures in ios/TestFixtures (no installed Spaces binary needed).
+PA03_PACKAGE_DIR ?=
 
 define FIND_SIM_UDID
 xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(IOS_SIM_NAME)'), ''))"
@@ -50,8 +53,6 @@ ios-build: ios-generate ios-ensure-sim
 
 ios-test-unit: ios-generate ios-ensure-sim
 	@$(REQUIRE_SIM_UDID); \
-	xcrun simctl uninstall "$$UDID" "$(IOS_BUNDLE_ID).uitests.xctrunner" 2>/dev/null || true; \
-	xcrun simctl uninstall "$$UDID" "$(IOS_BUNDLE_ID)" 2>/dev/null || true; \
 	xcodebuild test \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
@@ -61,12 +62,12 @@ ios-test-unit: ios-generate ios-ensure-sim
 		-only-testing:PersonalTests \
 		CODE_SIGNING_ALLOWED=NO
 
-ios-test-ui: ios-generate ios-ensure-sim package-generate
+# Self-contained: UI tests use committed fixtures from ios/TestFixtures unless
+# PA03_PACKAGE_DIR is explicitly supplied (AC4 demo with fresh Mac-generated packages).
+ios-test-ui: ios-generate ios-ensure-sim
 	@$(REQUIRE_SIM_UDID); \
 	xcrun simctl ui "$$UDID" content_size large; \
-	xcrun simctl uninstall "$$UDID" "$(IOS_BUNDLE_ID).uitests.xctrunner" 2>/dev/null || true; \
-	xcrun simctl uninstall "$$UDID" "$(IOS_BUNDLE_ID)" 2>/dev/null || true; \
-	TEST_RUNNER_PA03_PACKAGE_DIR="$(PACKAGE_OUT)" xcodebuild test \
+	TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" xcodebuild test \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
 		-configuration Debug \
@@ -76,7 +77,7 @@ ios-test-ui: ios-generate ios-ensure-sim package-generate
 		-skip-testing:$(IOS_AX5_TEST) \
 		CODE_SIGNING_ALLOWED=NO && \
 	(xcrun simctl ui "$$UDID" content_size accessibility-extra-extra-large; \
-	TEST_RUNNER_PA03_PACKAGE_DIR="$(PACKAGE_OUT)" xcodebuild test-without-building \
+	TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" xcodebuild test-without-building \
 		-project $(IOS_PROJECT) \
 		-scheme $(IOS_SCHEME) \
 		-configuration Debug \

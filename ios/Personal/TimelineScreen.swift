@@ -4,6 +4,8 @@ import PersonalCore
 
 struct TimelineScreen: View {
     @Bindable var viewModel: TimelineViewModel
+    // Optional only so PA-01-only harnesses/tests can mount the timeline without the 空间 entry;
+    // the app always passes a SpacesViewModel.
     let spacesViewModel: SpacesViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool

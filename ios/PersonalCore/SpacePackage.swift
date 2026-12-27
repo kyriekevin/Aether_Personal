@@ -142,10 +142,16 @@ public func spaceSHA256Hex(_ string: String) -> String {
 public struct PartialSourceIdentity: Equatable, Sendable {
     public let sourceInstance: String
     public let spaceId: String
+    public let scopeId: String
 
-    public init(sourceInstance: String, spaceId: String) {
+    public init(sourceInstance: String, spaceId: String, scopeId: String) {
         self.sourceInstance = sourceInstance
         self.spaceId = spaceId
+        self.scopeId = scopeId
+    }
+
+    public var sourceId: String {
+        SpaceSourceIdentity.make(sourceInstance: sourceInstance, spaceId: spaceId, scopeId: scopeId)
     }
 }
 
@@ -191,21 +197,32 @@ public struct SpacePackage: Equatable, Sendable, Identifiable {
     public let spaceName: String
     public let observedAt: String
     public let observedAtDate: Date
-    public let isComplete: Bool
     public let categories: [SpacePackageCategory]
     public let entryCount: Int
     public let contentFingerprint: String
     public let entries: [SpacePackageEntry]
 
     public var id: String {
-        "\(sourceInstance)|\(spaceId)|\(observedAt)|\(contentFingerprint)"
+        "\(sourceId)|\(observedAt)|\(contentFingerprint)"
     }
 
     public var sourceId: String {
-        SpaceSourceIdentity.make(sourceInstance: sourceInstance, spaceId: spaceId)
+        SpaceSourceIdentity.make(sourceInstance: sourceInstance, spaceId: spaceId, scopeId: scopeId)
     }
 
     public var scopeId: String {
+        SpaceSourceIdentity.scopeId(categories: categories)
+    }
+}
+
+public enum SpaceSourceIdentity {
+    /// Replacement/revocation identity is scope-aware: same source instance + space + scope
+    /// replaces atomically; a different scope for the same source/space coexists.
+    public static func make(sourceInstance: String, spaceId: String, scopeId: String) -> String {
+        "\(sourceInstance)|\(spaceId)|\(scopeId)"
+    }
+
+    public static func scopeId(categories: [SpacePackageCategory]) -> String {
         let sortedCategories = categories.sorted {
             ($0.spaceId, $0.categoryKey) < ($1.spaceId, $1.categoryKey)
         }
@@ -220,16 +237,6 @@ public struct SpacePackage: Equatable, Sendable, Identifiable {
             })
         ])
         return spaceSHA256Hex(payload.canonicalJSONString())
-    }
-
-    public func allowedFields(for categoryKey: String) -> [String]? {
-        categories.first(where: { $0.categoryKey == categoryKey })?.fields
-    }
-}
-
-public enum SpaceSourceIdentity {
-    public static func make(sourceInstance: String, spaceId: String) -> String {
-        "\(sourceInstance)|\(spaceId)"
     }
 }
 
@@ -277,6 +284,134 @@ public enum SpacePackageError: Error, Equatable, Sendable {
 
 // MARK: - Validator
 
+/// Strict allow-list validation before DTO decoding. Default JSONDecoder silently ignores
+/// unknown keys, so every object level is checked explicitly and any unknown key rejects the
+/// whole package (spec: unknown versions/out-of-scope fields rejected whole; conversations never
+/// imported). Explicit conversation/session markers are rejected at any depth.
+/// Protocol limitation (J13): `kind == "business"` is declared by the untrusted package itself;
+/// this validator can reject out-of-scope categories/entries and explicit session markers, but
+/// cannot prove a category that looks like business data is not semantically conversational.
+private enum StrictPackageValidator {
+    static let topLevelKeys: Set<String> = [
+        "package_version", "kind", "source_instance", "space", "observed_at",
+        "scope", "entry_count", "content_fingerprint", "entries"
+    ]
+    static let spaceKeys: Set<String> = ["id", "name"]
+    static let scopeKeys: Set<String> = ["complete", "categories"]
+    static let categoryKeys: Set<String> = [
+        "space_id", "category_key", "category_name", "kind", "fields"
+    ]
+    static let entryKeys: Set<String> = [
+        "id", "space_id", "category_key", "title", "status", "phase", "values",
+        "created", "updated", "fingerprint", "observed_at"
+    ]
+    static let sessionMarkers: Set<String> = [
+        "conversation", "conversations", "session", "sessions", "chat", "chat_log",
+        "messages", "message", "transcript", "transcripts", "turns"
+    ]
+
+    static func isSessionMarker(_ key: String) -> Bool {
+        let lowered = key.lowercased()
+        if sessionMarkers.contains(lowered) { return true }
+        return lowered.contains("conversation")
+            || lowered.contains("session")
+            || lowered.contains("chat_log")
+    }
+
+    static func validate(_ data: Data) throws {
+        let parsed: Any
+        do {
+            parsed = try JSONSerialization.jsonObject(with: data, options: [])
+        } catch {
+            throw SpacePackageError.malformed("文件不是有效的 JSON 只读空间包")
+        }
+        guard let root = parsed as? [String: Any] else {
+            throw SpacePackageError.malformed("文件不是有效的 JSON 只读空间包")
+        }
+        try rejectUnknownKeys(root, allowed: topLevelKeys, context: "包顶层")
+
+        if let spaceValue = root["space"] {
+            let space = try objectValue(spaceValue, context: "space")
+            try rejectUnknownKeys(space, allowed: spaceKeys, context: "space")
+        }
+
+        if let scopeValue = root["scope"] {
+            let scope = try objectValue(scopeValue, context: "scope")
+            try rejectUnknownKeys(scope, allowed: scopeKeys, context: "scope")
+            if let categoriesValue = scope["categories"] {
+                guard let categoryArray = categoriesValue as? [Any] else {
+                    throw SpacePackageError.malformed("scope.categories 必须是数组")
+                }
+                for (index, item) in categoryArray.enumerated() {
+                    let context = "scope.categories[\(index)]"
+                    let category = try objectValue(item, context: context)
+                    try rejectUnknownKeys(category, allowed: categoryKeys, context: context)
+                    if let categoryKey = category["category_key"] as? String,
+                       isSessionMarker(categoryKey) {
+                        throw SpacePackageError.conversationDataRejected("分类 \(categoryKey) 是会话数据")
+                    }
+                    if let fieldsValue = category["fields"] {
+                        guard let fields = fieldsValue as? [Any],
+                              fields.allSatisfy({ $0 is String }) else {
+                            throw SpacePackageError.malformed("分类 fields 必须是字符串数组")
+                        }
+                    }
+                }
+            }
+        }
+
+        if let entriesValue = root["entries"] {
+            guard let entryArray = entriesValue as? [Any] else {
+                throw SpacePackageError.malformed("entries 必须是数组")
+            }
+            for (index, item) in entryArray.enumerated() {
+                let context = "entries[\(index)]"
+                let entry = try objectValue(item, context: context)
+                try rejectUnknownKeys(entry, allowed: entryKeys, context: context)
+                if let valuesValue = entry["values"] {
+                    let values = try objectValue(valuesValue, context: "\(context).values")
+                    try rejectSessionMarkersRecursively(values, context: "\(context).values")
+                }
+            }
+        }
+    }
+
+    private static func objectValue(_ value: Any, context: String) throws -> [String: Any] {
+        guard let object = value as? [String: Any] else {
+            throw SpacePackageError.malformed("\(context) 必须是对象")
+        }
+        return object
+    }
+
+    private static func rejectUnknownKeys(
+        _ object: [String: Any],
+        allowed: Set<String>,
+        context: String
+    ) throws {
+        for key in object.keys where !allowed.contains(key) {
+            if isSessionMarker(key) {
+                throw SpacePackageError.conversationDataRejected("\(context) 含会话字段 \(key)")
+            }
+            throw SpacePackageError.outOfScope("\(context) 含未知字段 \(key)")
+        }
+    }
+
+    private static func rejectSessionMarkersRecursively(_ value: Any, context: String) throws {
+        if let object = value as? [String: Any] {
+            for (key, nested) in object {
+                if isSessionMarker(key) {
+                    throw SpacePackageError.conversationDataRejected("\(context) 含会话字段 \(key)")
+                }
+                try rejectSessionMarkersRecursively(nested, context: context)
+            }
+        } else if let array = value as? [Any] {
+            for element in array {
+                try rejectSessionMarkersRecursively(element, context: context)
+            }
+        }
+    }
+}
+
 private struct SpacePackageDTO: Decodable {
     struct SpaceDTO: Decodable {
         let id: String?
@@ -323,6 +458,8 @@ private struct SpacePackageDTO: Decodable {
 
 public enum SpacePackageValidator {
     public static func parse(_ data: Data) throws -> SpacePackage {
+        try StrictPackageValidator.validate(data)
+
         let dto: SpacePackageDTO
         do {
             dto = try JSONDecoder().decode(SpacePackageDTO.self, from: data)
@@ -441,7 +578,11 @@ public enum SpacePackageValidator {
             throw SpacePackageError.malformed("内容指纹格式无效")
         }
 
-        let partialSource = PartialSourceIdentity(sourceInstance: sourceInstance, spaceId: spaceId)
+        let partialSource = PartialSourceIdentity(
+            sourceInstance: sourceInstance,
+            spaceId: spaceId,
+            scopeId: SpaceSourceIdentity.scopeId(categories: categories)
+        )
         if scope.complete != true {
             throw SpacePackageError.truncated("包不完整：scope.complete 不为 true", partialSource: partialSource)
         }
@@ -469,7 +610,6 @@ public enum SpacePackageValidator {
             spaceName: spaceName,
             observedAt: observedAt,
             observedAtDate: observedDate,
-            isComplete: scope.complete ?? false,
             categories: categories,
             entryCount: entryCount,
             contentFingerprint: contentFingerprint,

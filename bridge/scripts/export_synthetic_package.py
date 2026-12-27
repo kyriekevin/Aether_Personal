@@ -371,7 +371,9 @@ def main() -> int:
         isolated_home.mkdir()
 
         # All s1 scenario packages share ONE isolated data directory path so the bridge
-        # assigns the same source_instance (replacement requires same source + scope).
+        # assigns the same source_instance. Replacement identity is scope-aware
+        # (source_instance + space + scope), so same-scope packages replace atomically while
+        # a different scope for the same source/space coexists instead of clobbering it.
         source_dir = root / "data_main"
 
         # AC1 main package: only selected expense category/fields leave the Mac.

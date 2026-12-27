@@ -40,7 +40,7 @@ struct PersonalApp: App {
         let clock: any TimelineClock = SystemTimelineClock()
         #endif
 
-        let vm = TimelineViewModel {
+        let makeStore: @Sendable () throws -> SQLiteTimelineStore = {
             let storeURL = try storeURLResult.get()
             return try SQLiteTimelineStore(
                 storageURL: storeURL,
@@ -48,16 +48,10 @@ struct PersonalApp: App {
                 faultInjector: faultInjector
             )
         }
+        let vm = TimelineViewModel(storeFactory: makeStore)
         vm.loadEntries()
 
-        let spacesVM = SpacesViewModel(storeFactory: {
-            let storeURL = try storeURLResult.get()
-            return try SQLiteTimelineStore(
-                storageURL: storeURL,
-                clock: clock,
-                faultInjector: faultInjector
-            )
-        }, clock: clock)
+        let spacesVM = SpacesViewModel(storeFactory: makeStore, clock: clock)
         spacesVM.loadSources()
 
         _viewModel = State(initialValue: vm)

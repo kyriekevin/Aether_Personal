@@ -241,11 +241,12 @@ final class PersonalReleasePerfTests: XCTestCase {
         let warmupCount = 5
         let measuredCount = 30
         let packageData = try Self.makeSyntheticPackageData(entryCount: entryCount)
-        let sourceId = "spaces-mcp/0.8.0/perf|s1"
+        let sourceId = "spaces-mcp/0.8.0/perf|s1|fd5fd744053d33287826898fc4a82267a1f98249e75e826f564b84907b70dc6d"
         let storeURL = tempDir.appendingPathComponent("personal-pa03-perf-500.sqlite")
         var warmupMs: [Double] = []
         var measuredMs: [Double] = []
         var failureCount = 0
+        var detailVisibleCount = 0
         var windowSizeText = "0x0"
 
         do {
@@ -295,7 +296,7 @@ final class PersonalReleasePerfTests: XCTestCase {
                 RunLoop.main.run(until: Date())
 
                 let start = continuousClock.now
-                let outcome = screen.performConfirmAction()
+                let outcome = screen.confirmPreviewImport()
                 RunLoop.main.run(until: Date())
                 hostingController.view.setNeedsLayout()
                 window.layoutIfNeeded()
@@ -304,7 +305,7 @@ final class PersonalReleasePerfTests: XCTestCase {
                 let elapsed = start.duration(to: continuousClock.now)
                 let ms = Self.milliseconds(from: elapsed)
 
-                let browsable = viewModel.preview == nil
+                let stateBrowsable = viewModel.preview == nil
                     && viewModel.sources.count == 1
                     && viewModel.sources.first?.entryCount == entryCount
                     && viewModel.activeSource?.id == sourceId
@@ -313,8 +314,12 @@ final class PersonalReleasePerfTests: XCTestCase {
                     && viewModel.activeEntries.first?.id == "p1"
                     && viewModel.activeEntries.last?.id == "p500"
                     && outcome == .imported(sourceId: sourceId, entryCount: entryCount, replacedExisting: hasImported)
+                let detailVisible = Self.detailIsRenderedAndBrowsable(from: hostingController, in: window)
+                if detailVisible {
+                    detailVisibleCount += 1
+                }
                 hasImported = true
-                if !browsable {
+                if !stateBrowsable || !detailVisible {
                     failureCount += 1
                 }
                 return ms
@@ -344,6 +349,8 @@ final class PersonalReleasePerfTests: XCTestCase {
         PA03_PERF_REPORT_BEGIN
         build_config=Release
         mounted_ui=SpacesScreen+NavigationStack+SourceDetailScreen(UIWindow+UIHostingController)
+        detail_ui=SourceDetailScreen pushed in UIWindow (nav title 只读空间详情, stack depth 2, non-zero bounds)
+        detail_ui_visible_runs=\(detailVisibleCount)/\(warmupCount + measuredCount)
         window_size=\(windowSizeText)
         selected_records=\(entryCount)
         warmup_count=\(warmupCount)
@@ -362,11 +369,43 @@ final class PersonalReleasePerfTests: XCTestCase {
         do {
             let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
             XCTAssertEqual(try restartedStore.fetchSources().count, 1)
-            XCTAssertEqual(try restartedStore.fetchEntries(sourceId: "spaces-mcp/0.8.0/perf|s1").count, entryCount)
+            XCTAssertEqual(try restartedStore.fetchEntries(sourceId: sourceId).count, entryCount)
         }
+        XCTAssertEqual(detailVisibleCount, warmupCount + measuredCount, "Rendered SourceDetailScreen must be visible in every run")
         XCTAssertEqual(failureCount, 0, "Zero confirm-to-browsable runs may fail during benchmark")
         XCTAssertLessThanOrEqual(p95Ms, 1500.0, "P95 confirm-to-browsable latency must be <= 1500 ms (actual: \(p95Ms) ms)")
         #endif
+    }
+
+    @MainActor
+    private static func findNavigationController(in controller: UIViewController?) -> UINavigationController? {
+        if let nav = controller as? UINavigationController {
+            return nav
+        }
+        for child in controller?.children ?? [] {
+            if let found = findNavigationController(in: child) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    /// AC5 "browsable" proof: the real SourceDetailScreen must be pushed and laid out in the
+    /// window hierarchy by NavigationStack (visible title on both the view controller and the
+    /// rendered navigation bar, non-zero bounds, attached to the benchmark window).
+    @MainActor
+    private static func detailIsRenderedAndBrowsable(from root: UIViewController, in window: UIWindow) -> Bool {
+        guard let nav = findNavigationController(in: root),
+              nav.viewControllers.count == 2,
+              let detail = nav.topViewController,
+              detail.isViewLoaded,
+              detail.view.window === window,
+              detail.navigationItem.title == "只读空间详情",
+              nav.navigationBar.items?.last?.title == "只读空间详情" else {
+            return false
+        }
+        let bounds = detail.view.bounds
+        return bounds.width > 0 && bounds.height > 0
     }
 
     private static func makeSyntheticPackageData(entryCount: Int) throws -> Data {

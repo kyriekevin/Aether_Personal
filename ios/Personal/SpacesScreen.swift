@@ -14,7 +14,9 @@ struct SpacesScreen: View {
                 headerCard
 
                 if let preview = viewModel.preview {
-                    SpacePreviewCard(package: preview, viewModel: viewModel)
+                    SpacePreviewCard(package: preview, viewModel: viewModel) {
+                        _ = confirmPreviewImport()
+                    }
                 } else {
                     importRow
                     if let errorMessage = viewModel.importErrorMessage {
@@ -93,7 +95,7 @@ struct SpacesScreen: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("只读空间", systemImage: "square.stack.3d.up")
                 .font(.headline)
-            Text("从 Mac 导出的受限合成空间包。文件副本由用户管理，不是实时同步；确认后仅在本机离线保存所选分类与字段。")
+            Text(SpacePresentation.headerDisclaimer)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -246,19 +248,19 @@ struct SpacesScreen: View {
                 .font(.subheadline.monospacedDigit())
                 .accessibilityIdentifier("spaces.source.observedAt")
             if source.isStale {
-                Label("已过期：最近一次刷新未成功，仍显示上次导入的内容", systemImage: "clock.badge.exclamationmark")
+                Label(SpacePresentation.staleBanner, systemImage: "clock.badge.exclamationmark")
                     .font(.footnote)
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("spaces.source.stale")
             }
             ForEach(source.categories, id: \.categoryKey) { category in
-                Text("分类：\(category.categoryName)（\(category.categoryKey)） · 填写项：\(category.fields.isEmpty ? "无" : category.fields.joined(separator: "、"))")
+                Text(category.scopeLine)
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("spaces.source.category")
             }
-            Text("文件副本由用户管理，不是实时同步。")
+            Text(SpacePresentation.snapshotNote)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("spaces.source.snapshotNote")
@@ -306,9 +308,11 @@ struct SpacesScreen: View {
         .accessibilityIdentifier("spaces.source.card")
     }
 
+    /// Single confirm path used by both the real 确认导入 button and the Release perf harness;
+    /// announces import failures for VoiceOver.
     @MainActor
     @discardableResult
-    func performConfirmAction() -> SpaceImportOutcome? {
+    func confirmPreviewImport() -> SpaceImportOutcome? {
         let outcome = viewModel.confirmImport()
         if outcome == nil, let error = viewModel.importErrorMessage {
             UIAccessibility.post(notification: .announcement, argument: error)
@@ -320,6 +324,7 @@ struct SpacesScreen: View {
 struct SpacePreviewCard: View {
     let package: SpacePackage
     @Bindable var viewModel: SpacesViewModel
+    let onConfirm: () -> Void
 
     private var visibleEntries: [SpacePackageEntry] {
         Array(package.entries.prefix(50))
@@ -330,7 +335,7 @@ struct SpacePreviewCard: View {
             Text(viewModel.isRefreshingExistingSource ? "替换预览" : "导入预览")
                 .font(.title3.weight(.semibold))
                 .accessibilityIdentifier("spaces.preview.title")
-            Text("这是文件副本快照，文件副本由用户管理；不是实时同步。确认后仅在本机离线保存以下范围。")
+            Text(SpacePresentation.previewSnapshotNote)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -343,10 +348,10 @@ struct SpacePreviewCard: View {
 
             ForEach(package.categories, id: \.categoryKey) { category in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("分类：\(category.categoryName)（\(category.categoryKey)）")
+                    Text("分类：\(category.displayName)")
                         .font(.subheadline.weight(.semibold))
                         .accessibilityIdentifier("spaces.preview.category")
-                    Text("允许字段：\(category.fields.isEmpty ? "无" : category.fields.joined(separator: "、"))")
+                    Text("允许字段：\(category.fieldsText)")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("spaces.preview.fields")
@@ -364,9 +369,7 @@ struct SpacePreviewCard: View {
                             .font(.body)
                             .foregroundStyle(.primary)
                         if !entry.values.isEmpty {
-                            Text(entry.values.keys.sorted().map { key in
-                                "\(key): \(entry.values[key]?.displayString ?? "")"
-                            }.joined(separator: " · "))
+                            Text(SpacePresentation.formattedValues(entry.values))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -392,7 +395,7 @@ struct SpacePreviewCard: View {
                 .accessibilityIdentifier("spaces.preview.cancel")
 
                 Button(viewModel.isRefreshingExistingSource ? "确认替换" : "确认导入") {
-                    performConfirmAction()
+                    onConfirm()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.indigo)
@@ -425,10 +428,5 @@ struct SpacePreviewCard: View {
                 .accessibilityIdentifier(identifier)
         }
         .accessibilityElement(children: .combine)
-    }
-
-    @MainActor
-    private func performConfirmAction() {
-        _ = viewModel.confirmImport()
     }
 }

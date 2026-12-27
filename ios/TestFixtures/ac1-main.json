@@ -1,0 +1,61 @@
+{
+  "package_version": 1,
+  "kind": "personal.readonly-space-package",
+  "source_instance": "spaces-mcp/0.8.0/testinst",
+  "space": {
+    "id": "s1",
+    "name": "合成账本"
+  },
+  "observed_at": "2026-12-26T04:34:00Z",
+  "scope": {
+    "complete": true,
+    "categories": [
+      {
+        "space_id": "s1",
+        "category_key": "expense",
+        "category_name": "支出",
+        "kind": "business",
+        "fields": [
+          "amount",
+          "note"
+        ]
+      }
+    ]
+  },
+  "entry_count": 2,
+  "content_fingerprint": "dc78ec365f9b6cff78ea52932c8300e57087c49263b377dc75757c03c289204e",
+  "entries": [
+    {
+      "id": "e2",
+      "space_id": "s1",
+      "category_key": "expense",
+      "title": "午饭",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "amount": 286,
+        "note": "周六地铁前午饭"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "edf0cee354a55033aecdb751a6cbb7c7ac429e5b281296ad238fdac76a6415d6",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "e3",
+      "space_id": "s1",
+      "category_key": "expense",
+      "title": "午饭",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "amount": 120,
+        "note": "同标题第二笔"
+      },
+      "created": "2026-12-26T04:35:00Z",
+      "updated": "2026-12-26T04:35:00Z",
+      "fingerprint": "dd5d1d96b37d0983d5e4fc881e97e49254d1bd1219d69bc35a46698197316e40",
+      "observed_at": "2026-12-26T04:34:00Z"
+    }
+  ]
+}

@@ -3,6 +3,7 @@ import Foundation
 public struct SpaceProvenance: Equatable, Sendable, Hashable {
     public let sourceInstance: String
     public let spaceId: String
+    public let scopeId: String
     public let categoryKey: String
     public let entryId: String
     public let fingerprint: String
@@ -11,6 +12,7 @@ public struct SpaceProvenance: Equatable, Sendable, Hashable {
     public init(
         sourceInstance: String,
         spaceId: String,
+        scopeId: String,
         categoryKey: String,
         entryId: String,
         fingerprint: String,
@@ -18,6 +20,7 @@ public struct SpaceProvenance: Equatable, Sendable, Hashable {
     ) {
         self.sourceInstance = sourceInstance
         self.spaceId = spaceId
+        self.scopeId = scopeId
         self.categoryKey = categoryKey
         self.entryId = entryId
         self.fingerprint = fingerprint
@@ -25,7 +28,11 @@ public struct SpaceProvenance: Equatable, Sendable, Hashable {
     }
 
     public var sourceId: String {
-        SpaceSourceIdentity.make(sourceInstance: sourceInstance, spaceId: spaceId)
+        SpaceSourceIdentity.make(
+            sourceInstance: sourceInstance,
+            spaceId: spaceId,
+            scopeId: scopeId
+        )
     }
 }
 
@@ -62,9 +69,7 @@ public struct StoredSpaceEntry: Identifiable, Equatable, Sendable {
     public var sourceId: String { provenance.sourceId }
 
     public var formattedValues: String {
-        values.keys.sorted().map { key in
-            "\(key): \(values[key]?.displayString ?? "（空）")"
-        }.joined(separator: " · ")
+        SpacePresentation.formattedValues(values)
     }
 }
 
@@ -73,6 +78,7 @@ public struct ImportedSpaceSource: Identifiable, Equatable, Sendable {
     public let sourceInstance: String
     public let spaceId: String
     public let spaceName: String
+    public let scopeId: String
     public let observedAt: String
     public let observedAtDate: Date
     public let categories: [SpacePackageCategory]
@@ -87,6 +93,7 @@ public struct ImportedSpaceSource: Identifiable, Equatable, Sendable {
         sourceInstance: String,
         spaceId: String,
         spaceName: String,
+        scopeId: String,
         observedAt: String,
         observedAtDate: Date,
         categories: [SpacePackageCategory],
@@ -100,6 +107,7 @@ public struct ImportedSpaceSource: Identifiable, Equatable, Sendable {
         self.sourceInstance = sourceInstance
         self.spaceId = spaceId
         self.spaceName = spaceName
+        self.scopeId = scopeId
         self.observedAt = observedAt
         self.observedAtDate = observedAtDate
         self.categories = categories

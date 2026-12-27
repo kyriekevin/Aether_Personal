@@ -52,12 +52,16 @@ struct SourceDetailScreen: View {
                 .font(.subheadline.monospacedDigit())
                 .accessibilityIdentifier("source.observedAt")
             ForEach(source.categories, id: \.categoryKey) { category in
-                Text("分类：\(category.categoryName)（\(category.categoryKey)） · 填写项：\(category.fields.isEmpty ? "无" : category.fields.joined(separator: "、"))")
+                Text(category.scopeLine)
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("source.scope")
             }
-            Text("文件副本由用户管理，这是快照，不是实时同步。")
+            Text("范围标识：\(String(source.scopeId.prefix(12)))…")
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("source.scopeId")
+            Text(SpacePresentation.detailSnapshotNote)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -72,7 +76,7 @@ struct SourceDetailScreen: View {
     }
 
     private var staleBanner: some View {
-        Label("已过期：最近一次刷新未成功，仍显示上次导入的内容", systemImage: "clock.badge.exclamationmark")
+        Label(SpacePresentation.staleBanner, systemImage: "clock.badge.exclamationmark")
             .font(.footnote)
             .foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)

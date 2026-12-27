@@ -65,8 +65,12 @@ final class SpacePackageUITests: XCTestCase {
         return app
     }
 
-    /// Places the synthetic package files into the simulator's Files provider storage
-    /// ("On My iPhone"), equivalent to the user copying files via Files/Finder.
+    /// Acknowledged test-harness exception (J12): UI tests cannot drive the simulator's Files app
+    /// or Finder to copy files, so they place synthetic package files into the Files provider
+    /// storage ("On My iPhone") and the app's Documents folder, equivalent to a user copying files
+    /// via Files/Finder. This is limited to the dedicated isolated simulator `Personal-PA01-Verify`
+    /// (created by `make ios-ensure-sim`) with synthetic fixtures only; it never runs on a user
+    /// device, real simulator data, or real Spaces/Persona data.
     private func seedFilesProviderStorage() throws {
         let fm = FileManager.default
         var dataRoot = URL(fileURLWithPath: NSHomeDirectory())
@@ -279,6 +283,13 @@ final class SpacePackageUITests: XCTestCase {
 
         XCTAssertEqual(app.staticTexts["source.entries.count"].label, "条目（2）")
         XCTAssertTrue(app.staticTexts["source.instance"].label.contains(sourceInstance))
+        let scopeLabel = app.staticTexts["source.scope"].firstMatch
+        XCTAssertTrue(scopeLabel.exists)
+        XCTAssertTrue(scopeLabel.label.contains("范围："))
+        XCTAssertTrue(scopeLabel.label.contains("支出"))
+        XCTAssertTrue(scopeLabel.label.contains("expense"))
+        XCTAssertTrue(scopeLabel.label.contains("填写项：amount、note"))
+        XCTAssertTrue(app.staticTexts["source.scopeId"].label.contains("范围标识："))
         let sourceObserved = app.staticTexts["source.observedAt"].label
         XCTAssertTrue(sourceObserved.contains("2026-12-26 12:34"))
         XCTAssertTrue(app.staticTexts["source.disclaimer"].label.contains("不是实时同步"))
@@ -306,6 +317,9 @@ final class SpacePackageUITests: XCTestCase {
         XCTAssertTrue(sourceObservedCard.label.contains("2026-12-26 12:34"))
         XCTAssertTrue(sourceObservedCard.label.contains("共 2 条"))
         XCTAssertTrue(app.staticTexts["spaces.source.instance"].label.contains(sourceInstance))
+        let cardScope = app.staticTexts["spaces.source.category"].firstMatch
+        XCTAssertTrue(cardScope.exists)
+        XCTAssertTrue(cardScope.label.contains("范围：支出（expense） · 填写项：amount、note"))
         XCTAssertTrue(app.staticTexts["spaces.source.snapshotNote"].label.contains("不是实时同步"))
 
         // Cold restart: offline source, freshness and entries still available
@@ -389,8 +403,9 @@ final class SpacePackageUITests: XCTestCase {
         app.buttons.matching(identifier: "source.entry.row").element(boundBy: 0).tap()
         let keptValues = app.staticTexts["source.entry.values"]
         XCTAssertTrue(keptValues.waitForExistence(timeout: 5))
-        XCTAssertTrue(keptValues.label.contains("660") == false)
+        XCTAssertTrue(keptValues.label.contains("amount: 390"))
         XCTAssertTrue(keptValues.label.contains("更新后的午饭"))
+        XCTAssertFalse(keptValues.label.contains("999"))
         XCTAssertFalse(keptValues.label.contains("不应出现"))
 
         // Restart keeps old content and stale flag

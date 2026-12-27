@@ -79,10 +79,6 @@ public final class SpacesViewModel {
         importNotice = nil
     }
 
-    public func dismissNotice() {
-        importNotice = nil
-    }
-
     public func beginRefresh(sourceId: String) {
         refreshingSourceId = sourceId
         preview = nil
@@ -97,28 +93,25 @@ public final class SpacesViewModel {
             preview = package
             importErrorMessage = nil
             importNotice = nil
-        } catch let packageError as SpacePackageError {
-            preview = nil
-            refreshingSourceId = nil
-            importErrorMessage = packageError.userMessage
-            importNotice = nil
-            if let staleId = refreshTarget ?? packageError.partialSource.map({ partial in
-                SpaceSourceIdentity.make(
-                    sourceInstance: partial.sourceInstance,
-                    spaceId: partial.spaceId
-                )
-            }) {
-                markStaleIfExists(id: staleId, reason: packageError.userMessage)
-            }
-            _ = loadSources()
-            performSearch()
         } catch {
             preview = nil
             refreshingSourceId = nil
-            importErrorMessage = SpacePackageError.malformed("读取失败").userMessage
             importNotice = nil
-            if let refreshTarget {
-                markStaleIfExists(id: refreshTarget, reason: "无法读取所选文件")
+            let message: String
+            let staleTarget: String?
+            let staleReason: String
+            if let packageError = error as? SpacePackageError {
+                message = packageError.userMessage
+                staleTarget = refreshTarget ?? packageError.partialSource?.sourceId
+                staleReason = message
+            } else {
+                message = SpacePackageError.malformed("读取失败").userMessage
+                staleTarget = refreshTarget
+                staleReason = "无法读取所选文件"
+            }
+            importErrorMessage = message
+            if let staleTarget {
+                markStaleIfExists(id: staleTarget, reason: staleReason)
             }
             _ = loadSources()
             performSearch()
@@ -210,6 +203,13 @@ public final class SpacesViewModel {
             navigationTarget = nil
         }
         _ = loadSources()
+        if let active = activeSource, !sources.contains(where: { $0.id == active.id }) {
+            activeSource = nil
+            activeEntries = []
+        }
+        if let target = navigationTarget, !sources.contains(where: { $0.id == target.id }) {
+            navigationTarget = nil
+        }
         performSearch()
     }
 
