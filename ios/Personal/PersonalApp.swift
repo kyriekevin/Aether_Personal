@@ -18,6 +18,7 @@ struct PersonalApp: App {
     @State private var spacesViewModel: SpacesViewModel
     @State private var savedLinksViewModel: SavedLinksViewModel
     @State private var photoReviewViewModel: PhotoReviewViewModel
+    @State private var quickCoffeeViewModel: QuickCoffeeViewModel
 
     init() {
         #if DEBUG
@@ -93,10 +94,25 @@ struct PersonalApp: App {
         // while the app was closed; authorized launches do not read the photo library here.
         photoReviewVM.recheckAuthorization()
 
+        let makeQuickCoffeeStore: @Sendable () throws -> any QuickCoffeeStore = {
+            let storeURL = try storeURLResult.get()
+            return try SQLiteTimelineStore(
+                storageURL: storeURL,
+                clock: clock,
+                faultInjector: faultInjector
+            )
+        }
+        let quickCoffeeVM = QuickCoffeeViewModel(
+            storeFactory: makeQuickCoffeeStore,
+            clock: clock
+        )
+        quickCoffeeVM.loadLogs()
+
         _viewModel = State(initialValue: vm)
         _spacesViewModel = State(initialValue: spacesVM)
         _savedLinksViewModel = State(initialValue: savedLinksVM)
         _photoReviewViewModel = State(initialValue: photoReviewVM)
+        _quickCoffeeViewModel = State(initialValue: quickCoffeeVM)
     }
 
     var body: some Scene {
@@ -105,7 +121,8 @@ struct PersonalApp: App {
                 viewModel: viewModel,
                 spacesViewModel: spacesViewModel,
                 savedLinksViewModel: savedLinksViewModel,
-                photoReviewViewModel: photoReviewViewModel
+                photoReviewViewModel: photoReviewViewModel,
+                quickCoffeeViewModel: quickCoffeeViewModel
             )
             .tint(.indigo)
             .onChange(of: scenePhase) { _, newPhase in
