@@ -161,6 +161,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createNoteParseTablesIfNeeded()
         try createMatterTablesIfNeeded()
         try createSpendTablesIfNeeded()
+        try createScreenshotTablesIfNeeded()
     }
 
     /// Quick coffee tables are additive: archives from earlier tickets gain an empty table on open
@@ -781,6 +782,9 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                     sqlite3_bind_text(stmt, 6, id.uuidString, -1, sqliteTransient)
                 }
             )
+            if case .expenseCandidate(let updatedCents) = normalized {
+                try syncScreenshotExtractionAmountLocked(localResultId: id, amountCents: updatedCents, nowMs: nowMs)
+            }
             if faultInjector.consumeFailureIfArmed() {
                 throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
             }
@@ -1475,14 +1479,14 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
-    private struct OccurrenceRowValues {
+    struct OccurrenceRowValues {
         var occurredAtMs: Int64?
         var timeZone: EventTimeZone
         var precision: EventDatePrecision
         var occurredDay: String?
     }
 
-    private static func occurrenceRowValues(
+    static func occurrenceRowValues(
         _ occurrence: EventOccurrence,
         timeZone: TimeZone,
         referenceDate: Date
@@ -1512,7 +1516,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
-    private func insertVersionRow(
+    func insertVersionRow(
         versionId: String,
         eventId: String,
         versionNumber: Int,
@@ -1729,7 +1733,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         return sqlite3_column_int64(stmt, 0)
     }
 
-    private func queryNextSequence() throws -> Int64 {
+    func queryNextSequence() throws -> Int64 {
         try nextSequenceLocked(table: "events") { .diskWriteFailed($0) }
     }
 
