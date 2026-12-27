@@ -68,8 +68,7 @@ struct PersonalApp: App {
         }
         let savedLinksVM = SavedLinksViewModel(
             storeFactory: makeSavedLinksStore,
-            queue: shareQueue,
-            clock: clock
+            queue: shareQueue
         )
         // Imports any handoffs the share extension saved while the app was not running.
         savedLinksVM.loadLinks()

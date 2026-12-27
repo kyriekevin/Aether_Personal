@@ -14,7 +14,7 @@ struct SavedLinksScreen: View {
                     noticeCard(notice)
                 }
                 if let errorMessage = viewModel.errorMessage {
-                    errorCard(errorMessage)
+                    SharedLinkErrorCard(message: errorMessage, accessibilityIdentifier: "savedLinks.error")
                 }
 
                 if viewModel.links.isEmpty {
@@ -91,24 +91,6 @@ struct SavedLinksScreen: View {
                     .fill(Color.indigo.opacity(0.10))
             )
             .accessibilityIdentifier("savedLinks.notice")
-    }
-
-    private func errorCard(_ message: String) -> some View {
-        Label(message, systemImage: "exclamationmark.triangle.fill")
-            .font(.subheadline)
-            .foregroundStyle(.primary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(.systemOrange).opacity(0.14))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color(.systemOrange).opacity(0.4), lineWidth: 1)
-            )
-            .accessibilityIdentifier("savedLinks.error")
     }
 
     private var resultsHeader: some View {
@@ -278,7 +260,7 @@ struct SavedLinkDetailScreen: View {
                 }
             }
 
-            Text(link.excerpts.isEmpty ? "未提供摘录" : link.excerpts.map(\.text).joined(separator: "\n\n"))
+            Text(link.excerpts.isEmpty ? SharedLinkPresentation.missingExcerptText : link.excerpts.map(\.text).joined(separator: "\n\n"))
                 .font(.body)
                 .foregroundStyle(link.hasExcerpt ? Color.primary : Color.secondary)
                 .textSelection(.enabled)

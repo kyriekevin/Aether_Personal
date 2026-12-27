@@ -54,18 +54,14 @@ public final class ShareCaptureModel {
 
     public var excerptDisplayText: String {
         let trimmed = trimmedExcerpt
-        return trimmed.isEmpty ? "未提供摘录" : trimmed
+        return trimmed.isEmpty ? SharedLinkPresentation.missingExcerptText : trimmed
     }
 
     public var sourceDisplayText: String {
-        let trimmed = input.source.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        let url = (try? SharedLinkValidator.validate(urlText: input.url)) ?? input.url
-        let host = SharedLinkValidator.hostText(for: url)
-        return host.isEmpty ? "未提供来源" : host
+        SharedLinkPresentation.sourceDisplayText(from: input.source, for: input.url)
     }
 
-    public var bodyNoticeText: String { SavedLinkBodyStatus.unavailable.displayTitle }
+    public var bodyNoticeText: String { SharedLinkPresentation.missingBodyNoticeText }
 
     public var canSave: Bool {
         switch phase {
@@ -127,14 +123,23 @@ public final class ShareCaptureModel {
         }
 
         if promptOnDuplicate {
-            let known = (try? queue.knownLinks(excludingRequestId: requestId)) ?? []
+            let known: [ShareKnownLink]
+            do {
+                known = try queue.knownLinks(excludingRequestId: requestId)
+            } catch let error as ShareHandoffError {
+                phase = .failed(error.displayMessage)
+                return
+            } catch {
+                phase = .failed(ShareHandoffError.indexUnavailable.displayMessage)
+                return
+            }
             if let match = known.first(where: { $0.url == validatedURL }) {
                 phase = .duplicatePrompt(match)
                 return
             }
         }
 
-        let source = resolvedSource(for: validatedURL)
+        let source = SharedLinkPresentation.resolvedSource(from: input.source, for: validatedURL)
         let now = clock.now()
         let handoff = SharedLinkHandoff(
             requestId: requestId,
@@ -155,8 +160,4 @@ public final class ShareCaptureModel {
         }
     }
 
-    private func resolvedSource(for validatedURL: String) -> String {
-        let trimmed = input.source.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? SharedLinkValidator.hostText(for: validatedURL) : trimmed
-    }
 }

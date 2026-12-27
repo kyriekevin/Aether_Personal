@@ -163,7 +163,7 @@ final class ShareSavePerfTests: XCTestCase {
                 let beforeDigest = Self.pixelDigest(of: beforeImage)
 
                 let start = continuousClock.now
-                view.performSaveAction()
+                model.save()
                 RunLoop.main.run(until: Date())
                 hostingController.view.setNeedsLayout()
                 window.layoutIfNeeded()
@@ -185,9 +185,9 @@ final class ShareSavePerfTests: XCTestCase {
                 let afterDigest = Self.pixelDigest(of: afterImage)
                 let renderedOK = beforeDigest != nil && afterDigest != nil && beforeDigest != afterDigest
                 let stateOK = savedReceipt?.displayTitle == "已存本机"
-                    && savedReceipt?.requestId == requestId
-                    && savedReceipt?.url == url
-                    && savedReceipt?.excerpt == excerpt
+                    && savedReceipt?.handoff.requestId == requestId
+                    && savedReceipt?.handoff.url == url
+                    && savedReceipt?.handoff.excerpt == excerpt
                     && savedReceipt?.fileURL.path == queue.fileURL(forRequestId: requestId).path
                     && handoffFileExists
                 if stateOK && renderedOK {
@@ -243,10 +243,10 @@ final class ShareSavePerfTests: XCTestCase {
         do {
             let appStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
             let importer = SharedLinkImporter(queue: queue)
-            let summary = importer.drain(into: appStore, clock: clock)
+            let summary = importer.drain(into: appStore)
             XCTAssertEqual(summary.importedRequestIds.count, warmupCount + measuredCount)
-            XCTAssertTrue(summary.failedRequestIds.isEmpty)
-            XCTAssertTrue(summary.rejectedRequestIds.isEmpty)
+            XCTAssertTrue(summary.failedItems.isEmpty)
+            XCTAssertTrue(summary.rejectedItems.isEmpty)
             XCTAssertEqual(try appStore.fetchSavedLinks().count, seedCount + warmupCount + measuredCount)
             let lastIndex = warmupCount + measuredCount
             let hits = try appStore.searchSavedLinks(query: "性能样本 #\(lastIndex)：")

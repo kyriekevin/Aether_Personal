@@ -60,6 +60,8 @@ public enum ShareHandoffError: Error, Equatable, Sendable {
     case unsupportedScheme(String)
     case emptyURL
     case invalidRequestId
+    case unsupportedVersion
+    case indexUnavailable
     case writeFailed(String)
 
     public var displayMessage: String {
@@ -72,6 +74,10 @@ public enum ShareHandoffError: Error, Equatable, Sendable {
             return "没有找到可保存的链接，未保存"
         case .invalidRequestId:
             return "请求标识无效，未保存"
+        case .unsupportedVersion:
+            return "分享内容版本不受支持，未保存"
+        case .indexUnavailable:
+            return "无法确认已有收藏，未保存，请重试"
         case .writeFailed:
             return "未能存到本机，未保存任何内容，请重试"
         }
@@ -79,25 +85,12 @@ public enum ShareHandoffError: Error, Equatable, Sendable {
 }
 
 public struct ShareHandoffReceipt: Equatable, Sendable {
-    public let requestId: String
-    public let url: String
-    public let excerpt: String
-    public let source: String
+    public let handoff: SharedLinkHandoff
     public let savedAt: Date
     public let fileURL: URL
 
-    public init(
-        requestId: String,
-        url: String,
-        excerpt: String,
-        source: String,
-        savedAt: Date,
-        fileURL: URL
-    ) {
-        self.requestId = requestId
-        self.url = url
-        self.excerpt = excerpt
-        self.source = source
+    public init(handoff: SharedLinkHandoff, savedAt: Date, fileURL: URL) {
+        self.handoff = handoff
         self.savedAt = savedAt
         self.fileURL = fileURL
     }
@@ -201,6 +194,9 @@ public struct ShareHandoffQueue: Sendable {
         guard UUID(uuidString: handoff.requestId) != nil else {
             throw ShareHandoffError.invalidRequestId
         }
+        guard handoff.version == SharedLinkHandoff.currentVersion else {
+            throw ShareHandoffError.unsupportedVersion
+        }
         let validatedURL = try SharedLinkValidator.validate(urlText: handoff.url)
         let fm = FileManager.default
         do {
@@ -253,14 +249,7 @@ public struct ShareHandoffQueue: Sendable {
             throw ShareHandoffError.writeFailed("交接队列写入校验失败")
         }
 
-        return ShareHandoffReceipt(
-            requestId: stored.requestId,
-            url: stored.url,
-            excerpt: stored.excerpt,
-            source: stored.source,
-            savedAt: savedAt,
-            fileURL: destination
-        )
+        return ShareHandoffReceipt(handoff: stored, savedAt: savedAt, fileURL: destination)
     }
 
     public func pendingFiles() throws -> [SharePendingFile] {
@@ -281,8 +270,12 @@ public struct ShareHandoffQueue: Sendable {
             .filter { $0.pathExtension.lowercased() == "json" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
             .map { url in
-                let handoff = (try? Data(contentsOf: url)).flatMap {
-                    try? decoder.decode(SharedLinkHandoff.self, from: $0)
+                let handoff: SharedLinkHandoff? = (try? Data(contentsOf: url)).flatMap { data in
+                    guard let decoded = try? decoder.decode(SharedLinkHandoff.self, from: data),
+                          decoded.version == SharedLinkHandoff.currentVersion else {
+                        return nil
+                    }
+                    return decoded
                 }
                 return SharePendingFile(fileURL: url, fileName: url.lastPathComponent, handoff: handoff)
             }
@@ -311,17 +304,33 @@ public struct ShareHandoffQueue: Sendable {
 
     /// URLs known to exist either already imported (shared index) or waiting in the inbox. Pending
     /// handoffs use their existing target id or their own request id until the app creates a row.
+    /// A missing index file means no links have been imported yet; an unreadable, malformed or
+    /// unsupported index throws so callers never mistake a broken index for "no duplicates".
     public func knownLinks(excludingRequestId: String?) throws -> [ShareKnownLink] {
         var links: [ShareKnownLink] = []
-        if let data = try? Data(contentsOf: indexURL),
-           let index = try? JSONDecoder().decode(ShareKnownIndex.self, from: data) {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: indexURL.path) {
+            let data: Data
+            do {
+                data = try Data(contentsOf: indexURL)
+            } catch {
+                throw ShareHandoffError.indexUnavailable
+            }
+            let index: ShareKnownIndex
+            do {
+                index = try JSONDecoder().decode(ShareKnownIndex.self, from: data)
+            } catch {
+                throw ShareHandoffError.indexUnavailable
+            }
+            guard index.version == SharedLinkHandoff.currentVersion else {
+                throw ShareHandoffError.indexUnavailable
+            }
             links.append(contentsOf: index.links)
         }
-        if let pending = try? pendingFiles() {
-            for file in pending {
-                guard let handoff = file.handoff, handoff.requestId != excludingRequestId else { continue }
-                links.append(ShareKnownLink(id: handoff.existingLinkId ?? handoff.requestId, url: handoff.url))
-            }
+        let pending = try pendingFiles()
+        for file in pending {
+            guard let handoff = file.handoff, handoff.requestId != excludingRequestId else { continue }
+            links.append(ShareKnownLink(id: handoff.existingLinkId ?? handoff.requestId, url: handoff.url))
         }
         var seen = Set<String>()
         var unique: [ShareKnownLink] = []
@@ -343,7 +352,7 @@ public struct ShareHandoffQueue: Sendable {
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(ShareKnownIndex(version: 1, links: links))
+        let data = try encoder.encode(ShareKnownIndex(version: SharedLinkHandoff.currentVersion, links: links))
         try data.write(to: indexURL, options: [.atomic, .completeFileProtection])
         try? fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: indexURL.path)
     }

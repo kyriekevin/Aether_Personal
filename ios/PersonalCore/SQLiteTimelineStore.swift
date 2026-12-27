@@ -165,12 +165,10 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 id TEXT PRIMARY KEY NOT NULL,
                 url TEXT NOT NULL,
                 source TEXT NOT NULL,
-                body_status TEXT NOT NULL DEFAULT 'unavailable',
                 received_at_ms INTEGER NOT NULL,
                 imported_at_ms INTEGER NOT NULL,
                 seq INTEGER NOT NULL,
-                CHECK (length(trim(url)) > 0),
-                CHECK (body_status IN ('unavailable'))
+                CHECK (length(trim(url)) > 0)
             );
             CREATE TABLE IF NOT EXISTS saved_link_excerpts (
                 id TEXT PRIMARY KEY NOT NULL,
@@ -914,16 +912,16 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     // MARK: - Saved links (PA-12)
 
     public func importSharedLink(_ handoff: SharedLinkHandoff) throws -> SavedLinkImportOutcome {
+        guard handoff.version == SharedLinkHandoff.currentVersion else {
+            throw TimelineStoreError.invalidSharedLink(ShareHandoffError.unsupportedVersion.displayMessage)
+        }
         let validatedURL: String
         do {
             validatedURL = try SharedLinkValidator.validate(urlText: handoff.url)
         } catch let error as ShareHandoffError {
             throw TimelineStoreError.invalidSharedLink(error.displayMessage)
         }
-        let trimmedSource = handoff.source.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedSource = trimmedSource.isEmpty
-            ? SharedLinkValidator.hostText(for: validatedURL)
-            : trimmedSource
+        let resolvedSource = SharedLinkPresentation.resolvedSource(from: handoff.source, for: validatedURL)
         let excerpt = handoff.excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
         let nowMs = Self.toEpochMs(clock.now())
 
@@ -934,11 +932,10 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 guard let existing = try savedLinkLocked(id: existingLinkId) else {
                     throw TimelineStoreError.storageUnavailable("Corrupt saved link request row")
                 }
-                return SavedLinkImportOutcome(link: existing, wasReplay: true, didAppendExcerpt: false)
+                return SavedLinkImportOutcome(link: existing, wasReplay: true)
             }
 
             var targetLinkId: UUID?
-            var didAppend = false
 
             if handoff.mode == .appendExisting {
                 var existing: SavedLink?
@@ -960,7 +957,6 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                             receivedAtMs: handoff.createdAtMs,
                             seq: nextExcerptSeq
                         )
-                        didAppend = true
                     }
                     try insertSavedLinkRequestLocked(
                         requestId: handoff.requestId,
@@ -991,7 +987,6 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                         receivedAtMs: handoff.createdAtMs,
                         seq: 1
                     )
-                    didAppend = true
                 }
                 try insertSavedLinkRequestLocked(
                     requestId: handoff.requestId,
@@ -1009,7 +1004,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             guard let linkId = targetLinkId, let saved = try savedLinkLocked(id: linkId) else {
                 throw TimelineStoreError.storageUnavailable("Corrupt saved link row")
             }
-            return SavedLinkImportOutcome(link: saved, wasReplay: false, didAppendExcerpt: didAppend)
+            return SavedLinkImportOutcome(link: saved, wasReplay: false)
         }
     }
 
@@ -1070,7 +1065,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     ) throws -> [SavedLink] {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         let sql = """
-            SELECT id, url, source, body_status, received_at_ms, imported_at_ms, seq
+            SELECT id, url, source, received_at_ms, imported_at_ms, seq
             FROM saved_links
             \(whereClause ?? "ORDER BY seq DESC")
             ;
@@ -1082,18 +1077,16 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         defer { sqlite3_finalize(stmt) }
         bind?(stmt)
 
-        var partials: [(id: UUID, url: String, source: String, status: SavedLinkBodyStatus, receivedAt: Date)] = []
+        var partials: [(id: UUID, url: String, source: String, receivedAt: Date)] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let idText = columnText(stmt, 0),
                   let id = UUID(uuidString: idText),
                   let url = columnText(stmt, 1),
-                  let source = columnText(stmt, 2),
-                  let statusText = columnText(stmt, 3),
-                  let status = SavedLinkBodyStatus(rawValue: statusText) else {
+                  let source = columnText(stmt, 2) else {
                 throw TimelineStoreError.storageUnavailable("Corrupt saved link row in local archive")
             }
-            let receivedAt = Self.fromEpochMs(sqlite3_column_int64(stmt, 4))
-            partials.append((id, url, source, status, receivedAt))
+            let receivedAt = Self.fromEpochMs(sqlite3_column_int64(stmt, 3))
+            partials.append((id, url, source, receivedAt))
         }
         return try partials.map { partial in
             let excerpts = try savedLinkExcerptsLocked(linkId: partial.id.uuidString)
@@ -1101,7 +1094,6 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 id: partial.id,
                 url: partial.url,
                 source: partial.source,
-                bodyStatus: partial.status,
                 receivedAt: partial.receivedAt,
                 excerpts: excerpts
             )
@@ -1172,17 +1164,16 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     ) throws {
         try runStatement(
             """
-            INSERT INTO saved_links (id, url, source, body_status, received_at_ms, imported_at_ms, seq)
-            VALUES (?, ?, ?, ?, ?, ?, ?);
+            INSERT INTO saved_links (id, url, source, received_at_ms, imported_at_ms, seq)
+            VALUES (?, ?, ?, ?, ?, ?);
             """,
             bind: { stmt in
                 sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
                 sqlite3_bind_text(stmt, 2, url, -1, sqliteTransient)
                 sqlite3_bind_text(stmt, 3, source, -1, sqliteTransient)
-                sqlite3_bind_text(stmt, 4, SavedLinkBodyStatus.unavailable.rawValue, -1, sqliteTransient)
-                sqlite3_bind_int64(stmt, 5, receivedAtMs)
-                sqlite3_bind_int64(stmt, 6, importedAtMs)
-                sqlite3_bind_int64(stmt, 7, seq)
+                sqlite3_bind_int64(stmt, 4, receivedAtMs)
+                sqlite3_bind_int64(stmt, 5, importedAtMs)
+                sqlite3_bind_int64(stmt, 6, seq)
             }
         )
     }

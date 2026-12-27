@@ -111,7 +111,7 @@ final class SavedLinksTests: XCTestCase {
             return
         }
         XCTAssertEqual(receipt.displayTitle, "已存本机")
-        XCTAssertEqual(receipt.requestId, requestId)
+        XCTAssertEqual(receipt.handoff.requestId, requestId)
         XCTAssertTrue(FileManager.default.fileExists(atPath: receipt.fileURL.path))
 
         // The handoff file is written with `.completeFileProtection` and `.protectionKey: .complete`
@@ -133,10 +133,10 @@ final class SavedLinksTests: XCTestCase {
         // Main app launch: drain the queue into the local archive.
         let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
         let importer = SharedLinkImporter(queue: queue)
-        let summary = importer.drain(into: store, clock: clock)
+        let summary = importer.drain(into: store)
         XCTAssertEqual(summary.importedRequestIds, [requestId])
-        XCTAssertTrue(summary.rejectedRequestIds.isEmpty)
-        XCTAssertTrue(summary.failedRequestIds.isEmpty)
+        XCTAssertTrue(summary.rejectedItems.isEmpty)
+        XCTAssertTrue(summary.failedItems.isEmpty)
         XCTAssertTrue(try queue.pendingFiles().isEmpty)
 
         // Offline search by excerpt finds exactly one entry whose detail keeps the original URL.
@@ -145,7 +145,6 @@ final class SavedLinksTests: XCTestCase {
         let link = try XCTUnwrap(hits.first)
         XCTAssertEqual(link.url, originalURL, "Original URL including query and fragment must be preserved verbatim")
         XCTAssertEqual(link.source, "合成研究站")
-        XCTAssertEqual(link.bodyStatus, .unavailable)
         XCTAssertEqual(link.bodyNoticeText, "正文未取得，仅保留原链接")
         XCTAssertEqual(link.excerpts.map(\.text), [excerpt])
         XCTAssertEqual(link.receivedAt, clock.date)
@@ -208,14 +207,14 @@ final class SavedLinksTests: XCTestCase {
 
         let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
         let importer = SharedLinkImporter(queue: queue)
-        let first = importer.drain(into: store, clock: clock)
+        let first = importer.drain(into: store)
         XCTAssertEqual(first.importedRequestIds, [requestId])
         XCTAssertEqual(try store.fetchSavedLinks().count, 1)
 
         // Simulate a crash between the SQLite commit and removing the inbox file: the same handoff
         // file is still there on the next launch.
         try originalFileData.write(to: queue.fileURL(forRequestId: requestId), options: [.atomic])
-        let replay = importer.drain(into: store, clock: clock)
+        let replay = importer.drain(into: store)
         XCTAssertEqual(replay.replayedRequestIds, [requestId])
         XCTAssertTrue(replay.importedRequestIds.isEmpty)
 
@@ -268,7 +267,7 @@ final class SavedLinksTests: XCTestCase {
             XCTFail("First share of a new URL must save directly, got \(first.phase)")
             return
         }
-        _ = importer.drain(into: store, clock: clock)
+        _ = importer.drain(into: store)
         let firstLink = try XCTUnwrap(try store.fetchSavedLinks().first)
 
         // Second active share of the exact same URL: saving asks before writing anything.
@@ -293,8 +292,8 @@ final class SavedLinksTests: XCTestCase {
             XCTFail("Choosing append should save the handoff, got \(second.phase)")
             return
         }
-        XCTAssertEqual(appendedReceipt.requestId, "33333333-3333-3333-3333-333333333332")
-        let appendDrain = importer.drain(into: store, clock: clock)
+        XCTAssertEqual(appendedReceipt.handoff.requestId, "33333333-3333-3333-3333-333333333332")
+        let appendDrain = importer.drain(into: store)
         XCTAssertEqual(appendDrain.importedRequestIds, ["33333333-3333-3333-3333-333333333332"])
         let afterAppend = try store.fetchSavedLinks()
         XCTAssertEqual(afterAppend.count, 1, "Appending keeps one collection entry for the URL")
@@ -321,7 +320,7 @@ final class SavedLinksTests: XCTestCase {
             XCTFail("Choosing independent save should save the handoff, got \(third.phase)")
             return
         }
-        _ = importer.drain(into: store, clock: clock)
+        _ = importer.drain(into: store)
         let afterIndependent = try store.fetchSavedLinks()
         XCTAssertEqual(afterIndependent.count, 2)
         XCTAssertEqual(afterIndependent.map(\.url), [url, url])
@@ -360,7 +359,7 @@ final class SavedLinksTests: XCTestCase {
             XCTFail("Appending to pending same-URL share should save, got \(pendingSecond.phase)")
             return
         }
-        _ = importer.drain(into: store, clock: clock)
+        _ = importer.drain(into: store)
         let pendingHits = try store.searchSavedLinks(query: "排队摘录")
         XCTAssertEqual(pendingHits.count, 1)
         XCTAssertEqual(pendingHits.first?.excerpts.map(\.text), ["排队摘录一", "排队摘录二"])
@@ -398,7 +397,7 @@ final class SavedLinksTests: XCTestCase {
                 XCTFail("Different query parameters must save without a duplicate prompt: \(sample.url) got \(model.phase)")
                 return
             }
-            _ = importer.drain(into: store, clock: clock)
+            _ = importer.drain(into: store)
         }
 
         let links = try store.fetchSavedLinks()
@@ -462,8 +461,8 @@ final class SavedLinksTests: XCTestCase {
 
         let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
         let importer = SharedLinkImporter(queue: queue)
-        let summary = importer.drain(into: store, clock: clock)
-        XCTAssertEqual(summary.rejectedRequestIds, [injectedId])
+        let summary = importer.drain(into: store)
+        XCTAssertEqual(summary.rejectedItems, [injectedId])
         XCTAssertTrue(summary.importedRequestIds.isEmpty)
         XCTAssertEqual(try store.fetchSavedLinks().count, 0, "Rejected scheme must not create any entry")
         XCTAssertTrue(try queue.pendingFiles().isEmpty)
@@ -498,7 +497,7 @@ final class SavedLinksTests: XCTestCase {
 
         let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
         let importer = SharedLinkImporter(queue: queue)
-        let summary = importer.drain(into: store, clock: clock)
+        let summary = importer.drain(into: store)
         XCTAssertEqual(summary.importedRequestIds, ["66666666-6666-6666-6666-666666666661"])
 
         let links = try store.fetchSavedLinks()
@@ -509,7 +508,6 @@ final class SavedLinksTests: XCTestCase {
         XCTAssertTrue(link.excerpts.isEmpty, "No excerpt must not become a generated summary")
         XCTAssertEqual(link.excerptSummaryText, "未提供摘录")
         XCTAssertFalse(link.hasExcerpt)
-        XCTAssertEqual(link.bodyStatus, .unavailable)
         XCTAssertEqual(link.bodyNoticeText, "正文未取得，仅保留原链接")
         XCTAssertEqual(try store.searchSavedLinks(query: "only-link").count, 1)
         XCTAssertEqual(try store.searchSavedLinks(query: "127.0.0.1:8765").count, 1)
@@ -546,7 +544,7 @@ final class SavedLinksTests: XCTestCase {
 
         let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
         let importer = SharedLinkImporter(queue: queue)
-        let summary = importer.drain(into: store, clock: clock)
+        let summary = importer.drain(into: store)
         XCTAssertTrue(summary.importedRequestIds.isEmpty)
         XCTAssertEqual(try store.fetchSavedLinks().count, 0)
         let reopened = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
@@ -580,7 +578,7 @@ final class SavedLinksTests: XCTestCase {
 
         let store = try SQLiteTimelineStore(storageURL: makeStoreURL(), clock: clock)
         let importer = SharedLinkImporter(queue: failingQueue)
-        let summary = importer.drain(into: store, clock: clock)
+        let summary = importer.drain(into: store)
         XCTAssertTrue(summary.importedRequestIds.isEmpty)
         XCTAssertNotNil(summary.errorMessage)
         XCTAssertEqual(try store.fetchSavedLinks().count, 0)
@@ -626,15 +624,15 @@ final class SavedLinksTests: XCTestCase {
         let flaky = FlakySavedLinksStore(underlying: realStore, failNextImports: 1)
         let importer = SharedLinkImporter(queue: queue)
 
-        let failedDrain = importer.drain(into: flaky, clock: clock)
-        XCTAssertEqual(failedDrain.rejectedRequestIds, [corruptName])
-        XCTAssertEqual(failedDrain.failedRequestIds, ["99999999-9999-9999-9999-999999999992"])
+        let failedDrain = importer.drain(into: flaky)
+        XCTAssertEqual(failedDrain.rejectedItems, [corruptName])
+        XCTAssertEqual(failedDrain.failedItems, ["99999999-9999-9999-9999-999999999992"])
         XCTAssertTrue(failedDrain.importedRequestIds.isEmpty)
         XCTAssertNotNil(failedDrain.errorMessage)
         XCTAssertEqual(try realStore.fetchSavedLinks().count, 0, "Failed import must not create a half entry")
         XCTAssertEqual(try queue.pendingFiles().count, 1, "Failed handoff stays pending for retry")
 
-        let retryDrain = importer.drain(into: flaky, clock: clock)
+        let retryDrain = importer.drain(into: flaky)
         XCTAssertEqual(retryDrain.importedRequestIds, ["99999999-9999-9999-9999-999999999992"])
         XCTAssertNil(retryDrain.errorMessage)
         XCTAssertTrue(try queue.pendingFiles().isEmpty)
@@ -656,17 +654,186 @@ final class SavedLinksTests: XCTestCase {
             requestId: "99999999-9999-9999-9999-999999999993"
         )
         faultModel.save()
-        let faultDrain = importer.drain(into: faultStore, clock: clock)
-        XCTAssertEqual(faultDrain.failedRequestIds, ["99999999-9999-9999-9999-999999999993"])
+        let faultDrain = importer.drain(into: faultStore)
+        XCTAssertEqual(faultDrain.failedItems, ["99999999-9999-9999-9999-999999999993"])
         XCTAssertEqual(try faultStore.fetchSavedLinks().count, 0)
         XCTAssertEqual(try queue.pendingFiles().count, 1)
 
         let healthyStore = try SQLiteTimelineStore(storageURL: faultStoreURL, clock: clock)
-        let recoveryDrain = importer.drain(into: healthyStore, clock: clock)
+        let recoveryDrain = importer.drain(into: healthyStore)
         XCTAssertEqual(recoveryDrain.importedRequestIds, ["99999999-9999-9999-9999-999999999993"])
         let recovered = try SQLiteTimelineStore(storageURL: faultStoreURL, clock: clock)
         XCTAssertEqual(try recovered.fetchSavedLinks().count, 1)
         XCTAssertEqual(try recovered.fetchSavedLinks().first?.excerpts.map(\.text), ["故障摘录"])
+    }
+
+    // A corrupt or unreadable duplicate index must fail the re-share visibly instead of silently
+    // saving an independent entry without the duplicate prompt.
+    @MainActor
+    func testShareModel_UnreadableDuplicateIndexFailsInsteadOfSavingIndependent() throws {
+        let clock = try fixedClock()
+        let queue = ShareHandoffQueue(baseDirectory: makeQueueURL())
+        try FileManager.default.createDirectory(at: queue.baseDirectory, withIntermediateDirectories: true)
+        try Data("not-valid-index-json".utf8).write(to: queue.indexURL)
+
+        let model = ShareCaptureModel(
+            input: ShareSaveInput(
+                url: "https://example.local/corrupt-index?x=1",
+                excerpt: "损坏索引摘录",
+                source: "索引站点"
+            ),
+            queue: queue,
+            clock: clock,
+            requestId: "dddddddd-dddd-dddd-dddd-dddddddddd01"
+        )
+        model.save()
+        XCTAssertEqual(model.phase, .failed("无法确认已有收藏，未保存，请重试"))
+        XCTAssertTrue(try queue.pendingFiles().isEmpty, "Lookup failure must not write a handoff")
+
+        // A well-formed index with an unsupported version is also unreadable for lookup.
+        let wrongVersionIndex = """
+            {"version": 99, "links": [{"id": "x", "url": "https://example.local/old"}]}
+            """
+        try Data(wrongVersionIndex.utf8).write(to: queue.indexURL)
+        let second = ShareCaptureModel(
+            input: ShareSaveInput(
+                url: "https://example.local/corrupt-index?x=2",
+                excerpt: "版本不符索引摘录",
+                source: "索引站点"
+            ),
+            queue: queue,
+            clock: clock,
+            requestId: "dddddddd-dddd-dddd-dddd-dddddddddd02"
+        )
+        second.save()
+        XCTAssertEqual(second.phase, .failed("无法确认已有收藏，未保存，请重试"))
+        XCTAssertTrue(try queue.pendingFiles().isEmpty)
+    }
+
+    // The duplicate index must be written durably before an inbox handoff is removed: when the
+    // index write fails the handoff stays pending and is replayed on retry without duplicates.
+    @MainActor
+    func testDrain_IndexWriteFailureKeepsInboxPendingAndRetryReplaysWithoutDuplicates() throws {
+        let clock = try fixedClock()
+        let queue = ShareHandoffQueue(baseDirectory: makeQueueURL())
+        let storeURL = makeStoreURL()
+        let url = "https://example.local/index-write-failure?x=1"
+        let requestId = "dddddddd-dddd-dddd-dddd-ddddddddddd1"
+
+        let model = ShareCaptureModel(
+            input: ShareSaveInput(url: url, excerpt: "索引写入失败摘录", source: "索引站点"),
+            queue: queue,
+            clock: clock,
+            requestId: requestId
+        )
+        model.save()
+        guard case .saved = model.phase else {
+            XCTFail("Expected saved handoff, got \(model.phase)")
+            return
+        }
+
+        // A real filesystem failure: the index path is occupied by a directory, so writing the
+        // atomic index file fails.
+        try FileManager.default.createDirectory(at: queue.indexURL, withIntermediateDirectories: true)
+
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let importer = SharedLinkImporter(queue: queue)
+        let failed = importer.drain(into: store)
+        XCTAssertTrue(failed.importedRequestIds.isEmpty, "Import is not complete until the index is durable")
+        XCTAssertEqual(failed.failedItems, [requestId])
+        XCTAssertNotNil(failed.errorMessage)
+        XCTAssertEqual(try store.fetchSavedLinks().count, 1, "Store commit is idempotent and already durable")
+        XCTAssertEqual(
+            try queue.pendingFiles().map(\.handoff?.requestId),
+            [requestId],
+            "Inbox handoff must stay pending when the index write fails"
+        )
+
+        // While the index is unreadable a re-share fails visibly instead of saving independently.
+        let blockedReshare = ShareCaptureModel(
+            input: ShareSaveInput(url: url, excerpt: "第二次摘录", source: "索引站点"),
+            queue: queue,
+            clock: clock,
+            requestId: "dddddddd-dddd-dddd-dddd-ddddddddddd2"
+        )
+        blockedReshare.save()
+        XCTAssertEqual(blockedReshare.phase, .failed("无法确认已有收藏，未保存，请重试"))
+
+        // Repair the index path and retry: the pending handoff replays without a duplicate entry.
+        try FileManager.default.removeItem(at: queue.indexURL)
+        let retry = importer.drain(into: store)
+        XCTAssertEqual(retry.replayedRequestIds, [requestId])
+        XCTAssertTrue(retry.importedRequestIds.isEmpty)
+        XCTAssertNil(retry.errorMessage)
+        XCTAssertTrue(try queue.pendingFiles().isEmpty)
+        XCTAssertEqual(try store.fetchSavedLinks().count, 1)
+        XCTAssertEqual(try store.fetchSavedLinks().first?.excerpts.map(\.text), ["索引写入失败摘录"])
+        XCTAssertEqual(try queue.knownLinks(excludingRequestId: nil).map(\.url), [url])
+
+        // A new active re-share of the same URL is now detected from the durable index and prompts.
+        let reshare = ShareCaptureModel(
+            input: ShareSaveInput(url: url, excerpt: "第三次摘录", source: "索引站点"),
+            queue: queue,
+            clock: clock,
+            requestId: "dddddddd-dddd-dddd-dddd-ddddddddddd3"
+        )
+        reshare.save()
+        guard case .duplicatePrompt(let match) = reshare.phase else {
+            XCTFail("Re-share after index repair must prompt, got \(reshare.phase)")
+            return
+        }
+        XCTAssertEqual(match.url, url)
+    }
+
+    // Handoff protocol version is validated at the write boundary, on inbox decode and on store
+    // import; unsupported versions are rejected without creating entries.
+    @MainActor
+    func testHandoffVersionMismatchIsRejectedByEnqueue() throws {
+        let clock = try fixedClock()
+        let queue = ShareHandoffQueue(baseDirectory: makeQueueURL())
+        let wrong = SharedLinkHandoff(
+            version: SharedLinkHandoff.currentVersion + 1,
+            requestId: "dddddddd-dddd-dddd-dddd-dddddddddd10",
+            url: "https://example.local/version?x=1",
+            excerpt: "版本摘录",
+            source: "版本站点",
+            mode: .new,
+            createdAt: clock.date
+        )
+        XCTAssertThrowsError(try queue.enqueue(wrong, savedAt: clock.date))
+        XCTAssertTrue(try queue.pendingFiles().isEmpty)
+    }
+
+    @MainActor
+    func testHandoffVersionMismatchInInboxIsRejectedByDrainAndStore() throws {
+        let clock = try fixedClock()
+        let queue = ShareHandoffQueue(baseDirectory: makeQueueURL())
+        let inbox = queue.inboxDirectory
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let wrongId = "dddddddd-dddd-dddd-dddd-dddddddddd11"
+        let wrong = SharedLinkHandoff(
+            version: SharedLinkHandoff.currentVersion + 1,
+            requestId: wrongId,
+            url: "https://example.local/version-injected?x=1",
+            excerpt: "注入版本摘录",
+            source: "版本站点",
+            mode: .new,
+            createdAt: clock.date
+        )
+        let encoder = JSONEncoder()
+        try encoder.encode(wrong).write(to: queue.fileURL(forRequestId: wrongId))
+
+        let store = try SQLiteTimelineStore(storageURL: makeStoreURL(), clock: clock)
+        let summary = SharedLinkImporter(queue: queue).drain(into: store)
+        XCTAssertEqual(summary.rejectedItems, ["\(wrongId).json"])
+        XCTAssertTrue(summary.importedRequestIds.isEmpty)
+        XCTAssertEqual(try store.fetchSavedLinks().count, 0)
+        XCTAssertTrue(try queue.pendingFiles().isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: queue.rejectedDirectory.appendingPathComponent("\(wrongId).json").path))
+
+        let directStore = try SQLiteTimelineStore(storageURL: makeStoreURL("direct.sqlite"), clock: clock)
+        XCTAssertThrowsError(try directStore.importSharedLink(wrong))
+        XCTAssertEqual(try directStore.fetchSavedLinks().count, 0)
     }
 
     // Free exploration with a different synthetic site, query parameters, Unicode excerpt and a
@@ -694,7 +861,7 @@ final class SavedLinksTests: XCTestCase {
             XCTFail("Expected saved, got \(first.phase)")
             return
         }
-        _ = importer.drain(into: store, clock: shanghai)
+        _ = importer.drain(into: store)
 
         let second = ShareCaptureModel(
             input: ShareSaveInput(url: enURL, excerpt: "English synthetic note without CJK", source: "Synthetic Site"),
@@ -707,7 +874,7 @@ final class SavedLinksTests: XCTestCase {
             XCTFail("Different query must not prompt: \(second.phase)")
             return
         }
-        _ = importer.drain(into: store, clock: shanghai)
+        _ = importer.drain(into: store)
 
         let appended = ShareCaptureModel(
             input: ShareSaveInput(url: zhURL, excerpt: "补充摘录：离线也能找到。", source: "合成站点 127.0.0.1:8765"),
@@ -725,7 +892,7 @@ final class SavedLinksTests: XCTestCase {
             XCTFail("Expected saved after append choice, got \(appended.phase)")
             return
         }
-        _ = importer.drain(into: store, clock: shanghai)
+        _ = importer.drain(into: store)
 
         let reopened = try SQLiteTimelineStore(storageURL: storeURL, clock: newYork)
         XCTAssertEqual(try reopened.searchSavedLinks(query: "「引号」").count, 1)
@@ -775,13 +942,90 @@ final class SavedLinksTests: XCTestCase {
             return
         }
         let importer = SharedLinkImporter(queue: queue)
-        let summary = importer.drain(into: store, clock: clock)
+        let summary = importer.drain(into: store)
         XCTAssertEqual(summary.importedRequestIds, ["bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1"])
 
         let reopened = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
         XCTAssertEqual(try reopened.fetchEntries().count, 2)
         XCTAssertEqual(try reopened.searchSavedLinks(query: "迁移后的分享").count, 1)
         XCTAssertEqual(try reopened.searchSavedLinks(query: "迁移后的分享").first?.url, "https://example.local/migrated?x=1")
+    }
+
+    // Schema compatibility: an archive created by the first PA-12 build, whose saved_links table
+    // still had the NOT NULL DEFAULT 'unavailable' body_status column, opens under the simplified
+    // schema, keeps its links readable and accepts new imports.
+    @MainActor
+    func testMigration_PriorSavedLinkArchiveWithBodyStatusColumnStillOpensAndImports() throws {
+        let clock = try fixedClock()
+        let storeURL = makeStoreURL("prior-pa12.sqlite")
+        let nowMs = Int64(clock.date.timeIntervalSince1970 * 1000.0)
+        try makePriorSavedLinkArchive(at: storeURL, nowMs: nowMs)
+
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let existing = try store.fetchSavedLinks()
+        XCTAssertEqual(existing.count, 1)
+        XCTAssertEqual(existing.first?.url, "https://example.local/prior?x=1")
+        XCTAssertEqual(existing.first?.bodyNoticeText, "正文未取得，仅保留原链接")
+        XCTAssertEqual(existing.first?.excerpts.map(\.text), ["旧版收藏摘录"])
+
+        let handoff = SharedLinkHandoff(
+            requestId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1",
+            url: "https://example.local/after-migration?x=2",
+            excerpt: "迁移后的新收藏摘录",
+            source: "迁移站点",
+            mode: .new,
+            createdAt: clock.date
+        )
+        let outcome = try store.importSharedLink(handoff)
+        XCTAssertFalse(outcome.wasReplay)
+        XCTAssertEqual(try store.fetchSavedLinks().count, 2)
+        XCTAssertEqual(try store.searchSavedLinks(query: "旧版收藏").count, 1)
+        XCTAssertEqual(try store.searchSavedLinks(query: "迁移后的新收藏").count, 1)
+
+        let reopened = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        XCTAssertEqual(try reopened.fetchSavedLinks().count, 2)
+    }
+
+    private func makePriorSavedLinkArchive(at url: URL, nowMs: Int64) throws {
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let ddl = """
+            PRAGMA journal_mode = WAL;
+            CREATE TABLE saved_links (
+                id TEXT PRIMARY KEY NOT NULL,
+                url TEXT NOT NULL,
+                source TEXT NOT NULL,
+                body_status TEXT NOT NULL DEFAULT 'unavailable',
+                received_at_ms INTEGER NOT NULL,
+                imported_at_ms INTEGER NOT NULL,
+                seq INTEGER NOT NULL,
+                CHECK (length(trim(url)) > 0),
+                CHECK (body_status IN ('unavailable'))
+            );
+            CREATE TABLE saved_link_excerpts (
+                id TEXT PRIMARY KEY NOT NULL,
+                link_id TEXT NOT NULL REFERENCES saved_links(id),
+                request_id TEXT NOT NULL,
+                text TEXT NOT NULL,
+                received_at_ms INTEGER NOT NULL,
+                seq INTEGER NOT NULL,
+                CHECK (length(trim(text)) > 0)
+            );
+            CREATE TABLE saved_link_requests (
+                request_id TEXT PRIMARY KEY NOT NULL,
+                link_id TEXT NOT NULL REFERENCES saved_links(id),
+                mode TEXT NOT NULL,
+                imported_at_ms INTEGER NOT NULL
+            );
+            INSERT INTO saved_links (id, url, source, body_status, received_at_ms, imported_at_ms, seq)
+            VALUES ('00000000-0000-4000-8000-000000000101', 'https://example.local/prior?x=1', '旧版站点', 'unavailable', \(nowMs), \(nowMs), 1);
+            INSERT INTO saved_link_excerpts (id, link_id, request_id, text, received_at_ms, seq)
+            VALUES ('00000000-0000-4000-8000-000000000102', '00000000-0000-4000-8000-000000000101', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee0', '旧版收藏摘录', \(nowMs), 1);
+            INSERT INTO saved_link_requests (request_id, link_id, mode, imported_at_ms)
+            VALUES ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee0', '00000000-0000-4000-8000-000000000101', 'new', \(nowMs));
+            """
+        XCTAssertEqual(sqlite3_exec(db, ddl, nil, nil, nil), SQLITE_OK)
     }
 
     private func makeLegacyArchiveWithoutSavedLinks(at url: URL, nowMs: Int64) throws {
@@ -860,8 +1104,7 @@ final class SavedLinksTests: XCTestCase {
 
         let vm = SavedLinksViewModel(
             storeFactory: { try SQLiteTimelineStore(storageURL: storeURL, clock: clock) },
-            queue: queue,
-            clock: clock
+            queue: queue
         )
         XCTAssertTrue(vm.loadLinks())
         XCTAssertNil(vm.errorMessage)
@@ -871,23 +1114,22 @@ final class SavedLinksTests: XCTestCase {
         XCTAssertEqual(vm.lastDrainSummary?.importedRequestIds.count, 2)
         XCTAssertTrue(try queue.pendingFiles().isEmpty)
 
-        vm.search("地铁上读到")
+        vm.searchText = "地铁上读到"
         XCTAssertEqual(vm.results.map(\.url), ["https://example.local/alpha?page=1"])
-        vm.search("synthetic site b")
+        vm.searchText = "synthetic site b"
         XCTAssertEqual(vm.results.map(\.url), ["https://example.local/beta?page=2"])
-        vm.search("page=2")
+        vm.searchText = "page=2"
         XCTAssertEqual(vm.results.map(\.url), ["https://example.local/beta?page=2"])
-        vm.search("不存在的词")
+        vm.searchText = "不存在的词"
         XCTAssertTrue(vm.results.isEmpty)
-        vm.search("   ")
+        vm.searchText = "   "
         XCTAssertEqual(vm.results.count, 2)
         XCTAssertNotNil(vm.link(id: try XCTUnwrap(vm.links.first?.id)))
 
         // Reopening the view model loads the persisted collection without re-importing.
         let reopened = SavedLinksViewModel(
             storeFactory: { try SQLiteTimelineStore(storageURL: storeURL, clock: clock) },
-            queue: queue,
-            clock: clock
+            queue: queue
         )
         XCTAssertTrue(reopened.loadLinks())
         XCTAssertEqual(reopened.links.count, 2)
@@ -899,8 +1141,7 @@ final class SavedLinksTests: XCTestCase {
         let clock = try fixedClock()
         let failingStoreVM = SavedLinksViewModel(
             storeFactory: { throw TimelineStoreError.storageUnavailable("Simulated store failure") },
-            queue: nil,
-            clock: clock
+            queue: nil
         )
         XCTAssertFalse(failingStoreVM.loadLinks())
         XCTAssertEqual(failingStoreVM.errorMessage, "无法打开本机档案，请重试")
@@ -913,8 +1154,7 @@ final class SavedLinksTests: XCTestCase {
         let blockedQueue = ShareHandoffQueue(baseDirectory: blockedBase)
         let vm = SavedLinksViewModel(
             storeFactory: { try SQLiteTimelineStore(storageURL: storeURL, clock: clock) },
-            queue: blockedQueue,
-            clock: clock
+            queue: blockedQueue
         )
         XCTAssertTrue(vm.loadLinks())
         XCTAssertNotNil(vm.errorMessage)

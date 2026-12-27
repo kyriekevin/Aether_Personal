@@ -108,7 +108,7 @@ public struct ShareCaptureView: View {
         case .ready:
             actionSection
         case .failed(let message):
-            errorCard(message)
+            SharedLinkErrorCard(message: message, accessibilityIdentifier: "share.error")
             if hasInput {
                 actionSection
             } else {
@@ -161,24 +161,6 @@ public struct ShareCaptureView: View {
         .tint(.indigo)
         .accessibilityIdentifier("share.cancelButton")
         .accessibilityLabel("关闭")
-    }
-
-    private func errorCard(_ message: String) -> some View {
-        Label(message, systemImage: "exclamationmark.triangle.fill")
-            .font(.subheadline)
-            .foregroundStyle(.primary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(.systemOrange).opacity(0.14))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color(.systemOrange).opacity(0.4), lineWidth: 1)
-            )
-            .accessibilityIdentifier("share.error")
     }
 
     private func duplicatePromptCard(_ match: ShareKnownLink) -> some View {
@@ -252,12 +234,12 @@ public struct ShareCaptureView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("链接：\(receipt.url)")
+            Text("链接：\(receipt.handoff.url)")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if !receipt.excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("摘录：\(receipt.excerpt)")
+            if !receipt.handoff.excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("摘录：\(receipt.handoff.excerpt)")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -290,9 +272,4 @@ public struct ShareCaptureView: View {
         .accessibilityLabel("已存本机")
     }
 
-    /// Real save action used by the mounted Release perf harness.
-    @MainActor
-    public func performSaveAction() {
-        model.save()
-    }
 }

@@ -1,15 +1,29 @@
 import Foundation
 
-/// Where the page body stands for a saved link. The share extension never fetches pages, so a
-/// shared link only carries the URL and the text the user selected; that must be stated explicitly.
-public enum SavedLinkBodyStatus: String, Sendable, Equatable, Codable {
-    case unavailable
+/// User-facing copy and source resolution shared by the extension, the store and the collection.
+/// The share extension never fetches pages, so a saved link only carries the URL and the text the
+/// user shared; that is stated explicitly and never replaced by a generated summary.
+public enum SharedLinkPresentation {
+    public static let missingBodyNoticeText = "正文未取得，仅保留原链接"
+    public static let missingExcerptText = "未提供摘录"
+    public static let missingSourceText = "未提供来源"
 
-    public var displayTitle: String {
-        switch self {
-        case .unavailable:
-            return "正文未取得，仅保留原链接"
-        }
+    /// Trimmed shared source if present, otherwise the URL host. Used when writing a link.
+    public static func resolvedSource(from rawSource: String, for urlText: String) -> String {
+        let trimmed = rawSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return hostText(for: urlText)
+    }
+
+    /// Display form of `resolvedSource`: falls back to an explicit marker when even the URL has no host.
+    public static func sourceDisplayText(from rawSource: String, for urlText: String) -> String {
+        let resolved = resolvedSource(from: rawSource, for: urlText)
+        return resolved.isEmpty ? missingSourceText : resolved
+    }
+
+    private static func hostText(for urlText: String) -> String {
+        let url = (try? SharedLinkValidator.validate(urlText: urlText)) ?? urlText
+        return SharedLinkValidator.hostText(for: url)
     }
 }
 
@@ -30,7 +44,6 @@ public struct SavedLink: Identifiable, Sendable, Equatable, Hashable {
     /// Original URL verbatim: scheme, host, path, query and fragment are kept as shared.
     public let url: String
     public let source: String
-    public let bodyStatus: SavedLinkBodyStatus
     public let receivedAt: Date
     public let excerpts: [SavedLinkExcerpt]
 
@@ -38,46 +51,37 @@ public struct SavedLink: Identifiable, Sendable, Equatable, Hashable {
         id: UUID,
         url: String,
         source: String,
-        bodyStatus: SavedLinkBodyStatus = .unavailable,
         receivedAt: Date,
         excerpts: [SavedLinkExcerpt] = []
     ) {
         self.id = id
         self.url = url
         self.source = source
-        self.bodyStatus = bodyStatus
         self.receivedAt = receivedAt
         self.excerpts = excerpts
     }
 
-    public var bodyNoticeText: String { bodyStatus.displayTitle }
+    public var bodyNoticeText: String { SharedLinkPresentation.missingBodyNoticeText }
 
     public var hasExcerpt: Bool { !excerpts.isEmpty }
 
     /// First saved excerpt, or an explicit marker. Never synthesizes a summary from the URL.
     public var excerptSummaryText: String {
-        excerpts.first?.text ?? "未提供摘录"
-    }
-
-    public var hostText: String {
-        SharedLinkValidator.hostText(for: url)
+        excerpts.first?.text ?? SharedLinkPresentation.missingExcerptText
     }
 
     public var sourceDisplayText: String {
-        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? hostText : trimmed
+        SharedLinkPresentation.sourceDisplayText(from: source, for: url)
     }
 }
 
 public struct SavedLinkImportOutcome: Sendable, Equatable {
     public let link: SavedLink
     public let wasReplay: Bool
-    public let didAppendExcerpt: Bool
 
-    public init(link: SavedLink, wasReplay: Bool, didAppendExcerpt: Bool) {
+    public init(link: SavedLink, wasReplay: Bool) {
         self.link = link
         self.wasReplay = wasReplay
-        self.didAppendExcerpt = didAppendExcerpt
     }
 }
 

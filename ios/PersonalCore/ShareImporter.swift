@@ -3,25 +3,26 @@ import Foundation
 public struct ShareDrainSummary: Equatable, Sendable {
     public var importedRequestIds: [String]
     public var replayedRequestIds: [String]
-    public var rejectedRequestIds: [String]
-    public var failedRequestIds: [String]
+    /// Rejected handoffs: the request id when the handoff decoded but was invalid, or the file
+    /// name when the queued file was corrupt, unreadable or carried an unsupported version.
+    public var rejectedItems: [String]
+    /// Handoffs that could not be fully imported or moved: request id or file name as above.
+    public var failedItems: [String]
     public var errorMessage: String?
 
     public init(
         importedRequestIds: [String] = [],
         replayedRequestIds: [String] = [],
-        rejectedRequestIds: [String] = [],
-        failedRequestIds: [String] = [],
+        rejectedItems: [String] = [],
+        failedItems: [String] = [],
         errorMessage: String? = nil
     ) {
         self.importedRequestIds = importedRequestIds
         self.replayedRequestIds = replayedRequestIds
-        self.rejectedRequestIds = rejectedRequestIds
-        self.failedRequestIds = failedRequestIds
+        self.rejectedItems = rejectedItems
+        self.failedItems = failedItems
         self.errorMessage = errorMessage
     }
-
-    public var didImportAny: Bool { !importedRequestIds.isEmpty }
 }
 
 public struct SharedLinkImporter: Sendable {
@@ -32,7 +33,7 @@ public struct SharedLinkImporter: Sendable {
     }
 
     @discardableResult
-    public func drain(into store: any SavedLinksStore, clock: any TimelineClock) -> ShareDrainSummary {
+    public func drain(into store: any SavedLinksStore) -> ShareDrainSummary {
         var summary = ShareDrainSummary()
         let pending: [SharePendingFile]
         do {
@@ -49,12 +50,13 @@ public struct SharedLinkImporter: Sendable {
             return lhs.fileName < rhs.fileName
         }
 
+        var processed: [(file: SharePendingFile, requestId: String, wasReplay: Bool)] = []
         for file in sorted {
             guard let handoff = file.handoff else {
                 if (try? queue.reject(file)) != nil {
-                    summary.rejectedRequestIds.append(file.fileName)
+                    summary.rejectedItems.append(file.fileName)
                 } else {
-                    summary.failedRequestIds.append(file.fileName)
+                    summary.failedItems.append(file.fileName)
                 }
                 continue
             }
@@ -62,28 +64,49 @@ public struct SharedLinkImporter: Sendable {
                 _ = try SharedLinkValidator.validate(urlText: handoff.url)
             } catch {
                 if (try? queue.reject(file)) != nil {
-                    summary.rejectedRequestIds.append(handoff.requestId)
+                    summary.rejectedItems.append(handoff.requestId)
                 } else {
-                    summary.failedRequestIds.append(handoff.requestId)
+                    summary.failedItems.append(handoff.requestId)
                 }
                 continue
             }
             do {
                 let outcome = try store.importSharedLink(handoff)
-                try? queue.removeProcessed(file)
-                if outcome.wasReplay {
-                    summary.replayedRequestIds.append(handoff.requestId)
-                } else {
-                    summary.importedRequestIds.append(handoff.requestId)
-                }
+                processed.append((file, handoff.requestId, outcome.wasReplay))
             } catch {
-                summary.failedRequestIds.append(handoff.requestId)
+                summary.failedItems.append(handoff.requestId)
                 summary.errorMessage = "有分享内容未能导入本机，请重试"
             }
         }
 
-        if let links = try? store.fetchSavedLinks() {
-            try? queue.writeIndex(links.map { ShareKnownLink(id: $0.id.uuidString, url: $0.url) })
+        // The duplicate index is written atomically before any inbox handoff is removed, so a
+        // failure or crash can never drop a link from the index while removing its pending file.
+        // On failure the inbox keeps the handoffs and a retry replays them idempotently.
+        do {
+            let links = try store.fetchSavedLinks()
+            try queue.writeIndex(links.map { ShareKnownLink(id: $0.id.uuidString, url: $0.url) })
+        } catch {
+            for item in processed {
+                summary.failedItems.append(item.requestId)
+            }
+            if !processed.isEmpty {
+                summary.errorMessage = "有分享内容未能导入本机，请重试"
+            }
+            return summary
+        }
+
+        for item in processed {
+            do {
+                try queue.removeProcessed(item.file)
+                if item.wasReplay {
+                    summary.replayedRequestIds.append(item.requestId)
+                } else {
+                    summary.importedRequestIds.append(item.requestId)
+                }
+            } catch {
+                summary.failedItems.append(item.requestId)
+                summary.errorMessage = "有分享内容未能导入本机，请重试"
+            }
         }
         return summary
     }

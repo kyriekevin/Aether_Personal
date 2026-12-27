@@ -18,34 +18,29 @@ public final class SavedLinksViewModel {
     private var store: (any SavedLinksStore)?
     private let storeFactory: (@Sendable () throws -> any SavedLinksStore)?
     private let queue: ShareHandoffQueue?
-    private let clock: any TimelineClock
 
     private init(
         store: (any SavedLinksStore)?,
         storeFactory: (@Sendable () throws -> any SavedLinksStore)?,
-        queue: ShareHandoffQueue?,
-        clock: any TimelineClock
+        queue: ShareHandoffQueue?
     ) {
         self.store = store
         self.storeFactory = storeFactory
         self.queue = queue
-        self.clock = clock
     }
 
     public convenience init(
         store: any SavedLinksStore,
-        queue: ShareHandoffQueue?,
-        clock: any TimelineClock = SystemTimelineClock()
+        queue: ShareHandoffQueue?
     ) {
-        self.init(store: store, storeFactory: nil, queue: queue, clock: clock)
+        self.init(store: store, storeFactory: nil, queue: queue)
     }
 
     public convenience init(
         storeFactory: @escaping @Sendable () throws -> any SavedLinksStore,
-        queue: ShareHandoffQueue?,
-        clock: any TimelineClock = SystemTimelineClock()
+        queue: ShareHandoffQueue?
     ) {
-        self.init(store: nil, storeFactory: storeFactory, queue: queue, clock: clock)
+        self.init(store: nil, storeFactory: storeFactory, queue: queue)
     }
 
     /// Opens the store, drains pending handoffs into it and loads the collection. Returns false
@@ -53,8 +48,7 @@ public final class SavedLinksViewModel {
     @discardableResult
     public func loadLinks() -> Bool {
         guard let activeStore = ensureStore() else { return false }
-        _ = drain(into: activeStore)
-        return reloadLinks(from: activeStore)
+        return drainAndReload(from: activeStore).loaded
     }
 
     /// Called when the app returns to the foreground: imports any handoffs the share extension
@@ -64,21 +58,11 @@ public final class SavedLinksViewModel {
         guard let activeStore = ensureStore() else {
             return ShareDrainSummary(errorMessage: errorMessage)
         }
-        let summary = drain(into: activeStore)
-        _ = reloadLinks(from: activeStore)
-        return summary
-    }
-
-    public func search(_ query: String) {
-        searchText = query
+        return drainAndReload(from: activeStore).summary
     }
 
     public func link(id: UUID) -> SavedLink? {
         links.first { $0.id == id }
-    }
-
-    public func clearError() {
-        errorMessage = nil
     }
 
     private func ensureStore() -> (any SavedLinksStore)? {
@@ -97,13 +81,21 @@ public final class SavedLinksViewModel {
         }
     }
 
+    private func drainAndReload(
+        from activeStore: any SavedLinksStore
+    ) -> (summary: ShareDrainSummary, loaded: Bool) {
+        let summary = drain(into: activeStore)
+        let loaded = reloadLinks(from: activeStore)
+        return (summary, loaded)
+    }
+
     private func drain(into activeStore: any SavedLinksStore) -> ShareDrainSummary {
         guard let queue else {
             lastDrainSummary = nil
             return ShareDrainSummary()
         }
         let previousDrainHadError = lastDrainSummary?.errorMessage != nil
-        let summary = SharedLinkImporter(queue: queue).drain(into: activeStore, clock: clock)
+        let summary = SharedLinkImporter(queue: queue).drain(into: activeStore)
         lastDrainSummary = summary
         if let notice = Self.noticeText(for: summary) {
             importNotice = notice
@@ -140,8 +132,8 @@ public final class SavedLinksViewModel {
         if !summary.importedRequestIds.isEmpty {
             parts.append("已导入 \(summary.importedRequestIds.count) 条分享")
         }
-        if !summary.rejectedRequestIds.isEmpty {
-            parts.append("已忽略 \(summary.rejectedRequestIds.count) 条不受支持的分享（仅支持 http/https）")
+        if !summary.rejectedItems.isEmpty {
+            parts.append("已忽略 \(summary.rejectedItems.count) 条不受支持的分享（仅支持 http/https）")
         }
         return parts.isEmpty ? nil : parts.joined(separator: "；")
     }
