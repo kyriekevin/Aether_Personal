@@ -6,19 +6,23 @@ struct EntryDetailScreen: View {
     @Bindable var viewModel: TimelineViewModel
     let entryId: UUID
     let noteParseViewModel: NoteParseViewModel?
+    let matterViewModel: MatterViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isCorrectionSheetPresented = false
     @State private var localResultEditor: LocalResultEditorMode?
     @State private var isParseConsentPresented = false
+    @State private var openedMatterId: UUID?
 
     init(
         viewModel: TimelineViewModel,
         entryId: UUID,
-        noteParseViewModel: NoteParseViewModel? = nil
+        noteParseViewModel: NoteParseViewModel? = nil,
+        matterViewModel: MatterViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.entryId = entryId
         self.noteParseViewModel = noteParseViewModel
+        self.matterViewModel = matterViewModel
     }
 
     private var entry: TimelineEntry? {
@@ -68,6 +72,17 @@ struct EntryDetailScreen: View {
         }
         .sheet(item: $localResultEditor) { mode in
             localResultEditorSheet(mode)
+        }
+        .navigationDestination(item: $openedMatterId) { matterId in
+            if let matterViewModel {
+                MatterDetailScreen(
+                    viewModel: matterViewModel,
+                    matterId: matterId,
+                    timelineViewModel: viewModel,
+                    noteParseViewModel: noteParseViewModel,
+                    showSourceEntryLink: false
+                )
+            }
         }
     }
 
@@ -298,6 +313,14 @@ struct EntryDetailScreen: View {
                     .accessibilityIdentifier("detail.localResults.error")
             }
 
+            if let matterError = matterViewModel?.errorMessage ?? matterViewModel?.storageErrorMessage {
+                Label(matterError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("detail.localResults.matterError")
+            }
+
             if let receipt {
                 localReceiptCard(receipt, entry: entry)
             }
@@ -388,21 +411,69 @@ struct EntryDetailScreen: View {
                 .accessibilityIdentifier("detail.localResult.\(categoryId).reject")
             }
         case .confirmed:
-            Button {
-                if viewModel.undoLocalResult(entryId: entryId, LocalResultGuard(result)) {
-                    UIAccessibility.post(notification: .announcement, argument: "已撤销确认")
+            VStack(alignment: .leading, spacing: 8) {
+                if result.category == .promise, let matterViewModel {
+                    let existingMatter = matterViewModel.matter(forSourceLocalResultId: result.id)
+                    Button {
+                        matterViewModel.clearError()
+                        if let existingMatter {
+                            openedMatterId = existingMatter.id
+                        } else if let receipt = matterViewModel.promotePromise(localResultId: result.id) {
+                            openedMatterId = receipt.matter.id
+                            UIAccessibility.post(notification: .announcement, argument: "已转为跟进事项")
+                        } else if let error = matterViewModel.errorMessage ?? matterViewModel.storageErrorMessage {
+                            UIAccessibility.post(notification: .announcement, argument: error)
+                        }
+                    } label: {
+                        Label(
+                            existingMatter != nil ? "查看事项" : "跟进这项承诺",
+                            systemImage: existingMatter != nil ? "checklist" : "arrow.up.forward.circle"
+                        )
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.indigo)
+                    .accessibilityIdentifier("detail.localResult.promise.followUpButton")
                 }
-            } label: {
-                actionButtonLabel("撤销确认")
+
+                Button {
+                    if viewModel.undoLocalResult(entryId: entryId, LocalResultGuard(result)) {
+                        _ = matterViewModel?.loadMatters()
+                        UIAccessibility.post(notification: .announcement, argument: "已撤销确认")
+                    }
+                } label: {
+                    actionButtonLabel("撤销确认")
+                }
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+                .accessibilityIdentifier("detail.localResult.\(categoryId).undo")
             }
-            .buttonStyle(.bordered)
-            .tint(.indigo)
-            .accessibilityIdentifier("detail.localResult.\(categoryId).undo")
         case .undone:
-            Text("已撤销确认，可继续查看来源与记录值。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("已撤销确认，可继续查看来源与记录值。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if result.category == .promise,
+                   let matterViewModel,
+                   let linkedMatter = matterViewModel.matter(forSourceLocalResultId: result.id) {
+                    Button {
+                        openedMatterId = linkedMatter.id
+                    } label: {
+                        Label("查看关联事项（\(linkedMatter.state.displayTitle)）", systemImage: linkedMatter.state.systemImage)
+                            .font(.subheadline.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.indigo)
+                    .accessibilityIdentifier("detail.localResult.promise.viewPausedMatterButton")
+                }
+            }
         }
     }
 

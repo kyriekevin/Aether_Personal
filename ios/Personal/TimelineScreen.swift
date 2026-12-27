@@ -20,6 +20,8 @@ struct TimelineScreen: View {
     let quickCoffeeViewModel: QuickCoffeeViewModel?
     // Optional only so pre-PA-07 harnesses/tests can mount the timeline without single-note parsing.
     let noteParseViewModel: NoteParseViewModel?
+    // Optional only so pre-PA-08 harnesses/tests can mount the timeline without local follow-up matters.
+    let matterViewModel: MatterViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
     @State private var isOccurrenceSheetPresented = false
@@ -30,7 +32,8 @@ struct TimelineScreen: View {
         savedLinksViewModel: SavedLinksViewModel? = nil,
         photoReviewViewModel: PhotoReviewViewModel? = nil,
         quickCoffeeViewModel: QuickCoffeeViewModel? = nil,
-        noteParseViewModel: NoteParseViewModel? = nil
+        noteParseViewModel: NoteParseViewModel? = nil,
+        matterViewModel: MatterViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
@@ -38,6 +41,7 @@ struct TimelineScreen: View {
         self.photoReviewViewModel = photoReviewViewModel
         self.quickCoffeeViewModel = quickCoffeeViewModel
         self.noteParseViewModel = noteParseViewModel
+        self.matterViewModel = matterViewModel
     }
 
     var body: some View {
@@ -96,7 +100,12 @@ struct TimelineScreen: View {
                 if let spacesViewModel {
                     ToolbarItem(placement: .topBarTrailing) {
                         NavigationLink {
-                            SpacesScreen(viewModel: spacesViewModel)
+                            SpacesScreen(
+                                viewModel: spacesViewModel,
+                                matterViewModel: matterViewModel,
+                                timelineViewModel: viewModel,
+                                noteParseViewModel: noteParseViewModel
+                            )
                         } label: {
                             Label("空间", systemImage: "square.stack.3d.up")
                         }
@@ -118,7 +127,8 @@ struct TimelineScreen: View {
                 EntryDetailScreen(
                     viewModel: viewModel,
                     entryId: entryId,
-                    noteParseViewModel: noteParseViewModel
+                    noteParseViewModel: noteParseViewModel,
+                    matterViewModel: matterViewModel
                 )
             }
             .sheet(isPresented: $isOccurrenceSheetPresented) {

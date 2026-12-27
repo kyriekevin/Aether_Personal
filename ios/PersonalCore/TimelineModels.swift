@@ -424,6 +424,10 @@ public enum TimelineStoreError: Error, Sendable, Equatable {
     case staleNoteParseSnapshot
     case noteParseNotFound
     case invalidNoteParse(String)
+    case matterNotFound
+    case staleMatterRevision
+    case illegalMatterTransition(String)
+    case invalidMatter(String)
 }
 
 public protocol TimelineClock: Sendable {

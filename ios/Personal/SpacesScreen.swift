@@ -4,13 +4,32 @@ import PersonalCore
 
 struct SpacesScreen: View {
     @Bindable var viewModel: SpacesViewModel
+    let matterViewModel: MatterViewModel?
+    let timelineViewModel: TimelineViewModel?
+    let noteParseViewModel: NoteParseViewModel?
     @State private var isPickerPresented = false
     @State private var revokeCandidate: ImportedSpaceSource?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    init(
+        viewModel: SpacesViewModel,
+        matterViewModel: MatterViewModel? = nil,
+        timelineViewModel: TimelineViewModel? = nil,
+        noteParseViewModel: NoteParseViewModel? = nil
+    ) {
+        self.viewModel = viewModel
+        self.matterViewModel = matterViewModel
+        self.timelineViewModel = timelineViewModel
+        self.noteParseViewModel = noteParseViewModel
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
+                if let matterViewModel {
+                    mattersEntryCard(matterViewModel)
+                }
+
                 headerCard
 
                 if let preview = viewModel.preview {
@@ -35,6 +54,9 @@ struct SpacesScreen: View {
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("空间")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            _ = matterViewModel?.loadMatters()
+        }
         .navigationDestination(item: $viewModel.navigationTarget) { _ in
             SourceDetailScreen(viewModel: viewModel)
         }
@@ -89,6 +111,57 @@ struct SpacesScreen: View {
         } message: { _ in
             Text("只移除来源条目与搜索缓存，本机原文不受影响。")
         }
+    }
+
+    private func mattersEntryCard(_ matterViewModel: MatterViewModel) -> some View {
+        NavigationLink {
+            MattersListScreen(
+                viewModel: matterViewModel,
+                timelineViewModel: timelineViewModel,
+                noteParseViewModel: noteParseViewModel
+            )
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
+                    Label("进行中的事项", systemImage: "checklist")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                } trailing: {
+                    let dueCount = matterViewModel.actionableCount
+                    Label(
+                        dueCount > 0 ? "到时 \(dueCount) 件" : "暂无到时",
+                        systemImage: dueCount > 0 ? "bell.badge.fill" : "checkmark.circle"
+                    )
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(dueCount > 0 ? Color.white : Color.indigo)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(dueCount > 0 ? Color.indigo : Color.indigo.opacity(0.12))
+                    )
+                    .accessibilityIdentifier("spaces.matters.badge")
+                }
+
+                Text("等待与稍后 \(matterViewModel.upcomingMatters.count) 件 · 仅在本机按时间展示")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("spaces.matters.summary")
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("spaces.matters.openButton")
+        .accessibilityLabel("进行中的事项，到时可处理 \(matterViewModel.actionableCount) 件，等待与稍后 \(matterViewModel.upcomingMatters.count) 件")
+        .accessibilityHint("轻点查看本机到时可处理与等待中的事项")
     }
 
     private var headerCard: some View {
