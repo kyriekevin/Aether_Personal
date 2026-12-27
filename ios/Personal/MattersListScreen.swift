@@ -2,14 +2,51 @@ import SwiftUI
 import UIKit
 import PersonalCore
 
+struct MatterCardModifier: ViewModifier {
+    let fill: Color
+    let minHeight: CGFloat?
+
+    func body(content: Content) -> some View {
+        content
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(fill)
+            )
+    }
+}
+
+extension View {
+    func matterCardStyle(
+        fill: Color = Color(.secondarySystemGroupedBackground),
+        minHeight: CGFloat? = nil
+    ) -> some View {
+        modifier(MatterCardModifier(fill: fill, minHeight: minHeight))
+    }
+}
+
 struct MattersListScreen: View {
     @Bindable var viewModel: MatterViewModel
+    let timelineViewModel: TimelineViewModel?
+    let noteParseViewModel: NoteParseViewModel?
     @State private var isClosedExpanded = false
     @State private var isAllUpcomingExpanded = false
+    @State private var isAllClosedExpanded = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private static let initialUpcomingLimit = 20
     private static let initialClosedLimit = 50
+
+    init(
+        viewModel: MatterViewModel,
+        timelineViewModel: TimelineViewModel? = nil,
+        noteParseViewModel: NoteParseViewModel? = nil
+    ) {
+        self.viewModel = viewModel
+        self.timelineViewModel = timelineViewModel
+        self.noteParseViewModel = noteParseViewModel
+    }
 
     var body: some View {
         ScrollView {
@@ -35,17 +72,17 @@ struct MattersListScreen: View {
         }
     }
 
-    /// Refreshes the actionable/upcoming/closed lists at the injected clock's current time.
-    /// Also invoked by the PA-08 AC5 Release performance benchmark.
+    /// Loads and partitions actionable/upcoming/closed matters at the injected clock's current time.
+    /// Invoked both by `.onAppear` and by the PA-08 AC5 Release performance benchmark.
     @MainActor
     @discardableResult
     func performOpenActionableList() -> Bool {
-        viewModel.refreshActionableMatters()
+        viewModel.loadMatters()
     }
 
     private var headerCard: some View {
         let tz = EventTimeZone(timeZone: viewModel.timeZone, at: viewModel.evaluationDate)
-        let evalText = tz.format(viewModel.evaluationDate, pattern: "yyyy-MM-dd HH:mm")
+        let evalText = tz.format(viewModel.evaluationDate, pattern: MatterTimeHelper.dateTimeFormatPattern)
         return VStack(alignment: .leading, spacing: 8) {
             Label("本机跟进事项", systemImage: "checklist")
                 .font(.headline)
@@ -60,12 +97,7 @@ struct MattersListScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("matters.localScopeNote")
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .matterCardStyle()
     }
 
     private func storageErrorCard(_ message: String) -> some View {
@@ -82,12 +114,7 @@ struct MattersListScreen: View {
             .tint(.indigo)
             .frame(minWidth: 72, minHeight: 44)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.systemOrange).opacity(0.14))
-        )
+        .matterCardStyle(fill: Color(.systemOrange).opacity(0.14))
     }
 
     private var actionableSection: some View {
@@ -108,12 +135,7 @@ struct MattersListScreen: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(Color(.secondarySystemGroupedBackground))
-                )
+                .matterCardStyle()
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("matters.actionable.empty")
             } else {
@@ -143,12 +165,7 @@ struct MattersListScreen: View {
                 Text("暂无等待回复或稍后处理的事项")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(Color(.secondarySystemGroupedBackground))
-                    )
+                    .matterCardStyle()
                     .accessibilityIdentifier("matters.upcoming.empty")
             } else {
                 LazyVStack(alignment: .leading, spacing: 12) {
@@ -156,13 +173,17 @@ struct MattersListScreen: View {
                         matterRowCard(matter, sectionPrefix: "upcoming")
                     }
                 }
-                if allUpcoming.count > Self.initialUpcomingLimit && !isAllUpcomingExpanded {
+                if allUpcoming.count > Self.initialUpcomingLimit {
                     Button {
-                        isAllUpcomingExpanded = true
+                        isAllUpcomingExpanded.toggle()
                     } label: {
-                        Text("显示其余 \(allUpcoming.count - Self.initialUpcomingLimit) 件等待与稍后")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                        Text(
+                            isAllUpcomingExpanded
+                                ? "收起其余等待与稍后"
+                                : "显示其余 \(allUpcoming.count - Self.initialUpcomingLimit) 件等待与稍后"
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.bordered)
                     .tint(.indigo)
@@ -174,7 +195,9 @@ struct MattersListScreen: View {
 
     private var closedSection: some View {
         let allClosed = viewModel.closedOrPausedMatters
-        let visibleClosed = Array(allClosed.prefix(Self.initialClosedLimit))
+        let visibleClosed = isAllClosedExpanded
+            ? allClosed
+            : Array(allClosed.prefix(Self.initialClosedLimit))
         return VStack(alignment: .leading, spacing: 10) {
             Button {
                 isClosedExpanded.toggle()
@@ -192,12 +215,7 @@ struct MattersListScreen: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.indigo)
                 }
-                .padding(16)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(Color(.secondarySystemGroupedBackground))
-                )
+                .matterCardStyle(minHeight: 44)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("matters.section.closed.toggle")
@@ -207,12 +225,7 @@ struct MattersListScreen: View {
                     Text("还没有已暂停、已完成或已放弃的事项")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                        .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .fill(Color(.secondarySystemGroupedBackground))
-                        )
+                        .matterCardStyle()
                         .accessibilityIdentifier("matters.closed.empty")
                 } else {
                     LazyVStack(alignment: .leading, spacing: 12) {
@@ -221,10 +234,20 @@ struct MattersListScreen: View {
                         }
                     }
                     if allClosed.count > Self.initialClosedLimit {
-                        Text("已显示最近 \(Self.initialClosedLimit) 件，共 \(allClosed.count) 件。")
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 4)
+                        Button {
+                            isAllClosedExpanded.toggle()
+                        } label: {
+                            Text(
+                                isAllClosedExpanded
+                                    ? "收起其余已结束事项"
+                                    : "显示其余 \(allClosed.count - Self.initialClosedLimit) 件已结束事项"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.indigo)
+                        .accessibilityIdentifier("matters.closed.showAllButton")
                     }
                 }
             }
@@ -248,7 +271,13 @@ struct MattersListScreen: View {
 
     private func matterRowCard(_ matter: Matter, sectionPrefix: String) -> some View {
         NavigationLink {
-            MatterDetailScreen(viewModel: viewModel, matterId: matter.id)
+            MatterDetailScreen(
+                viewModel: viewModel,
+                matterId: matter.id,
+                timelineViewModel: timelineViewModel,
+                noteParseViewModel: noteParseViewModel,
+                showSourceEntryLink: true
+            )
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
@@ -280,12 +309,7 @@ struct MattersListScreen: View {
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
+            .matterCardStyle(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

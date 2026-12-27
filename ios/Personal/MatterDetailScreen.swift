@@ -15,8 +15,25 @@ private enum MatterActionSheetMode: String, Identifiable {
 struct MatterDetailScreen: View {
     @Bindable var viewModel: MatterViewModel
     let matterId: UUID
+    let timelineViewModel: TimelineViewModel?
+    let noteParseViewModel: NoteParseViewModel?
+    let showSourceEntryLink: Bool
     @State private var activeSheet: MatterActionSheetMode?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(
+        viewModel: MatterViewModel,
+        matterId: UUID,
+        timelineViewModel: TimelineViewModel? = nil,
+        noteParseViewModel: NoteParseViewModel? = nil,
+        showSourceEntryLink: Bool = true
+    ) {
+        self.viewModel = viewModel
+        self.matterId = matterId
+        self.timelineViewModel = timelineViewModel
+        self.noteParseViewModel = noteParseViewModel
+        self.showSourceEntryLink = showSourceEntryLink
+    }
 
     private var matter: Matter? {
         viewModel.matter(id: matterId)
@@ -31,6 +48,7 @@ struct MatterDetailScreen: View {
             if let matter {
                 VStack(alignment: .leading, spacing: 12) {
                     statusCard(matter)
+                    sourceProvenanceCard(matter)
                     actionsCard(matter)
                     historyCard
                 }
@@ -47,7 +65,7 @@ struct MatterDetailScreen: View {
         .navigationTitle("事项详情")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            _ = viewModel.refreshActionableMatters()
+            _ = viewModel.loadMatters()
             _ = viewModel.loadHistory(for: matterId)
         }
         .sheet(item: $activeSheet) { mode in
@@ -129,12 +147,62 @@ struct MatterDetailScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("matter.detail.localOnlyNote")
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .matterCardStyle()
+    }
+
+    private func sourceProvenanceCard(_ matter: Matter) -> some View {
+        let sourceEntry = timelineViewModel?.entry(id: matter.sourceEntryId)
+        return VStack(alignment: .leading, spacing: 10) {
+            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
+                Label("来源原文", systemImage: "doc.text")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+            } trailing: {
+                Text("第 \(matter.sourceVersionNumber) 版")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("matter.detail.sourceVersion")
+            }
+
+            if let sourceEntry {
+                Text(sourceEntry.rawText)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("matter.detail.sourceExcerpt")
+
+                Text("记录发生时间：\(sourceEntry.fullOccurredText)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if showSourceEntryLink, let timelineViewModel {
+                    NavigationLink {
+                        EntryDetailScreen(
+                            viewModel: timelineViewModel,
+                            entryId: matter.sourceEntryId,
+                            noteParseViewModel: noteParseViewModel,
+                            matterViewModel: viewModel
+                        )
+                    } label: {
+                        Label("查看来源原文", systemImage: "doc.text.magnifyingglass")
+                            .font(.subheadline.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.indigo)
+                    .accessibilityIdentifier("matter.detail.sourceEntryLink")
+                }
+            } else {
+                Text("关联本机记录第 \(matter.sourceVersionNumber) 版，原始文字保存在时光记录中。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .matterCardStyle()
     }
 
     private func actionsCard(_ matter: Matter) -> some View {
@@ -223,12 +291,7 @@ struct MatterDetailScreen: View {
                     .accessibilityIdentifier("matter.detail.error")
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .matterCardStyle()
     }
 
     private var historyCard: some View {
@@ -276,12 +339,7 @@ struct MatterDetailScreen: View {
                 }
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .matterCardStyle()
     }
 
     private func actionLabel(_ title: String, systemImage: String) -> some View {
@@ -362,443 +420,6 @@ struct MatterDetailScreen: View {
                     return nil
                 }
                 return viewModel.errorMessage ?? "未能重新打开事项，请重试"
-            }
-        }
-    }
-}
-
-// MARK: - Action Sheets
-
-private struct MatterWaitSheet: View {
-    let now: Date
-    let timeZone: TimeZone
-    let onConfirm: (String, Date, String?) -> String?
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var waitingOn: String
-    @State private var nextStep: String
-    @State private var deadline: Date
-    @State private var selectedDaysPreset: Int? = 3
-    @State private var validationError: String?
-
-    init(
-        now: Date,
-        timeZone: TimeZone,
-        initialWaitingOn: String,
-        initialNextStep: String,
-        onConfirm: @escaping (String, Date, String?) -> String?
-    ) {
-        self.now = now
-        self.timeZone = timeZone
-        self.onConfirm = onConfirm
-        _waitingOn = State(initialValue: initialWaitingOn)
-        _nextStep = State(initialValue: initialNextStep)
-        _deadline = State(initialValue: MatterTimeHelper.waitingDeadline(from: now, days: 3, in: timeZone))
-    }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("等待对象")
-                            .font(.subheadline.weight(.semibold))
-                        TextField("例如 朋友", text: $waitingOn)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("matter.wait.personField")
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("最迟约定时间（到期前不会催促）")
-                            .font(.subheadline.weight(.semibold))
-
-                        ForEach([3, 4, 5], id: \.self) { days in
-                            let target = MatterTimeHelper.waitingDeadline(from: now, days: days, in: timeZone)
-                            let formatted = EventTimeZone(timeZone: timeZone, at: target).format(target, pattern: "yyyy-MM-dd HH:mm")
-                            Button {
-                                selectedDaysPreset = days
-                                deadline = target
-                            } label: {
-                                AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
-                                    Text("\(days) 天后")
-                                        .font(.headline)
-                                } trailing: {
-                                    Text(formatted)
-                                        .font(.subheadline.monospacedDigit())
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .padding(.horizontal, 12)
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(selectedDaysPreset == days ? .indigo : .secondary)
-                            .accessibilityIdentifier("matter.wait.preset.\(days)d")
-                        }
-
-                        DatePicker(
-                            "自定义最迟时间",
-                            selection: Binding(
-                                get: { deadline },
-                                set: {
-                                    selectedDaysPreset = nil
-                                    deadline = $0
-                                }
-                            ),
-                            in: now.addingTimeInterval(60)...,
-                            displayedComponents: [.date, .hourAndMinute]
-                        )
-                        .environment(\.timeZone, timeZone)
-                        .accessibilityIdentifier("matter.wait.datePicker")
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("下一步（可选调整）")
-                            .font(.subheadline.weight(.semibold))
-                        TextField("下一步做什么", text: $nextStep)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("matter.wait.nextStepField")
-                    }
-
-                    if let validationError {
-                        Label(validationError, systemImage: "exclamationmark.triangle.fill")
-                            .font(.subheadline)
-                            .accessibilityIdentifier("matter.wait.error")
-                    }
-
-                    Button {
-                        if let error = onConfirm(waitingOn, deadline, nextStep) {
-                            validationError = error
-                        } else {
-                            dismiss()
-                        }
-                    } label: {
-                        Text("保存等待条件")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.indigo)
-                    .accessibilityIdentifier("matter.wait.confirmButton")
-                }
-                .padding(16)
-            }
-            .navigationTitle("设置等待回复")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                        .accessibilityIdentifier("matter.wait.cancelButton")
-                }
-            }
-        }
-    }
-}
-
-private struct MatterSnoozeSheet: View {
-    let now: Date
-    let timeZone: TimeZone
-    let onConfirm: (Date) -> String?
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var targetDate: Date
-    @State private var selectedPreset: String? = "2h"
-    @State private var validationError: String?
-
-    init(now: Date, timeZone: TimeZone, onConfirm: @escaping (Date) -> String?) {
-        self.now = now
-        self.timeZone = timeZone
-        self.onConfirm = onConfirm
-        _targetDate = State(initialValue: MatterTimeHelper.snoozeHours(from: now, hours: 2))
-    }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("选一个更合适的时间，到时再出现在可处理列表。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    let twoHours = MatterTimeHelper.snoozeHours(from: now, hours: 2)
-                    let tomorrow = MatterTimeHelper.tomorrowMorning(from: now, in: timeZone)
-
-                    presetButton(
-                        title: "2 小时后",
-                        date: twoHours,
-                        presetId: "2h",
-                        identifier: "matter.snooze.preset.2h"
-                    )
-                    presetButton(
-                        title: "明早 09:00",
-                        date: tomorrow,
-                        presetId: "tomorrow",
-                        identifier: "matter.snooze.preset.tomorrow"
-                    )
-
-                    DatePicker(
-                        "自定义时间",
-                        selection: Binding(
-                            get: { targetDate },
-                            set: {
-                                selectedPreset = nil
-                                targetDate = $0
-                            }
-                        ),
-                        in: now.addingTimeInterval(60)...,
-                        displayedComponents: [.date, .hourAndMinute]
-                    )
-                    .environment(\.timeZone, timeZone)
-                    .accessibilityIdentifier("matter.snooze.datePicker")
-
-                    if let validationError {
-                        Label(validationError, systemImage: "exclamationmark.triangle.fill")
-                            .font(.subheadline)
-                            .accessibilityIdentifier("matter.snooze.error")
-                    }
-
-                    Button {
-                        if let error = onConfirm(targetDate) {
-                            validationError = error
-                        } else {
-                            dismiss()
-                        }
-                    } label: {
-                        Text("保存稍后时间")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.indigo)
-                    .accessibilityIdentifier("matter.snooze.confirmButton")
-                }
-                .padding(16)
-            }
-            .navigationTitle("稍后处理")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                        .accessibilityIdentifier("matter.snooze.cancelButton")
-                }
-            }
-        }
-    }
-
-    private func presetButton(title: String, date: Date, presetId: String, identifier: String) -> some View {
-        let formatted = EventTimeZone(timeZone: timeZone, at: date).format(date, pattern: "yyyy-MM-dd HH:mm")
-        return Button {
-            selectedPreset = presetId
-            targetDate = date
-        } label: {
-            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
-                Text(title)
-                    .font(.headline)
-            } trailing: {
-                Text(formatted)
-                    .font(.subheadline.monospacedDigit())
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .padding(.horizontal, 12)
-        }
-        .buttonStyle(.bordered)
-        .tint(selectedPreset == presetId ? .indigo : .secondary)
-        .accessibilityIdentifier(identifier)
-    }
-}
-
-private struct MatterCompleteSheet: View {
-    let onConfirm: (String?) -> String?
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var note = ""
-    @State private var validationError: String?
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("完成后会立即从可处理列表中消失，完整过程仍可随时查看。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("完成说明（可选）")
-                            .font(.subheadline.weight(.semibold))
-                        TextField("例如 已把照片发给朋友", text: $note)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("matter.complete.noteField")
-                    }
-
-                    if let validationError {
-                        Label(validationError, systemImage: "exclamationmark.triangle.fill")
-                            .font(.subheadline)
-                    }
-
-                    Button {
-                        if let error = onConfirm(note) {
-                            validationError = error
-                        } else {
-                            dismiss()
-                        }
-                    } label: {
-                        Text("确认完成")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.indigo)
-                    .accessibilityIdentifier("matter.complete.confirmButton")
-                }
-                .padding(16)
-            }
-            .navigationTitle("标记完成")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                        .accessibilityIdentifier("matter.complete.cancelButton")
-                }
-            }
-        }
-    }
-}
-
-private struct MatterAbandonSheet: View {
-    let onConfirm: (String) -> String?
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var reason = ""
-    @State private var validationError: String?
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("放弃后会取消旧的待触发时间，不再自动出现；只有手动重新打开才会恢复。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("放弃原因")
-                            .font(.subheadline.weight(.semibold))
-                        TextField("例如 对方说不再需要照片", text: $reason)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("matter.abandon.reasonField")
-                    }
-
-                    if let validationError {
-                        Label(validationError, systemImage: "exclamationmark.triangle.fill")
-                            .font(.subheadline)
-                            .accessibilityIdentifier("matter.abandon.error")
-                    }
-
-                    Button(role: .destructive) {
-                        if let error = onConfirm(reason) {
-                            validationError = error
-                        } else {
-                            dismiss()
-                        }
-                    } label: {
-                        Text("确认放弃")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("matter.abandon.confirmButton")
-                }
-                .padding(16)
-            }
-            .navigationTitle("放弃不再跟进")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                        .accessibilityIdentifier("matter.abandon.cancelButton")
-                }
-            }
-        }
-    }
-}
-
-private struct MatterReopenSheet: View {
-    let now: Date
-    let timeZone: TimeZone
-    let onConfirm: (String?, Date?) -> String?
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var nextStep: String
-    @State private var triggerNow = true
-    @State private var validationError: String?
-
-    init(
-        now: Date,
-        timeZone: TimeZone,
-        initialNextStep: String,
-        onConfirm: @escaping (String?, Date?) -> String?
-    ) {
-        self.now = now
-        self.timeZone = timeZone
-        self.onConfirm = onConfirm
-        _nextStep = State(initialValue: initialNextStep)
-    }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("重新打开后会回到待处理状态，并保留之前的完整过程。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("新的下一步")
-                            .font(.subheadline.weight(.semibold))
-                        TextField("下一步做什么", text: $nextStep)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("matter.reopen.nextStepField")
-                    }
-
-                    Toggle("立即出现在可处理列表", isOn: $triggerNow)
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("matter.reopen.triggerNowToggle")
-
-                    if let validationError {
-                        Label(validationError, systemImage: "exclamationmark.triangle.fill")
-                            .font(.subheadline)
-                            .accessibilityIdentifier("matter.reopen.error")
-                    }
-
-                    Button {
-                        let target = triggerNow
-                            ? now
-                            : MatterTimeHelper.defaultTonightTrigger(from: now, in: timeZone)
-                        if let error = onConfirm(nextStep, target) {
-                            validationError = error
-                        } else {
-                            dismiss()
-                        }
-                    } label: {
-                        Text("确认重新打开")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.indigo)
-                    .accessibilityIdentifier("matter.reopen.confirmButton")
-                }
-                .padding(16)
-            }
-            .navigationTitle("重新打开事项")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                        .accessibilityIdentifier("matter.reopen.cancelButton")
-                }
             }
         }
     }

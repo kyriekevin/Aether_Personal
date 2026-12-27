@@ -4,6 +4,8 @@ import Observation
 @MainActor
 @Observable
 public final class MatterViewModel {
+    private static let storageUnavailableMessage = "无法打开本机档案，请重试"
+
     public private(set) var matters: [Matter] = []
     public private(set) var actionableMatters: [Matter] = []
     public private(set) var upcomingMatters: [Matter] = []
@@ -65,14 +67,11 @@ public final class MatterViewModel {
 
     @discardableResult
     public func loadMatters() -> Bool {
-        guard let activeStore = ensureStore(failureMessage: "无法打开本机档案，请重试") else {
+        guard let activeStore = ensureStore() else {
             return false
         }
-        let now = clock.now()
         do {
-            let actionable = try activeStore.fetchActionableMatters(at: now)
-            let all = try activeStore.fetchMatters()
-            applyLoaded(all: all, actionable: actionable, at: now)
+            try fetchAndApplyMatters(from: activeStore)
             storageErrorMessage = nil
             return true
         } catch {
@@ -81,15 +80,9 @@ public final class MatterViewModel {
         }
     }
 
-    /// Lightweight refresh specifically for opening/updating the actionable list from the store.
-    @discardableResult
-    public func refreshActionableMatters() -> Bool {
-        loadMatters()
-    }
-
     @discardableResult
     public func loadHistory(for matterId: UUID) -> [MatterHistoryEvent] {
-        guard let activeStore = ensureStore(failureMessage: "无法打开本机档案，请重试") else {
+        guard let activeStore = ensureStore() else {
             return historyByMatter[matterId] ?? []
         }
         do {
@@ -108,8 +101,8 @@ public final class MatterViewModel {
         nextStep: String? = nil,
         triggerAt: Date? = nil
     ) -> MatterPromotionReceipt? {
-        guard let activeStore = ensureStore(failureMessage: "无法打开本机档案，请重试") else {
-            errorMessage = "无法打开本机档案，请重试"
+        guard let activeStore = ensureStore() else {
+            errorMessage = Self.storageUnavailableMessage
             return nil
         }
         do {
@@ -182,8 +175,8 @@ public final class MatterViewModel {
         fallback: String,
         _ operation: (any MatterStore, MatterGuard) throws -> Matter
     ) -> Matter? {
-        guard let activeStore = ensureStore(failureMessage: "无法打开本机档案，请重试") else {
-            errorMessage = "无法打开本机档案，请重试"
+        guard let activeStore = ensureStore() else {
+            errorMessage = Self.storageUnavailableMessage
             return nil
         }
         guard let current = mattersById[id] ?? (try? activeStore.fetchMatter(id: id)) else {
@@ -201,13 +194,16 @@ public final class MatterViewModel {
         }
     }
 
-    private func reloadAfterMutation(matterId: UUID, from store: any MatterStore) throws {
+    private func fetchAndApplyMatters(from activeStore: any MatterStore) throws {
         let now = clock.now()
-        let actionable = try store.fetchActionableMatters(at: now)
-        let all = try store.fetchMatters()
-        let history = try store.fetchMatterHistory(matterId: matterId)
+        let actionable = try activeStore.fetchActionableMatters(at: now)
+        let all = try activeStore.fetchMatters()
         applyLoaded(all: all, actionable: actionable, at: now)
-        historyByMatter[matterId] = history
+    }
+
+    private func reloadAfterMutation(matterId: UUID, from store: any MatterStore) throws {
+        try fetchAndApplyMatters(from: store)
+        historyByMatter[matterId] = try store.fetchMatterHistory(matterId: matterId)
     }
 
     private func applyLoaded(all: [Matter], actionable: [Matter], at referenceDate: Date) {
@@ -247,12 +243,12 @@ public final class MatterViewModel {
         mattersBySourceLocalResultId = bySource
     }
 
-    private func ensureStore(failureMessage: String) -> (any MatterStore)? {
+    private func ensureStore() -> (any MatterStore)? {
         if let existing = store {
             return existing
         }
         guard let storeFactory else {
-            storageErrorMessage = failureMessage
+            storageErrorMessage = Self.storageUnavailableMessage
             return nil
         }
         do {
@@ -260,7 +256,7 @@ public final class MatterViewModel {
             store = opened
             return opened
         } catch {
-            storageErrorMessage = failureMessage
+            storageErrorMessage = Self.storageUnavailableMessage
             return nil
         }
     }

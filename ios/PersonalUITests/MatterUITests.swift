@@ -149,6 +149,12 @@ final class MatterUITests: XCTestCase {
         let preset3d = app1.buttons["matter.wait.preset.3d"]
         XCTAssertTrue(preset3d.waitForExistence(timeout: 5))
         preset3d.tap()
+        XCTAssertTrue(preset3d.isSelected, "Selected preset must expose .isSelected trait")
+        XCTAssertEqual(preset3d.value as? String, "已选")
+        let preset4d = app1.buttons["matter.wait.preset.4d"]
+        XCTAssertTrue(preset4d.exists)
+        XCTAssertFalse(preset4d.isSelected)
+        XCTAssertEqual(preset4d.value as? String, "未选")
         let waitConfirm = app1.buttons["matter.wait.confirmButton"]
         scrollToElement(waitConfirm, in: app1)
         waitConfirm.tap()
@@ -178,8 +184,18 @@ final class MatterUITests: XCTestCase {
         XCTAssertEqual(staticTextLabel("matters.section.actionable.count", in: app3), "1 件")
         saveScreenshot("ac4_05_after_wait_deadline_due_once")
 
-        // Open matter detail -> snooze 2 hours (until 2026-12-29 15:00).
+        // Open matter detail -> verify source provenance link back to EntryDetailScreen, then snooze 2 hours.
         actionableRows3.firstMatch.tap()
+        let sourceExcerpt = app3.staticTexts["matter.detail.sourceExcerpt"]
+        scrollToElement(sourceExcerpt, in: app3)
+        XCTAssertTrue(sourceExcerpt.waitForExistence(timeout: 5))
+        let sourceLink = app3.buttons["matter.detail.sourceEntryLink"]
+        scrollToElement(sourceLink, in: app3)
+        assertTouchTarget(sourceLink, named: "matter.detail.sourceEntryLink")
+        sourceLink.tap()
+        XCTAssertTrue(app3.staticTexts["detail.rawText"].waitForExistence(timeout: 5))
+        app3.navigationBars.buttons.element(boundBy: 0).tap()
+
         let snoozeBtn = app3.buttons["matter.action.snoozeButton"]
         scrollToElement(snoozeBtn, in: app3)
         assertTouchTarget(snoozeBtn, named: "matter.action.snoozeButton")
@@ -188,6 +204,8 @@ final class MatterUITests: XCTestCase {
         let preset2h = app3.buttons["matter.snooze.preset.2h"]
         XCTAssertTrue(preset2h.waitForExistence(timeout: 5))
         preset2h.tap()
+        XCTAssertTrue(preset2h.isSelected, "Selected snooze preset must expose .isSelected trait")
+        XCTAssertEqual(preset2h.value as? String, "已选")
         let snoozeConfirm = app3.buttons["matter.snooze.confirmButton"]
         scrollToElement(snoozeConfirm, in: app3)
         snoozeConfirm.tap()
@@ -302,6 +320,21 @@ final class MatterUITests: XCTestCase {
         scrollToElement(reopenBtn, in: app2)
         assertTouchTarget(reopenBtn, named: "matter.action.reopenButton")
         reopenBtn.tap()
+
+        // Verify resolved trigger preview updates when toggling OFF at 21:00 (must defer to tomorrow 09:00, not now).
+        let triggerToggle = app2.switches["matter.reopen.triggerNowToggle"]
+        XCTAssertTrue(triggerToggle.waitForExistence(timeout: 5))
+        let resolvedTriggerLabel = app2.staticTexts["matter.reopen.resolvedTrigger"]
+        XCTAssertTrue(resolvedTriggerLabel.waitForExistence(timeout: 5))
+        let toggleKnob = triggerToggle.switches.firstMatch.exists
+            ? triggerToggle.switches.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            : triggerToggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
+        toggleKnob.tap()
+        let deferredText = resolvedTriggerLabel.label
+        XCTAssertTrue(deferredText.contains("2026-12-27 09:00"), "Deferred reopen at 21:00 must preview tomorrow 09:00, got: \(deferredText)")
+        XCTAssertTrue(app2.datePickers["matter.reopen.datePicker"].waitForExistence(timeout: 5))
+        // Toggle back ON for immediate reopen to verify active state next.
+        toggleKnob.tap()
 
         let reopenConfirm = app2.buttons["matter.reopen.confirmButton"]
         scrollToElement(reopenConfirm, in: app2)

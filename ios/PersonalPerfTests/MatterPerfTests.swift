@@ -188,12 +188,10 @@ final class MatterPerfTests: XCTestCase {
                     do {
                         let freshStore = try SQLiteTimelineStore(storageURL: storeURL, clock: evalClock)
                         let vm = MatterViewModel(store: freshStore, clock: evalClock)
-                        let screen = NavigationStack {
-                            MattersListScreen(viewModel: vm)
-                        }
-                        let hostingVC = UIHostingController(rootView: screen)
+                        let listScreen = MattersListScreen(viewModel: vm)
+                        let hostingVC = UIHostingController(rootView: NavigationStack { listScreen })
                         window.rootViewController = hostingVC
-                        let loadedOK = vm.refreshActionableMatters()
+                        let loadedOK = listScreen.performOpenActionableList()
                         hostingVC.view.setNeedsLayout()
                         window.layoutIfNeeded()
                         CATransaction.flush()

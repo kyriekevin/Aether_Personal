@@ -75,7 +75,13 @@ struct EntryDetailScreen: View {
         }
         .navigationDestination(item: $openedMatterId) { matterId in
             if let matterViewModel {
-                MatterDetailScreen(viewModel: matterViewModel, matterId: matterId)
+                MatterDetailScreen(
+                    viewModel: matterViewModel,
+                    matterId: matterId,
+                    timelineViewModel: viewModel,
+                    noteParseViewModel: noteParseViewModel,
+                    showSourceEntryLink: false
+                )
             }
         }
     }
@@ -307,6 +313,14 @@ struct EntryDetailScreen: View {
                     .accessibilityIdentifier("detail.localResults.error")
             }
 
+            if let matterError = matterViewModel?.errorMessage ?? matterViewModel?.storageErrorMessage {
+                Label(matterError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("detail.localResults.matterError")
+            }
+
             if let receipt {
                 localReceiptCard(receipt, entry: entry)
             }
@@ -401,11 +415,14 @@ struct EntryDetailScreen: View {
                 if result.category == .promise, let matterViewModel {
                     let existingMatter = matterViewModel.matter(forSourceLocalResultId: result.id)
                     Button {
+                        matterViewModel.clearError()
                         if let existingMatter {
                             openedMatterId = existingMatter.id
                         } else if let receipt = matterViewModel.promotePromise(localResultId: result.id) {
                             openedMatterId = receipt.matter.id
                             UIAccessibility.post(notification: .announcement, argument: "已转为跟进事项")
+                        } else if let error = matterViewModel.errorMessage ?? matterViewModel.storageErrorMessage {
+                            UIAccessibility.post(notification: .announcement, argument: error)
                         }
                     } label: {
                         Label(
@@ -424,7 +441,7 @@ struct EntryDetailScreen: View {
 
                 Button {
                     if viewModel.undoLocalResult(entryId: entryId, LocalResultGuard(result)) {
-                        _ = matterViewModel?.refreshActionableMatters()
+                        _ = matterViewModel?.loadMatters()
                         UIAccessibility.post(notification: .announcement, argument: "已撤销确认")
                     }
                 } label: {

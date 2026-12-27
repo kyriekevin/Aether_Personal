@@ -162,7 +162,7 @@ public struct MatterHistoryEvent: Identifiable, Sendable, Equatable, Hashable {
     }
 
     public var occurredAtText: String {
-        timeZone.format(occurredAt, pattern: "yyyy-MM-dd HH:mm")
+        timeZone.format(occurredAt, pattern: MatterTimeHelper.dateTimeFormatPattern)
     }
 }
 
@@ -243,7 +243,7 @@ public struct Matter: Identifiable, Sendable, Equatable, Hashable {
 
     public var triggerAtText: String? {
         guard let triggerAt else { return nil }
-        return timeZone.format(triggerAt, pattern: "yyyy-MM-dd HH:mm")
+        return timeZone.format(triggerAt, pattern: MatterTimeHelper.dateTimeFormatPattern)
     }
 
     public func statusSummary(at referenceDate: Date) -> String {
@@ -315,6 +315,9 @@ public struct MatterPromotionReceipt: Sendable, Equatable {
 
 /// Deterministic timezone-aware schedule helpers built strictly from injected clock inputs.
 public enum MatterTimeHelper {
+    /// Shared date/time display format across matter models, persistence details, and UI.
+    public static let dateTimeFormatPattern = "yyyy-MM-dd HH:mm"
+
     /// Tonight at 20:00 in `timeZone`, or `now` if 20:00 has already passed today.
     public static func defaultTonightTrigger(from now: Date, in timeZone: TimeZone) -> Date {
         var calendar = Calendar(identifier: .gregorian)
@@ -327,6 +330,21 @@ public enum MatterTimeHelper {
             return now
         }
         return now < tonight ? tonight : now
+    }
+
+    /// Next future deferred trigger: tonight at 20:00 in `timeZone` when `now` is strictly before
+    /// 20:00, otherwise tomorrow morning at 09:00 in `timeZone`. Guaranteed to be after `now`.
+    public static func nextDeferredTrigger(from now: Date, in timeZone: TimeZone) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        var components = calendar.dateComponents([.year, .month, .day], from: now)
+        components.hour = 20
+        components.minute = 0
+        components.second = 0
+        if let tonight = calendar.date(from: components), now < tonight {
+            return tonight
+        }
+        return tomorrowMorning(from: now, in: timeZone)
     }
 
     /// Waiting deadline N days from `now` in `timeZone`, keeping the same wall-clock time.

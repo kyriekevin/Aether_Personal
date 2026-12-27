@@ -100,7 +100,12 @@ struct TimelineScreen: View {
                 if let spacesViewModel {
                     ToolbarItem(placement: .topBarTrailing) {
                         NavigationLink {
-                            SpacesScreen(viewModel: spacesViewModel, matterViewModel: matterViewModel)
+                            SpacesScreen(
+                                viewModel: spacesViewModel,
+                                matterViewModel: matterViewModel,
+                                timelineViewModel: viewModel,
+                                noteParseViewModel: noteParseViewModel
+                            )
                         } label: {
                             Label("空间", systemImage: "square.stack.3d.up")
                         }

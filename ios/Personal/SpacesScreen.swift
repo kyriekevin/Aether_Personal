@@ -5,13 +5,22 @@ import PersonalCore
 struct SpacesScreen: View {
     @Bindable var viewModel: SpacesViewModel
     let matterViewModel: MatterViewModel?
+    let timelineViewModel: TimelineViewModel?
+    let noteParseViewModel: NoteParseViewModel?
     @State private var isPickerPresented = false
     @State private var revokeCandidate: ImportedSpaceSource?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(viewModel: SpacesViewModel, matterViewModel: MatterViewModel? = nil) {
+    init(
+        viewModel: SpacesViewModel,
+        matterViewModel: MatterViewModel? = nil,
+        timelineViewModel: TimelineViewModel? = nil,
+        noteParseViewModel: NoteParseViewModel? = nil
+    ) {
         self.viewModel = viewModel
         self.matterViewModel = matterViewModel
+        self.timelineViewModel = timelineViewModel
+        self.noteParseViewModel = noteParseViewModel
     }
 
     var body: some View {
@@ -45,6 +54,9 @@ struct SpacesScreen: View {
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("空间")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            _ = matterViewModel?.loadMatters()
+        }
         .navigationDestination(item: $viewModel.navigationTarget) { _ in
             SourceDetailScreen(viewModel: viewModel)
         }
@@ -103,7 +115,11 @@ struct SpacesScreen: View {
 
     private func mattersEntryCard(_ matterViewModel: MatterViewModel) -> some View {
         NavigationLink {
-            MattersListScreen(viewModel: matterViewModel)
+            MattersListScreen(
+                viewModel: matterViewModel,
+                timelineViewModel: timelineViewModel,
+                noteParseViewModel: noteParseViewModel
+            )
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {

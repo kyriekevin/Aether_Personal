@@ -135,7 +135,7 @@ struct PersonalApp: App {
                 // Republish the quick coffee card's local day on foreground.
                 quickCoffeeViewModel.refreshToday()
                 // Re-evaluate due/actionable local matters against the current clock on foreground.
-                matterViewModel.refreshActionableMatters()
+                matterViewModel.loadMatters()
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }

@@ -4,6 +4,7 @@ import SQLite3
 extension SQLiteTimelineStore: MatterStore {
     /// Additive PA-08 tables: opening archives from PA-01..PA-07 creates empty matter tables
     /// without altering existing captures, events, local results, receipts, sources, links, photos or parses.
+    /// `matters.state` + `matters.trigger_at_ms` is the single queried source of truth for due evaluation.
     func createMatterTablesIfNeeded() throws {
         try exec("""
             CREATE TABLE IF NOT EXISTS matters (
@@ -29,18 +30,6 @@ extension SQLiteTimelineStore: MatterStore {
                 ON matters(state, trigger_at_ms, seq);
             CREATE INDEX IF NOT EXISTS idx_matters_source_entry
                 ON matters(source_entry_id);
-
-            CREATE TABLE IF NOT EXISTS matter_scheduled_triggers (
-                id TEXT PRIMARY KEY NOT NULL,
-                matter_id TEXT NOT NULL REFERENCES matters(id),
-                trigger_at_ms INTEGER NOT NULL,
-                status TEXT NOT NULL CHECK (status IN ('scheduled', 'cancelled')),
-                created_at_ms INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_matter_triggers_status_time
-                ON matter_scheduled_triggers(status, trigger_at_ms);
-            CREATE INDEX IF NOT EXISTS idx_matter_triggers_matter
-                ON matter_scheduled_triggers(matter_id, status);
 
             CREATE TABLE IF NOT EXISTS matter_history (
                 id TEXT PRIMARY KEY NOT NULL,
@@ -81,11 +70,12 @@ extension SQLiteTimelineStore: MatterStore {
 
             let now = clock.now()
             let nowMs = Self.toEpochMs(now)
-            let tz = EventTimeZone(timeZone: clock.currentTimeZone(), at: now)
-            let trimmedNext = nextStep?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let finalNextStep = (trimmedNext?.isEmpty == false) ? trimmedNext! : promiseText
-            let resolvedTrigger = triggerAt ?? MatterTimeHelper.defaultTonightTrigger(from: now, in: tz.resolved)
+            let currentTZ = clock.currentTimeZone()
+            let nowTz = EventTimeZone(timeZone: currentTZ, at: now)
+            let finalNextStep = Self.nonEmptyTrimmed(nextStep) ?? promiseText
+            let resolvedTrigger = triggerAt ?? MatterTimeHelper.defaultTonightTrigger(from: now, in: nowTz.resolved)
             let triggerMs = Self.toEpochMs(resolvedTrigger)
+            let triggerTz = EventTimeZone(timeZone: currentTZ, at: resolvedTrigger)
             let matterId = UUID()
             let nextSeq = try nextSequenceLocked(table: "matters") { .diskWriteFailed($0) }
 
@@ -106,24 +96,23 @@ extension SQLiteTimelineStore: MatterStore {
                 sqlite3_bind_text(stmt, 6, finalNextStep, -1, sqliteTransient)
                 sqlite3_bind_text(stmt, 7, MatterState.pending.rawValue, -1, sqliteTransient)
                 sqlite3_bind_int64(stmt, 8, triggerMs)
-                sqlite3_bind_text(stmt, 9, tz.identifier, -1, sqliteTransient)
-                sqlite3_bind_int64(stmt, 10, Int64(tz.utcOffsetSeconds))
+                sqlite3_bind_text(stmt, 9, triggerTz.identifier, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 10, Int64(triggerTz.utcOffsetSeconds))
                 sqlite3_bind_int64(stmt, 11, nextSeq)
                 sqlite3_bind_int64(stmt, 12, nowMs)
                 sqlite3_bind_int64(stmt, 13, nowMs)
             }
 
-            try scheduleTriggerLocked(matterId: matterId, triggerAtMs: triggerMs, nowMs: nowMs)
             try appendMatterHistoryLocked(
                 matterId: matterId,
                 kind: .promoted,
                 fromState: nil,
                 toState: .pending,
-                detail: "计划 \(tz.format(resolvedTrigger, pattern: "yyyy-MM-dd HH:mm")) 到时可处理",
+                detail: "计划 \(triggerTz.format(resolvedTrigger, pattern: MatterTimeHelper.dateTimeFormatPattern)) 到时可处理",
                 triggerAtMs: triggerMs,
                 waitingOn: nil,
                 occurredAtMs: nowMs,
-                timeZone: tz
+                timeZone: nowTz
             )
 
             if faultInjector.consumeFailureIfArmed() {
@@ -142,34 +131,22 @@ extension SQLiteTimelineStore: MatterStore {
         triggerAt: Date,
         nextStep: String? = nil
     ) throws -> Matter {
-        let trimmedTarget = waitingOn.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTarget.isEmpty else {
+        guard let trimmedTarget = Self.nonEmptyTrimmed(waitingOn) else {
             throw TimelineStoreError.invalidMatter("请填写等待对象")
         }
 
-        lock.lock()
-        defer { lock.unlock() }
-        return try withTransaction {
-            guard let existing = try matterLocked(id: guardToken.id) else {
-                throw TimelineStoreError.matterNotFound
-            }
-            guard existing.revision == guardToken.expectedRevision else {
-                throw TimelineStoreError.staleMatterRevision
-            }
-            guard existing.state.canTransition(to: .waitingForReply) else {
-                throw TimelineStoreError.illegalMatterTransition("当前状态不能设置为等回复，请先手动重新打开")
-            }
-
-            let now = clock.now()
+        return try performGuardedMatterTransition(
+            guardToken,
+            to: .waitingForReply,
+            illegalTransitionMessage: "当前状态不能设置为等回复，请先手动重新打开"
+        ) { existing, now, nowMs, nowTz in
             guard triggerAt > now else {
                 throw TimelineStoreError.invalidMatter("最迟约定时间必须晚于当前时间")
             }
 
-            let nowMs = Self.toEpochMs(now)
             let triggerMs = Self.toEpochMs(triggerAt)
-            let tz = EventTimeZone(timeZone: clock.currentTimeZone(), at: triggerAt)
-            let trimmedNext = nextStep?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let finalNextStep = (trimmedNext?.isEmpty == false) ? trimmedNext! : existing.nextStep
+            let triggerTz = EventTimeZone(timeZone: clock.currentTimeZone(), at: triggerAt)
+            let finalNextStep = Self.nonEmptyTrimmed(nextStep) ?? existing.nextStep
 
             try runStatement(
                 """
@@ -183,34 +160,24 @@ extension SQLiteTimelineStore: MatterStore {
                 sqlite3_bind_text(stmt, 1, MatterState.waitingForReply.rawValue, -1, sqliteTransient)
                 sqlite3_bind_text(stmt, 2, finalNextStep, -1, sqliteTransient)
                 sqlite3_bind_int64(stmt, 3, triggerMs)
-                sqlite3_bind_text(stmt, 4, tz.identifier, -1, sqliteTransient)
-                sqlite3_bind_int64(stmt, 5, Int64(tz.utcOffsetSeconds))
+                sqlite3_bind_text(stmt, 4, triggerTz.identifier, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 5, Int64(triggerTz.utcOffsetSeconds))
                 sqlite3_bind_text(stmt, 6, trimmedTarget, -1, sqliteTransient)
                 sqlite3_bind_int64(stmt, 7, nowMs)
                 sqlite3_bind_text(stmt, 8, existing.id.uuidString, -1, sqliteTransient)
             }
 
-            try cancelScheduledTriggersLocked(matterId: existing.id)
-            try scheduleTriggerLocked(matterId: existing.id, triggerAtMs: triggerMs, nowMs: nowMs)
             try appendMatterHistoryLocked(
                 matterId: existing.id,
                 kind: .waitingSet,
                 fromState: existing.state,
                 toState: .waitingForReply,
-                detail: "等待「\(trimmedTarget)」回复，最迟 \(tz.format(triggerAt, pattern: "yyyy-MM-dd HH:mm"))",
+                detail: "等待「\(trimmedTarget)」回复，最迟 \(triggerTz.format(triggerAt, pattern: MatterTimeHelper.dateTimeFormatPattern))",
                 triggerAtMs: triggerMs,
                 waitingOn: trimmedTarget,
                 occurredAtMs: nowMs,
-                timeZone: tz
+                timeZone: nowTz
             )
-
-            if faultInjector.consumeFailureIfArmed() {
-                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
-            }
-            guard let updated = try matterLocked(id: existing.id) else {
-                throw TimelineStoreError.storageUnavailable("Corrupt matter row")
-            }
-            return updated
         }
     }
 
@@ -219,29 +186,18 @@ extension SQLiteTimelineStore: MatterStore {
         until triggerAt: Date,
         nextStep: String? = nil
     ) throws -> Matter {
-        lock.lock()
-        defer { lock.unlock() }
-        return try withTransaction {
-            guard let existing = try matterLocked(id: guardToken.id) else {
-                throw TimelineStoreError.matterNotFound
-            }
-            guard existing.revision == guardToken.expectedRevision else {
-                throw TimelineStoreError.staleMatterRevision
-            }
-            guard existing.state.canTransition(to: .snoozed) else {
-                throw TimelineStoreError.illegalMatterTransition("当前状态不能稍后处理，请先手动重新打开")
-            }
-
-            let now = clock.now()
+        try performGuardedMatterTransition(
+            guardToken,
+            to: .snoozed,
+            illegalTransitionMessage: "当前状态不能稍后处理，请先手动重新打开"
+        ) { existing, now, nowMs, nowTz in
             guard triggerAt > now else {
                 throw TimelineStoreError.invalidMatter("稍后时间必须晚于当前时间")
             }
 
-            let nowMs = Self.toEpochMs(now)
             let triggerMs = Self.toEpochMs(triggerAt)
-            let tz = EventTimeZone(timeZone: clock.currentTimeZone(), at: triggerAt)
-            let trimmedNext = nextStep?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let finalNextStep = (trimmedNext?.isEmpty == false) ? trimmedNext! : existing.nextStep
+            let triggerTz = EventTimeZone(timeZone: clock.currentTimeZone(), at: triggerAt)
+            let finalNextStep = Self.nonEmptyTrimmed(nextStep) ?? existing.nextStep
 
             try runStatement(
                 """
@@ -255,56 +211,33 @@ extension SQLiteTimelineStore: MatterStore {
                 sqlite3_bind_text(stmt, 1, MatterState.snoozed.rawValue, -1, sqliteTransient)
                 sqlite3_bind_text(stmt, 2, finalNextStep, -1, sqliteTransient)
                 sqlite3_bind_int64(stmt, 3, triggerMs)
-                sqlite3_bind_text(stmt, 4, tz.identifier, -1, sqliteTransient)
-                sqlite3_bind_int64(stmt, 5, Int64(tz.utcOffsetSeconds))
+                sqlite3_bind_text(stmt, 4, triggerTz.identifier, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 5, Int64(triggerTz.utcOffsetSeconds))
                 sqlite3_bind_int64(stmt, 6, nowMs)
                 sqlite3_bind_text(stmt, 7, existing.id.uuidString, -1, sqliteTransient)
             }
 
-            try cancelScheduledTriggersLocked(matterId: existing.id)
-            try scheduleTriggerLocked(matterId: existing.id, triggerAtMs: triggerMs, nowMs: nowMs)
             try appendMatterHistoryLocked(
                 matterId: existing.id,
                 kind: .snoozed,
                 fromState: existing.state,
                 toState: .snoozed,
-                detail: "延后至 \(tz.format(triggerAt, pattern: "yyyy-MM-dd HH:mm")) 再处理",
+                detail: "延后至 \(triggerTz.format(triggerAt, pattern: MatterTimeHelper.dateTimeFormatPattern)) 再处理",
                 triggerAtMs: triggerMs,
                 waitingOn: nil,
                 occurredAtMs: nowMs,
-                timeZone: tz
+                timeZone: nowTz
             )
-
-            if faultInjector.consumeFailureIfArmed() {
-                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
-            }
-            guard let updated = try matterLocked(id: existing.id) else {
-                throw TimelineStoreError.storageUnavailable("Corrupt matter row")
-            }
-            return updated
         }
     }
 
     public func completeMatter(_ guardToken: MatterGuard, note: String? = nil) throws -> Matter {
-        lock.lock()
-        defer { lock.unlock() }
-        return try withTransaction {
-            guard let existing = try matterLocked(id: guardToken.id) else {
-                throw TimelineStoreError.matterNotFound
-            }
-            guard existing.revision == guardToken.expectedRevision else {
-                throw TimelineStoreError.staleMatterRevision
-            }
-            guard existing.state.canTransition(to: .done) else {
-                throw TimelineStoreError.illegalMatterTransition("当前状态不能标记完成")
-            }
-
-            let now = clock.now()
-            let nowMs = Self.toEpochMs(now)
-            let tz = EventTimeZone(timeZone: clock.currentTimeZone(), at: now)
-            let trimmedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let reason = (trimmedNote?.isEmpty == false) ? trimmedNote : nil
-
+        let reason = Self.nonEmptyTrimmed(note)
+        return try performGuardedMatterTransition(
+            guardToken,
+            to: .done,
+            illegalTransitionMessage: "当前状态不能标记完成"
+        ) { existing, _, nowMs, nowTz in
             try runStatement(
                 """
                 UPDATE matters
@@ -323,7 +256,6 @@ extension SQLiteTimelineStore: MatterStore {
                 sqlite3_bind_text(stmt, 4, existing.id.uuidString, -1, sqliteTransient)
             }
 
-            try cancelScheduledTriggersLocked(matterId: existing.id)
             try appendMatterHistoryLocked(
                 matterId: existing.id,
                 kind: .completed,
@@ -333,42 +265,21 @@ extension SQLiteTimelineStore: MatterStore {
                 triggerAtMs: nil,
                 waitingOn: nil,
                 occurredAtMs: nowMs,
-                timeZone: tz
+                timeZone: nowTz
             )
-
-            if faultInjector.consumeFailureIfArmed() {
-                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
-            }
-            guard let updated = try matterLocked(id: existing.id) else {
-                throw TimelineStoreError.storageUnavailable("Corrupt matter row")
-            }
-            return updated
         }
     }
 
     public func abandonMatter(_ guardToken: MatterGuard, reason: String) throws -> Matter {
-        let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedReason.isEmpty else {
+        guard let trimmedReason = Self.nonEmptyTrimmed(reason) else {
             throw TimelineStoreError.invalidMatter("请填写放弃原因")
         }
 
-        lock.lock()
-        defer { lock.unlock() }
-        return try withTransaction {
-            guard let existing = try matterLocked(id: guardToken.id) else {
-                throw TimelineStoreError.matterNotFound
-            }
-            guard existing.revision == guardToken.expectedRevision else {
-                throw TimelineStoreError.staleMatterRevision
-            }
-            guard existing.state.canTransition(to: .abandoned) else {
-                throw TimelineStoreError.illegalMatterTransition("当前状态不能放弃")
-            }
-
-            let now = clock.now()
-            let nowMs = Self.toEpochMs(now)
-            let tz = EventTimeZone(timeZone: clock.currentTimeZone(), at: now)
-
+        return try performGuardedMatterTransition(
+            guardToken,
+            to: .abandoned,
+            illegalTransitionMessage: "当前状态不能放弃"
+        ) { existing, _, nowMs, nowTz in
             try runStatement(
                 """
                 UPDATE matters
@@ -383,7 +294,6 @@ extension SQLiteTimelineStore: MatterStore {
                 sqlite3_bind_text(stmt, 4, existing.id.uuidString, -1, sqliteTransient)
             }
 
-            try cancelScheduledTriggersLocked(matterId: existing.id)
             try appendMatterHistoryLocked(
                 matterId: existing.id,
                 kind: .abandoned,
@@ -393,16 +303,8 @@ extension SQLiteTimelineStore: MatterStore {
                 triggerAtMs: nil,
                 waitingOn: nil,
                 occurredAtMs: nowMs,
-                timeZone: tz
+                timeZone: nowTz
             )
-
-            if faultInjector.consumeFailureIfArmed() {
-                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
-            }
-            guard let updated = try matterLocked(id: existing.id) else {
-                throw TimelineStoreError.storageUnavailable("Corrupt matter row")
-            }
-            return updated
         }
     }
 
@@ -411,29 +313,20 @@ extension SQLiteTimelineStore: MatterStore {
         nextStep: String? = nil,
         triggerAt: Date? = nil
     ) throws -> Matter {
-        lock.lock()
-        defer { lock.unlock() }
-        return try withTransaction {
-            guard let existing = try matterLocked(id: guardToken.id) else {
-                throw TimelineStoreError.matterNotFound
-            }
-            guard existing.revision == guardToken.expectedRevision else {
-                throw TimelineStoreError.staleMatterRevision
-            }
-            guard existing.state.canTransition(to: .pending, viaReopen: true) else {
-                throw TimelineStoreError.illegalMatterTransition("只有已完成或已放弃的事项可以重新打开")
-            }
+        try performGuardedMatterTransition(
+            guardToken,
+            to: .pending,
+            viaReopen: true,
+            illegalTransitionMessage: "只有已完成或已放弃的事项可以重新打开"
+        ) { existing, now, nowMs, nowTz in
             if let source = try localResultLocked(id: existing.sourceLocalResultId), source.state != .confirmed {
                 throw TimelineStoreError.illegalMatterTransition("原承诺已撤回，不能重新打开事项")
             }
 
-            let now = clock.now()
-            let nowMs = Self.toEpochMs(now)
             let resolvedTrigger = triggerAt ?? now
             let triggerMs = Self.toEpochMs(resolvedTrigger)
-            let tz = EventTimeZone(timeZone: clock.currentTimeZone(), at: resolvedTrigger)
-            let trimmedNext = nextStep?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let finalNextStep = (trimmedNext?.isEmpty == false) ? trimmedNext! : existing.nextStep
+            let triggerTz = EventTimeZone(timeZone: clock.currentTimeZone(), at: resolvedTrigger)
+            let finalNextStep = Self.nonEmptyTrimmed(nextStep) ?? existing.nextStep
 
             try runStatement(
                 """
@@ -447,38 +340,28 @@ extension SQLiteTimelineStore: MatterStore {
                 sqlite3_bind_text(stmt, 1, MatterState.pending.rawValue, -1, sqliteTransient)
                 sqlite3_bind_text(stmt, 2, finalNextStep, -1, sqliteTransient)
                 sqlite3_bind_int64(stmt, 3, triggerMs)
-                sqlite3_bind_text(stmt, 4, tz.identifier, -1, sqliteTransient)
-                sqlite3_bind_int64(stmt, 5, Int64(tz.utcOffsetSeconds))
+                sqlite3_bind_text(stmt, 4, triggerTz.identifier, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 5, Int64(triggerTz.utcOffsetSeconds))
                 sqlite3_bind_int64(stmt, 6, nowMs)
                 sqlite3_bind_text(stmt, 7, existing.id.uuidString, -1, sqliteTransient)
             }
 
-            try cancelScheduledTriggersLocked(matterId: existing.id)
-            try scheduleTriggerLocked(matterId: existing.id, triggerAtMs: triggerMs, nowMs: nowMs)
             try appendMatterHistoryLocked(
                 matterId: existing.id,
                 kind: .reopened,
                 fromState: existing.state,
                 toState: .pending,
-                detail: "手动重新打开，计划 \(tz.format(resolvedTrigger, pattern: "yyyy-MM-dd HH:mm")) 处理",
+                detail: "手动重新打开，计划 \(triggerTz.format(resolvedTrigger, pattern: MatterTimeHelper.dateTimeFormatPattern)) 处理",
                 triggerAtMs: triggerMs,
                 waitingOn: nil,
                 occurredAtMs: nowMs,
-                timeZone: tz
+                timeZone: nowTz
             )
-
-            if faultInjector.consumeFailureIfArmed() {
-                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
-            }
-            guard let updated = try matterLocked(id: existing.id) else {
-                throw TimelineStoreError.storageUnavailable("Corrupt matter row")
-            }
-            return updated
         }
     }
 
     /// Called atomically inside `undoLocalResult` when a confirmed `.promise` is undone.
-    /// Non-terminal linked matters transition to `.paused` with clear explanation and cancelled triggers;
+    /// Non-terminal linked matters transition to `.paused` with clear explanation and cleared trigger;
     /// already terminal (`done` / `abandoned`) matters keep their closed state.
     func pauseLinkedMatterForUndoneSourceLocked(localResultId: UUID, nowMs: Int64) throws {
         guard let linked = try matterBySourceLocalResultLocked(localResultId: localResultId) else {
@@ -488,7 +371,7 @@ extension SQLiteTimelineStore: MatterStore {
             return
         }
         let now = Self.fromEpochMs(nowMs)
-        let tz = EventTimeZone(timeZone: clock.currentTimeZone(), at: now)
+        let nowTz = EventTimeZone(timeZone: clock.currentTimeZone(), at: now)
         try runStatement(
             """
             UPDATE matters
@@ -502,7 +385,6 @@ extension SQLiteTimelineStore: MatterStore {
             sqlite3_bind_int64(stmt, 3, nowMs)
             sqlite3_bind_text(stmt, 4, linked.id.uuidString, -1, sqliteTransient)
         }
-        try cancelScheduledTriggersLocked(matterId: linked.id)
         try appendMatterHistoryLocked(
             matterId: linked.id,
             kind: .sourceUndonePaused,
@@ -512,7 +394,7 @@ extension SQLiteTimelineStore: MatterStore {
             triggerAtMs: nil,
             waitingOn: nil,
             occurredAtMs: nowMs,
-            timeZone: tz
+            timeZone: nowTz
         )
     }
 
@@ -560,25 +442,44 @@ extension SQLiteTimelineStore: MatterStore {
 
     // MARK: - Internal helpers
 
-    func cancelScheduledTriggersLocked(matterId: UUID) throws {
-        try runStatement(
-            "UPDATE matter_scheduled_triggers SET status = 'cancelled' WHERE matter_id = ? AND status = 'scheduled';"
-        ) { stmt in
-            sqlite3_bind_text(stmt, 1, matterId.uuidString, -1, sqliteTransient)
+    private static func nonEmptyTrimmed(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
         }
+        return trimmed
     }
 
-    func scheduleTriggerLocked(matterId: UUID, triggerAtMs: Int64, nowMs: Int64) throws {
-        try runStatement(
-            """
-            INSERT INTO matter_scheduled_triggers (id, matter_id, trigger_at_ms, status, created_at_ms)
-            VALUES (?, ?, ?, 'scheduled', ?);
-            """
-        ) { stmt in
-            sqlite3_bind_text(stmt, 1, UUID().uuidString, -1, sqliteTransient)
-            sqlite3_bind_text(stmt, 2, matterId.uuidString, -1, sqliteTransient)
-            sqlite3_bind_int64(stmt, 3, triggerAtMs)
-            sqlite3_bind_int64(stmt, 4, nowMs)
+    private func performGuardedMatterTransition(
+        _ guardToken: MatterGuard,
+        to targetState: MatterState,
+        viaReopen: Bool = false,
+        illegalTransitionMessage: String,
+        apply: (_ existing: Matter, _ now: Date, _ nowMs: Int64, _ nowTz: EventTimeZone) throws -> Void
+    ) throws -> Matter {
+        lock.lock()
+        defer { lock.unlock() }
+        return try withTransaction {
+            guard let existing = try matterLocked(id: guardToken.id) else {
+                throw TimelineStoreError.matterNotFound
+            }
+            guard existing.revision == guardToken.expectedRevision else {
+                throw TimelineStoreError.staleMatterRevision
+            }
+            guard existing.state.canTransition(to: targetState, viaReopen: viaReopen) else {
+                throw TimelineStoreError.illegalMatterTransition(illegalTransitionMessage)
+            }
+            let now = clock.now()
+            let nowMs = Self.toEpochMs(now)
+            let nowTz = EventTimeZone(timeZone: clock.currentTimeZone(), at: now)
+            try apply(existing, now, nowMs, nowTz)
+
+            if faultInjector.consumeFailureIfArmed() {
+                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+            }
+            guard let updated = try matterLocked(id: existing.id) else {
+                throw TimelineStoreError.storageUnavailable("Corrupt matter row")
+            }
+            return updated
         }
     }
 

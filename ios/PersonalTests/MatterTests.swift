@@ -208,10 +208,16 @@ final class MatterTests: XCTestCase {
     func testAC2_WaitThreeToFiveDaysAndSnoozeAcrossColdRestart() throws {
         let storeURL = tempDir.appendingPathComponent("ac2.sqlite")
         let saturdayNoon = try makeDate(2026, 12, 26, 12, 34)
-        let deadline3Days = MatterTimeHelper.waitingDeadline(from: saturdayNoon, days: 3, in: shanghaiTZ) // 12-29 12:34
+        let expectedDeadline3Days = try makeDate(2026, 12, 29, 12, 34)
+        let deadline3Days = MatterTimeHelper.waitingDeadline(from: saturdayNoon, days: 3, in: shanghaiTZ)
+        XCTAssertEqual(deadline3Days, expectedDeadline3Days)
+        XCTAssertEqual(
+            MatterTimeHelper.tomorrowMorning(from: saturdayNoon, in: shanghaiTZ),
+            try makeDate(2026, 12, 27, 9, 0)
+        )
         let day2 = try makeDate(2026, 12, 28, 18, 0)
-        let oneSecondBeforeDeadline = deadline3Days.addingTimeInterval(-1)
-        let afterDeadline = deadline3Days.addingTimeInterval(60) // 12-29 12:35
+        let oneSecondBeforeDeadline = try makeDate(2026, 12, 29, 12, 33, 59)
+        let afterDeadline = try makeDate(2026, 12, 29, 12, 35, 0)
         let snoozeUntil = try makeDate(2026, 12, 30, 9, 0)
         let beforeSnoozeRestart = try makeDate(2026, 12, 29, 22, 0)
         let afterSnooze = try makeDate(2026, 12, 30, 9, 0)
@@ -271,14 +277,16 @@ final class MatterTests: XCTestCase {
         XCTAssertEqual(actionableAfterSnooze.map(\.id), [snoozed.id])
 
         // 5-day waiting boundary also works cleanly.
+        let expectedDeadline5Days = try makeDate(2027, 1, 4, 9, 0)
         let deadline5Days = MatterTimeHelper.waitingDeadline(from: afterSnooze, days: 5, in: shanghaiTZ)
+        XCTAssertEqual(deadline5Days, expectedDeadline5Days)
         let waiting5 = try restartedDue.setMatterWaiting(
             MatterGuard(persistedSnoozed),
             waitingOn: "修图师",
             triggerAt: deadline5Days
         )
-        XCTAssertTrue(try restartedDue.fetchActionableMatters(at: deadline5Days.addingTimeInterval(-60)).isEmpty)
-        XCTAssertEqual(try restartedDue.fetchActionableMatters(at: deadline5Days).map(\.id), [waiting5.id])
+        XCTAssertTrue(try restartedDue.fetchActionableMatters(at: try makeDate(2027, 1, 4, 8, 59)).isEmpty)
+        XCTAssertEqual(try restartedDue.fetchActionableMatters(at: expectedDeadline5Days).map(\.id), [waiting5.id])
     }
 
     // AC3: Abandon cancels old triggers permanently; explicit reopen required; illegal transitions rejected;
@@ -382,7 +390,7 @@ final class MatterTests: XCTestCase {
         XCTAssertEqual(undone2.state, .undone)
         let paused2 = try XCTUnwrap(store.fetchMatter(id: promoted2.matter.id))
         XCTAssertEqual(paused2.state, .paused)
-        XCTAssertEqual(paused2.pausedReason, Matter.sourceUndonePausedMessage)
+        XCTAssertEqual(paused2.pausedReason, "原承诺已撤回，事项已暂停")
         XCTAssertNil(paused2.triggerAt)
         XCTAssertTrue(try store.fetchActionableMatters(at: pastTrigger.addingTimeInterval(3600)).isEmpty)
 
@@ -391,7 +399,7 @@ final class MatterTests: XCTestCase {
         let restarted = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
         let history2 = try restarted.fetchMatterHistory(matterId: paused2.id)
         XCTAssertEqual(history2.map(\.kind), [.promoted, .sourceUndonePaused])
-        XCTAssertEqual(history2.last?.detail, Matter.sourceUndonePausedMessage)
+        XCTAssertEqual(history2.last?.detail, "原承诺已撤回，事项已暂停")
     }
 
     // Free-exploration counterexample:
@@ -432,13 +440,15 @@ final class MatterTests: XCTestCase {
 
         // Wait 4 days in Tokyo timezone -> snooze -> abandon -> reopen -> complete across restarts.
         let waitDeadline = MatterTimeHelper.waitingDeadline(from: tokyoExactDue, days: 4, in: tokyoTZ)
+        XCTAssertEqual(waitDeadline, try makeDate(2026, 12, 31, 13, 0, in: tokyoTZ))
         let mWaiting = try store.setMatterWaiting(MatterGuard(promoted.matter), waitingOn: "财务", triggerAt: waitDeadline)
         XCTAssertEqual(mWaiting.timeZone.identifier, "Asia/Tokyo")
 
-        let afterWait = waitDeadline.addingTimeInterval(120)
+        let afterWait = try makeDate(2026, 12, 31, 13, 2, in: tokyoTZ)
         clock.set(afterWait, timeZone: tokyoTZ)
         store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
         let snoozeTarget = MatterTimeHelper.snoozeHours(from: afterWait, hours: 2)
+        XCTAssertEqual(snoozeTarget, try makeDate(2026, 12, 31, 15, 2, in: tokyoTZ))
         let mSnoozed = try store.snoozeMatter(MatterGuard(mWaiting), until: snoozeTarget)
 
         let mAbandoned = try store.abandonMatter(MatterGuard(mSnoozed), reason: "行程改期")
@@ -486,7 +496,7 @@ final class MatterTests: XCTestCase {
 
         // Advance clock past tonight 20:00 -> both become actionable.
         clock.set(evening)
-        XCTAssertTrue(vm.refreshActionableMatters())
+        XCTAssertTrue(vm.loadMatters())
         XCTAssertEqual(vm.actionableCount, 2)
         XCTAssertEqual(vm.upcomingMatters.count, 0)
 
@@ -498,9 +508,133 @@ final class MatterTests: XCTestCase {
 
         // Wait p2 -> actionableCount drops to 0, upcomingMatters becomes 1.
         let waitUntil = MatterTimeHelper.waitingDeadline(from: evening, days: 3, in: shanghaiTZ)
+        XCTAssertEqual(waitUntil, try makeDate(2026, 12, 29, 20, 5))
         XCTAssertNotNil(vm.setWaiting(matterId: r2.matter.id, waitingOn: "快递员", triggerAt: waitUntil))
         XCTAssertEqual(vm.actionableCount, 0)
         XCTAssertEqual(vm.upcomingMatters.map(\.id), [r2.matter.id])
+    }
+
+    // Reopening at/after 20:00 with deferred trigger MUST schedule tomorrow 09:00 and MUST NOT
+    // surface immediately in actionableMatters(at:).
+    @MainActor
+    func testDeferredReopenAtOrAfterEightPMNeverAppearsImmediately() throws {
+        let storeURL = tempDir.appendingPathComponent("deferred-reopen.sqlite")
+        let noon = try makeDate(2026, 12, 26, 12, 34)
+        let atEightPM = try makeDate(2026, 12, 26, 20, 0)
+        let atNinePM = try makeDate(2026, 12, 26, 21, 0)
+        let tomorrowNineAM = try makeDate(2026, 12, 27, 9, 0)
+
+        XCTAssertEqual(
+            MatterTimeHelper.nextDeferredTrigger(from: noon, in: shanghaiTZ),
+            atEightPM
+        )
+        XCTAssertEqual(
+            MatterTimeHelper.nextDeferredTrigger(from: atEightPM, in: shanghaiTZ),
+            tomorrowNineAM
+        )
+        XCTAssertEqual(
+            MatterTimeHelper.nextDeferredTrigger(from: atNinePM, in: shanghaiTZ),
+            tomorrowNineAM
+        )
+
+        let clock = MatterTestClock(date: noon, timeZone: shanghaiTZ)
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let (_, promise) = try seedConfirmedPromise(in: store, requestPrefix: "deferred-reopen")
+        let promoted = try store.promotePromise(localResultId: promise.id)
+        let completed = try store.completeMatter(MatterGuard(promoted.matter), note: "先完成了")
+
+        // Reopen at 21:00 with deferred trigger (OFF toggle path).
+        clock.set(atNinePM)
+        let deferredTrigger = MatterTimeHelper.nextDeferredTrigger(from: atNinePM, in: shanghaiTZ)
+        XCTAssertEqual(deferredTrigger, tomorrowNineAM)
+
+        let vm = MatterViewModel(store: store, clock: clock)
+        XCTAssertTrue(vm.loadMatters())
+        let reopened = try XCTUnwrap(vm.reopen(matterId: completed.id, nextStep: "明早补发高清图", triggerAt: deferredTrigger))
+        XCTAssertEqual(reopened.state, .pending)
+        XCTAssertEqual(reopened.triggerAt, tomorrowNineAM)
+
+        // At 21:00: MUST NOT appear immediately in actionableMatters!
+        XCTAssertTrue(try store.fetchActionableMatters(at: atNinePM).isEmpty)
+        XCTAssertTrue(vm.actionableMatters.isEmpty)
+        XCTAssertEqual(vm.upcomingMatters.map(\.id), [reopened.id])
+
+        // At 08:59 next morning: still quiet. At 09:00: surfaces ONCE.
+        let oneMinBefore = try makeDate(2026, 12, 27, 8, 59)
+        XCTAssertTrue(try store.fetchActionableMatters(at: oneMinBefore).isEmpty)
+        clock.set(tomorrowNineAM)
+        XCTAssertTrue(vm.loadMatters())
+        XCTAssertEqual(vm.actionableMatters.map(\.id), [reopened.id])
+    }
+
+    // DST boundary: history events MUST record the UTC offset at `now`, while the matter's trigger
+    // timezone records the UTC offset at `triggerAt`.
+    func testHistoryEventUTCOffsetMatchesOccurredTimeAcrossDST() throws {
+        let storeURL = tempDir.appendingPathComponent("dst-offset.sqlite")
+        let laTZ = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        // Spring forward in America/Los_Angeles occurs on 2026-03-08 02:00 PST (-28800) -> 03:00 PDT (-25200).
+        let beforeDSTNoon = try makeDate(2026, 3, 6, 12, 0, in: laTZ)      // PST (-28800)
+        let afterDSTNoon = try makeDate(2026, 3, 10, 12, 0, in: laTZ)      // PDT (-25200)
+        let beforeDSTOneAM = try makeDate(2026, 3, 8, 1, 0, in: laTZ)      // PST (-28800)
+        let afterDSTFourAM = try makeDate(2026, 3, 8, 4, 0, in: laTZ)      // PDT (-25200)
+        let beforeDSTTwoPM = try makeDate(2026, 3, 6, 14, 0, in: laTZ)     // PST (-28800)
+        let afterDSTNineAM = try makeDate(2026, 3, 10, 9, 0, in: laTZ)     // PDT (-25200)
+
+        let clock = MatterTestClock(date: beforeDSTNoon, timeZone: laTZ)
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let (_, promise) = try seedConfirmedPromise(in: store, requestPrefix: "dst-test")
+        let promoted = try store.promotePromise(localResultId: promise.id)
+
+        // 1) setMatterWaiting across DST: now is PST (-28800), triggerAt is PDT (-25200).
+        let waiting = try store.setMatterWaiting(
+            MatterGuard(promoted.matter),
+            waitingOn: "朋友",
+            triggerAt: afterDSTNoon
+        )
+        XCTAssertEqual(waiting.timeZone.identifier, "America/Los_Angeles")
+        XCTAssertEqual(waiting.timeZone.utcOffsetSeconds, -25_200)
+
+        // 2) snoozeMatter across DST: now is 2026-03-08 01:00 PST (-28800), triggerAt is 04:00 PDT (-25200).
+        clock.set(beforeDSTOneAM)
+        let snoozed = try store.snoozeMatter(MatterGuard(waiting), until: afterDSTFourAM)
+        XCTAssertEqual(snoozed.timeZone.utcOffsetSeconds, -25_200)
+
+        // 3) complete & reopenMatter across DST: reopen at PST (-28800) with trigger in PDT (-25200).
+        clock.set(beforeDSTTwoPM)
+        let completed = try store.completeMatter(MatterGuard(snoozed), note: "临时关闭")
+        let reopened = try store.reopenMatter(
+            MatterGuard(completed),
+            nextStep: "跨夏令时继续跟进",
+            triggerAt: afterDSTNineAM
+        )
+        XCTAssertEqual(reopened.timeZone.utcOffsetSeconds, -25_200)
+
+        let history = try store.fetchMatterHistory(matterId: reopened.id)
+        let waitingEvent = try XCTUnwrap(history.first { $0.kind == .waitingSet })
+        let snoozedEvent = try XCTUnwrap(history.first { $0.kind == .snoozed })
+        let reopenedEvent = try XCTUnwrap(history.first { $0.kind == .reopened })
+        XCTAssertEqual(waitingEvent.timeZone.utcOffsetSeconds, -28_800)
+        XCTAssertEqual(snoozedEvent.timeZone.utcOffsetSeconds, -28_800)
+        XCTAssertEqual(reopenedEvent.timeZone.utcOffsetSeconds, -28_800)
+
+        // Verify dead matter_scheduled_triggers table is not created.
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(storeURL.path, &db), SQLITE_OK)
+        defer { if let db { sqlite3_close(db) } }
+        var stmt: OpaquePointer?
+        XCTAssertEqual(
+            sqlite3_prepare_v2(
+                db,
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'matter_scheduled_triggers';",
+                -1,
+                &stmt,
+                nil
+            ),
+            SQLITE_OK
+        )
+        defer { sqlite3_finalize(stmt) }
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_int64(stmt, 0), 0)
     }
 
     // Legacy archive additive migration: pre-PA-08 SQLite archive upgrades cleanly without losing data.
