@@ -10,6 +10,12 @@ public enum BridgeErrorCode: String, Sendable, Codable {
     case incompatibleVersion = "incompatible_version"
     case notFound = "not_found"
     case backendError = "backend_error"
+    case previewConflict = "preview_conflict"
+    case fieldNotWritable = "field_not_writable"
+    case confirmationRequired = "confirmation_required"
+    case writeOutcomeUnknown = "write_outcome_unknown"
+    case compensationConflict = "compensation_conflict"
+    case exclusiveCopyRequired = "exclusive_copy_required"
 
     public var exitCode: Int32 {
         switch self {
@@ -22,6 +28,12 @@ public enum BridgeErrorCode: String, Sendable, Codable {
         case .incompatibleVersion: return 15
         case .notFound: return 16
         case .backendError: return 17
+        case .previewConflict: return 18
+        case .fieldNotWritable: return 19
+        case .confirmationRequired: return 20
+        case .writeOutcomeUnknown: return 21
+        case .compensationConflict: return 22
+        case .exclusiveCopyRequired: return 23
         }
     }
 }
