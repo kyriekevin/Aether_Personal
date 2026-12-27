@@ -218,6 +218,17 @@ public final class TimelineViewModel {
         localResultsByEntry[entryId] ?? []
     }
 
+    /// All local results across entries, flattened once for day-level summaries such as quick coffee.
+    public var allLocalResults: [LocalResult] {
+        localResultsByEntry.values.flatMap { $0 }
+    }
+
+    /// Shared per-day quick coffee snapshot (count, dose summary, detail rows) computed from this
+    /// view model's entries/local results and the given logs.
+    public func quickCoffeeSnapshot(on day: EventCalendarDay, logs: [QuickCoffeeLog]) -> QuickCoffeeSnapshot {
+        QuickCoffeeSummary.snapshot(on: day, logs: logs, entries: entries, localResults: allLocalResults)
+    }
+
     public func latestLocalReceipt(for entryId: UUID) -> LocalConfirmationReceipt? {
         localReceiptsByEntry[entryId]?.first
     }

@@ -136,7 +136,7 @@ final class PersonalReleasePerfTests: XCTestCase {
                 RunLoop.main.run(until: Date())
                 let elapsed = start.duration(to: continuousClock.now)
 
-                let ms = Self.milliseconds(from: elapsed)
+                let ms = durationMilliseconds(elapsed)
                 warmupMs.append(ms)
                 if receipt == nil
                     || receipt?.entry.receiptStatus != .savedLocally
@@ -163,7 +163,7 @@ final class PersonalReleasePerfTests: XCTestCase {
                 RunLoop.main.run(until: Date())
                 let elapsed = start.duration(to: continuousClock.now)
 
-                let ms = Self.milliseconds(from: elapsed)
+                let ms = durationMilliseconds(elapsed)
                 measuredMs.append(ms)
                 if receipt == nil
                     || receipt?.entry.receiptStatus != .savedLocally
@@ -303,7 +303,7 @@ final class PersonalReleasePerfTests: XCTestCase {
                 CATransaction.flush()
                 RunLoop.main.run(until: Date())
                 let elapsed = start.duration(to: continuousClock.now)
-                let ms = Self.milliseconds(from: elapsed)
+                let ms = durationMilliseconds(elapsed)
 
                 let stateBrowsable = viewModel.preview == nil
                     && viewModel.sources.count == 1
@@ -524,7 +524,7 @@ final class PersonalReleasePerfTests: XCTestCase {
                     window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
                 }
                 let elapsed = start.duration(to: continuousClock.now)
-                let ms = Self.milliseconds(from: elapsed)
+                let ms = durationMilliseconds(elapsed)
 
                 let stateOK = viewModel.selectedDay == target
                     && viewModel.dayEntries.count == perDay
@@ -706,7 +706,7 @@ final class PersonalReleasePerfTests: XCTestCase {
                 let preImage = renderer.image { _ in
                     window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
                 }
-                let preRender = Self.renderedImageFingerprint(
+                let preRender = renderedImageFingerprint(
                     image: preImage,
                     window: window,
                     hostingController: hostingController
@@ -733,10 +733,10 @@ final class PersonalReleasePerfTests: XCTestCase {
                     window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
                 }
                 let elapsed = start.duration(to: continuousClock.now)
-                let ms = Self.milliseconds(from: elapsed)
+                let ms = durationMilliseconds(elapsed)
 
                 let postResults = viewModel.localResults(for: entryId)
-                let postRender = Self.renderedImageFingerprint(
+                let postRender = renderedImageFingerprint(
                     image: renderedImage,
                     window: window,
                     hostingController: hostingController
@@ -822,50 +822,12 @@ final class PersonalReleasePerfTests: XCTestCase {
         #endif
     }
 
-    /// Rendered-UI fingerprint: the mounted hosting controller must be attached to a visible, sized
-    /// window and rendering the real UIWindow to pixels must produce a non-blank image.
-    @MainActor
-    private static func renderedImageFingerprint(
-        image: UIImage,
-        window: UIWindow,
-        hostingController: UIViewController
-    ) -> (ok: Bool, digest: SHA256.Digest?) {
-        guard !window.isHidden,
-              window.rootViewController === hostingController,
-              hostingController.view.window === window,
-              hostingController.view.bounds.width > 0,
-              hostingController.view.bounds.height > 0,
-              !hostingController.view.subviews.isEmpty,
-              let cgImage = image.cgImage,
-              let data = cgImage.dataProvider?.data as Data?,
-              !data.isEmpty else {
-            return (false, nil)
-        }
-        let bytes = [UInt8](data)
-        let isBlank = bytes.allSatisfy { $0 == bytes[0] }
-        let digest = SHA256.hash(data: data)
-        return (isBlank ? false : true, digest)
-    }
-
     @MainActor
     private static func scrollToBottom(in root: UIView) -> Bool {
         guard let scrollView = findVerticalScrollView(in: root) else { return false }
         let maxOffsetY = max(0, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
         scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: maxOffsetY), animated: false)
         return true
-    }
-
-    @MainActor
-    private static func findVerticalScrollView(in view: UIView) -> UIScrollView? {
-        if let scrollView = view as? UIScrollView, scrollView.contentSize.height > scrollView.bounds.height {
-            return scrollView
-        }
-        for subview in view.subviews {
-            if let found = findVerticalScrollView(in: subview) {
-                return found
-            }
-        }
-        return nil
     }
 
     /// AC5 "first screen" proof: the mounted TimelineScreen is attached to a visible, sized window and
@@ -985,8 +947,5 @@ final class PersonalReleasePerfTests: XCTestCase {
         return try JSONSerialization.data(withJSONObject: packageObject, options: [])
     }
 
-    private static func milliseconds(from duration: Duration) -> Double {
-        let components = duration.components
-        return Double(components.seconds) * 1000.0 + Double(components.attoseconds) / 1e15
-    }
+
 }

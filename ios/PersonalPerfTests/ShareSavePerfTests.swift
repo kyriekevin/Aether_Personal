@@ -173,7 +173,7 @@ final class ShareSavePerfTests: XCTestCase {
                     window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
                 }
                 let elapsed = start.duration(to: continuousClock.now)
-                let ms = Self.milliseconds(from: elapsed)
+                let ms = durationMilliseconds(elapsed)
 
                 let savedReceipt: ShareHandoffReceipt?
                 if case .saved(let receipt) = model.phase {
@@ -279,8 +279,5 @@ final class ShareSavePerfTests: XCTestCase {
         return SHA256.hash(data: data)
     }
 
-    private static func milliseconds(from duration: Duration) -> Double {
-        let components = duration.components
-        return Double(components.seconds) * 1000.0 + Double(components.attoseconds) / 1e15
-    }
+
 }

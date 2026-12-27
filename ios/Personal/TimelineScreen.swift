@@ -16,6 +16,8 @@ struct TimelineScreen: View {
     let savedLinksViewModel: SavedLinksViewModel?
     // Optional only so pre-PA-29 harnesses/tests can mount the timeline without the 回顾 entry.
     let photoReviewViewModel: PhotoReviewViewModel?
+    // Optional only so pre-PA-06 harnesses/tests can mount the timeline without the coffee quick action.
+    let quickCoffeeViewModel: QuickCoffeeViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
     @State private var isOccurrenceSheetPresented = false
@@ -24,12 +26,14 @@ struct TimelineScreen: View {
         viewModel: TimelineViewModel,
         spacesViewModel: SpacesViewModel? = nil,
         savedLinksViewModel: SavedLinksViewModel? = nil,
-        photoReviewViewModel: PhotoReviewViewModel? = nil
+        photoReviewViewModel: PhotoReviewViewModel? = nil,
+        quickCoffeeViewModel: QuickCoffeeViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
         self.savedLinksViewModel = savedLinksViewModel
         self.photoReviewViewModel = photoReviewViewModel
+        self.quickCoffeeViewModel = quickCoffeeViewModel
     }
 
     var body: some View {
@@ -48,6 +52,22 @@ struct TimelineScreen: View {
                         }
 
                         calendarCard
+
+                        if let quickCoffeeViewModel {
+                            QuickCoffeeCardView(
+                                viewModel: quickCoffeeViewModel,
+                                snapshot: viewModel.quickCoffeeSnapshot(
+                                    on: viewModel.selectedDay,
+                                    logs: quickCoffeeViewModel.logs
+                                ),
+                                todayTotalCups: viewModel.quickCoffeeSnapshot(
+                                    on: quickCoffeeViewModel.today,
+                                    logs: quickCoffeeViewModel.logs
+                                ).totalCups,
+                                onTap: { _ = performQuickCoffeeTapAction() },
+                                onUndo: { _ = performQuickCoffeeUndoAction() }
+                            )
+                        }
 
                         if viewModel.hasAnyEntries {
                             filterRow

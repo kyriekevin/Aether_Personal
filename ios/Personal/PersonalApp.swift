@@ -18,6 +18,7 @@ struct PersonalApp: App {
     @State private var spacesViewModel: SpacesViewModel
     @State private var savedLinksViewModel: SavedLinksViewModel
     @State private var photoReviewViewModel: PhotoReviewViewModel
+    @State private var quickCoffeeViewModel: QuickCoffeeViewModel
 
     init() {
         #if DEBUG
@@ -61,31 +62,15 @@ struct PersonalApp: App {
         let spacesVM = SpacesViewModel(storeFactory: makeStore, clock: clock)
         spacesVM.loadSources()
 
-        let makeSavedLinksStore: @Sendable () throws -> any SavedLinksStore = {
-            let storeURL = try storeURLResult.get()
-            return try SQLiteTimelineStore(
-                storageURL: storeURL,
-                clock: clock,
-                faultInjector: faultInjector
-            )
-        }
         let savedLinksVM = SavedLinksViewModel(
-            storeFactory: makeSavedLinksStore,
+            storeFactory: makeStore,
             queue: shareQueue
         )
         // Imports any handoffs the share extension saved while the app was not running.
         savedLinksVM.loadLinks()
 
-        let makeReviewStore: @Sendable () throws -> any PhotoReviewStore = {
-            let storeURL = try storeURLResult.get()
-            return try SQLiteTimelineStore(
-                storageURL: storeURL,
-                clock: clock,
-                faultInjector: faultInjector
-            )
-        }
         let photoReviewVM = PhotoReviewViewModel(
-            storeFactory: makeReviewStore,
+            storeFactory: makeStore,
             photoLibrary: photoLibrary,
             clock: clock
         )
@@ -93,10 +78,17 @@ struct PersonalApp: App {
         // while the app was closed; authorized launches do not read the photo library here.
         photoReviewVM.recheckAuthorization()
 
+        let quickCoffeeVM = QuickCoffeeViewModel(
+            storeFactory: makeStore,
+            clock: clock
+        )
+        quickCoffeeVM.loadLogs()
+
         _viewModel = State(initialValue: vm)
         _spacesViewModel = State(initialValue: spacesVM)
         _savedLinksViewModel = State(initialValue: savedLinksVM)
         _photoReviewViewModel = State(initialValue: photoReviewVM)
+        _quickCoffeeViewModel = State(initialValue: quickCoffeeVM)
     }
 
     var body: some Scene {
@@ -105,7 +97,8 @@ struct PersonalApp: App {
                 viewModel: viewModel,
                 spacesViewModel: spacesViewModel,
                 savedLinksViewModel: savedLinksViewModel,
-                photoReviewViewModel: photoReviewViewModel
+                photoReviewViewModel: photoReviewViewModel,
+                quickCoffeeViewModel: quickCoffeeViewModel
             )
             .tint(.indigo)
             .onChange(of: scenePhase) { _, newPhase in
@@ -115,6 +108,15 @@ struct PersonalApp: App {
                 // Lightweight photo authorization recheck: revoking downgrades to text cards and
                 // clears cache; a full review load happens only while the review page is open.
                 photoReviewViewModel.recheckAuthorization()
+                // Republish the quick coffee card's local day on foreground.
+                quickCoffeeViewModel.refreshToday()
+            }
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                quickCoffeeViewModel.refreshToday()
+                // While active, refresh the quick coffee card's local day at each local midnight so
+                // the today count/undo roll over in-session without relaunching.
+                await quickCoffeeViewModel.runMidnightRefreshLoop()
             }
         }
     }
