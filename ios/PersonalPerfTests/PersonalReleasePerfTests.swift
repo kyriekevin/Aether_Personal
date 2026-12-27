@@ -513,7 +513,7 @@ final class PersonalReleasePerfTests: XCTestCase {
                 }
 
                 let start = continuousClock.now
-                screen.performSelectDay(target)
+                viewModel.selectDay(target)
                 RunLoop.main.run(until: Date())
                 hostingController.view.setNeedsLayout()
                 window.layoutIfNeeded()

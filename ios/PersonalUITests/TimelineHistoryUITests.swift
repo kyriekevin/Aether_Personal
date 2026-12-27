@@ -325,7 +325,7 @@ final class TimelineHistoryUITests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["detail.occurredAt"].waitForExistence(timeout: 5))
         XCTAssertTrue(staticTextLabel("detail.occurredAt", in: app).contains("2026-12-26"))
-        XCTAssertTrue(staticTextLabel("detail.version", in: app).contains("已修正"))
+        XCTAssertTrue(staticTextLabel("detail.version", in: app).contains("已改日期"))
         XCTAssertEqual(app.staticTexts["detail.rawText"].label, rawText)
         XCTAssertTrue(staticTextLabel("detail.originalOccurredAt", in: app).contains("2026-12-25 23:55"))
         let undoButton = app.buttons["detail.undoButton"]
@@ -464,7 +464,8 @@ final class TimelineHistoryUITests: XCTestCase {
         saveScreenshot("ac3_02_filter_return_position")
     }
 
-    // AC3: Accessibility large text does not truncate primary actions.
+    // AC3: Accessibility large text does not truncate primary actions, and every filter chip plus
+    // the calendar control stays fully reachable inside the window without horizontal clipping.
     @MainActor
     func testAC3_AccessibilityLargeTextKeepsPrimaryActionsUsable() throws {
         // Uses the simulator's Accessibility Extra Extra Large content size set by `make ios-test-ui`
@@ -485,28 +486,43 @@ final class TimelineHistoryUITests: XCTestCase {
         saveScreenshot("ac3_ax5_timeline_card")
 
         let calendarToggle = app.buttons["timeline.calendar.toggle"]
-        scrollToElement(calendarToggle, in: app, direction: .down)
+        scrollToElement(calendarToggle, in: app, direction: .down, maxSwipes: 12)
         XCTAssertTrue(calendarToggle.waitForExistence(timeout: 5))
-        assertUsablePrimaryAction(calendarToggle, label: "日历", in: app)
+        // The accessible label mirrors the visible title (collapsed: "日历 · 2026年12月") so
+        // truncation or an overridden short label cannot hide the month from users.
+        assertUsablePrimaryAction(calendarToggle, label: "日历 · 2026年12月", in: app)
         calendarToggle.tap()
+        assertUsablePrimaryAction(calendarToggle, label: "收起日历 · 2026年12月", in: app)
         let todayCell = app.buttons["calendar.day.2026-12-26"]
-        scrollToElement(todayCell, in: app)
+        scrollToElement(todayCell, in: app, maxSwipes: 12)
         XCTAssertTrue(todayCell.waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(todayCell.frame.height, 44.0)
         XCTAssertEqual(todayCell.value as? String, "1")
 
+        // All filter chips: fully visible labels, within the window bounds, at least 44pt tall.
+        let filters: [(identifier: String, title: String)] = [
+            ("all", "全部"),
+            ("timed", "含时间"),
+            ("date_only", "仅日期"),
+            ("corrected", "已修正")
+        ]
+        for filter in filters {
+            let chip = app.buttons["timeline.filter.\(filter.identifier)"]
+            scrollToElement(chip, in: app, maxSwipes: 15)
+            XCTAssertTrue(chip.waitForExistence(timeout: 5))
+            assertUsablePrimaryAction(chip, label: filter.title, in: app)
+        }
         let timedFilter = app.buttons["timeline.filter.timed"]
-        scrollToElement(timedFilter, in: app)
-        XCTAssertTrue(timedFilter.waitForExistence(timeout: 5))
-        assertUsablePrimaryAction(timedFilter, label: "含时间", in: app)
+        scrollToElement(timedFilter, in: app, direction: .down, maxSwipes: 15)
+        XCTAssertTrue(timedFilter.exists)
         timedFilter.tap()
         XCTAssertTrue(timedFilter.isSelected)
         let allFilter = app.buttons["timeline.filter.all"]
-        scrollToElement(allFilter, in: app, direction: .down)
+        scrollToElement(allFilter, in: app, direction: .down, maxSwipes: 15)
         allFilter.tap()
         saveScreenshot("ac3_ax5_calendar_filter")
 
-        scrollToElement(card, in: app)
+        scrollToElement(card, in: app, maxSwipes: 15)
         XCTAssertTrue(card.isHittable)
         card.tap()
         let editButton = app.buttons["detail.editDateButton"]
@@ -589,7 +605,7 @@ final class TimelineHistoryUITests: XCTestCase {
         confirm.tap()
         waitForDisappear(confirm)
         XCTAssertTrue(staticTextLabel("detail.occurredAt", in: app).contains("2026-12-26"))
-        XCTAssertTrue(staticTextLabel("detail.version", in: app).contains("已修正"))
+        XCTAssertTrue(staticTextLabel("detail.version", in: app).contains("已改日期"))
         saveScreenshot("ac4_04_detail_corrected")
 
         tapBack(in: app)
@@ -636,4 +652,185 @@ final class TimelineHistoryUITests: XCTestCase {
 
 
 
+    // S2: Undated entries are listed separately from calendar days, navigable from the timeline
+    // section into detail, and survive restart through the real occurrence sheet entry point.
+    @MainActor
+    func testS2_UndatedEntryListedSeparatelyFromCalendarTimelineAndDetailSurvivesRestart() throws {
+        let app = makeApp(resetStore: true)
+        app.launch()
+        let cards = app.buttons.matching(identifier: "timeline.entry.card")
+
+        // A timed note gives today a calendar count; undated must never add to it.
+        saveNote("今天的定时记录", in: app)
+        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 5))
+        waitForCards(cards, count: 1)
+        expandCalendar(in: app)
+        XCTAssertEqual(app.buttons["calendar.day.2026-12-26"].value as? String, "1")
+
+        // Choose 无日期 through the real composer occurrence sheet.
+        setComposerOccurrence(.undated, quickDay: nil, in: app)
+        let occurrenceButton = app.buttons["timeline.composer.occurrenceButton"]
+        XCTAssertTrue((occurrenceButton.value as? String ?? "").contains("无日期"))
+        saveNote("无日期的记录：想起一件旧事", in: app)
+
+        let undatedTitle = app.staticTexts["timeline.undated.title"]
+        scrollToElement(undatedTitle, in: app, maxSwipes: 12)
+        XCTAssertTrue(undatedTitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(undatedTitle.label, "无日期（1）")
+        XCTAssertEqual(app.buttons["calendar.day.2026-12-26"].value as? String, "1", "Undated entries are not counted into any calendar day")
+
+        let undatedCard = cards.matching(NSPredicate(format: "label CONTAINS %@", "无日期的记录")).firstMatch
+        scrollToElement(undatedCard, in: app, maxSwipes: 12)
+        XCTAssertTrue(undatedCard.waitForExistence(timeout: 5))
+        XCTAssertTrue(undatedCard.label.contains("无日期"))
+        XCTAssertFalse(undatedCard.label.contains("00:00"))
+        saveScreenshot("s2_01_undated_section")
+
+        // Selecting an empty day through the date strip keeps the undated section separate.
+        let emptyDayChip = app.buttons["datestrip.day.2026-12-27"]
+        scrollToElement(emptyDayChip, in: app, direction: .down, maxSwipes: 15)
+        XCTAssertTrue(emptyDayChip.waitForExistence(timeout: 5))
+        emptyDayChip.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["timeline.emptyDay"].waitForExistence(timeout: 5))
+        scrollToElement(undatedTitle, in: app, maxSwipes: 12)
+        XCTAssertTrue(undatedTitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(undatedTitle.label, "无日期（1）")
+
+        // Navigate from the undated card into detail.
+        scrollToElement(undatedCard, in: app, maxSwipes: 12)
+        XCTAssertTrue(undatedCard.isHittable)
+        undatedCard.tap()
+        XCTAssertTrue(app.staticTexts["detail.rawText"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["detail.rawText"].label, "无日期的记录：想起一件旧事")
+        XCTAssertTrue(staticTextLabel("detail.occurredAt", in: app).contains("无日期"))
+        XCTAssertFalse(staticTextLabel("detail.occurredAt", in: app).contains("00:00"))
+        XCTAssertTrue(staticTextLabel("detail.version", in: app).contains("原始版本"))
+        saveScreenshot("s2_02_undated_detail")
+        tapBack(in: app)
+
+        // Restart: undated section and detail remain undated with the same raw text.
+        app.terminate()
+        let relaunched = makeApp(resetStore: false)
+        relaunched.launch()
+        let relaunchedCards = relaunched.buttons.matching(identifier: "timeline.entry.card")
+        let relaunchedUndatedTitle = relaunched.staticTexts["timeline.undated.title"]
+        scrollToElement(relaunchedUndatedTitle, in: relaunched, maxSwipes: 12)
+        XCTAssertTrue(relaunchedUndatedTitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(relaunchedUndatedTitle.label, "无日期（1）")
+        let relaunchedUndatedCard = relaunchedCards.matching(NSPredicate(format: "label CONTAINS %@", "无日期的记录")).firstMatch
+        scrollToElement(relaunchedUndatedCard, in: relaunched, maxSwipes: 12)
+        XCTAssertTrue(relaunchedUndatedCard.waitForExistence(timeout: 5))
+        XCTAssertTrue(relaunchedUndatedCard.label.contains("无日期"))
+        saveScreenshot("s2_03_undated_after_restart")
+        relaunchedUndatedCard.tap()
+        XCTAssertTrue(relaunched.staticTexts["detail.rawText"].waitForExistence(timeout: 5))
+        XCTAssertEqual(relaunched.staticTexts["detail.rawText"].label, "无日期的记录：想起一件旧事")
+        XCTAssertTrue(staticTextLabel("detail.occurredAt", in: relaunched).contains("无日期"))
+        tapBack(in: relaunched)
+
+        // Detail entry point: correcting the timed note to 无日期 moves it out of the calendar day.
+        let timedCard = relaunchedCards.matching(NSPredicate(format: "label CONTAINS %@", "今天的定时记录")).firstMatch
+        scrollToElement(timedCard, in: relaunched, direction: .down, maxSwipes: 15)
+        XCTAssertTrue(timedCard.waitForExistence(timeout: 5))
+        timedCard.tap()
+        XCTAssertTrue(relaunched.staticTexts["detail.rawText"].waitForExistence(timeout: 5))
+        let editButton = relaunched.buttons["detail.editDateButton"]
+        scrollToElement(editButton, in: relaunched)
+        editButton.tap()
+        let confirm = relaunched.buttons["occurrence.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        relaunched.buttons["occurrence.precision.undated"].tap()
+        confirm.tap()
+        waitForDisappear(confirm)
+        XCTAssertTrue(staticTextLabel("detail.occurredAt", in: relaunched).contains("无日期"))
+        XCTAssertTrue(staticTextLabel("detail.version", in: relaunched).contains("已改日期 · 第 2 版"))
+        saveScreenshot("s2_04_timed_corrected_to_undated_detail")
+        tapBack(in: relaunched)
+
+        let undatedAfterCorrect = relaunched.staticTexts["timeline.undated.title"]
+        scrollToElement(undatedAfterCorrect, in: relaunched, maxSwipes: 12)
+        XCTAssertTrue(undatedAfterCorrect.waitForExistence(timeout: 5))
+        XCTAssertEqual(undatedAfterCorrect.label, "无日期（2）")
+        let toggle = relaunched.buttons["timeline.calendar.toggle"]
+        scrollToElement(toggle, in: relaunched, direction: .down, maxSwipes: 15)
+        if !(toggle.value as? String ?? "").contains("已展开") {
+            toggle.tap()
+        }
+        let todayCell = relaunched.buttons["calendar.day.2026-12-26"]
+        scrollToElement(todayCell, in: relaunched, maxSwipes: 15)
+        XCTAssertEqual(todayCell.value as? String, "0")
+        saveScreenshot("s2_05_undated_count_after_correct")
+    }
+
+    // S4: A failed correction write keeps the sheet open and shows the error inside the sheet;
+    // retrying after the transient fault succeeds exactly once and survives restart.
+    @MainActor
+    func testS4_CorrectionWriteFailureShowsErrorInsideSheetAndRetrySucceedsOnce() throws {
+        let rawText = "修正失败后重试的晚饭"
+        let app = makeApp(resetStore: true)
+        app.launch()
+        saveNote(rawText, in: app)
+        let cards = app.buttons.matching(identifier: "timeline.entry.card")
+        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 5))
+        waitForCards(cards, count: 1)
+        app.terminate()
+
+        // Relaunch with one injected write failure armed for the correction write.
+        let failing = makeApp(resetStore: false, extraArguments: ["--personal-fail-next-write", "1"])
+        failing.launch()
+        let failingCards = failing.buttons.matching(identifier: "timeline.entry.card")
+        XCTAssertTrue(failingCards.firstMatch.waitForExistence(timeout: 5))
+        failingCards.firstMatch.tap()
+        XCTAssertTrue(failing.staticTexts["detail.rawText"].waitForExistence(timeout: 5))
+
+        let editButton = failing.buttons["detail.editDateButton"]
+        scrollToElement(editButton, in: failing)
+        XCTAssertTrue(editButton.waitForExistence(timeout: 5))
+        editButton.tap()
+        let confirm = failing.buttons["occurrence.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        let yesterday = failing.buttons["occurrence.yesterday"]
+        scrollToElement(yesterday, in: failing)
+        yesterday.tap()
+        XCTAssertTrue(failing.staticTexts["occurrence.preview"].label.contains("2026-12-25"))
+        confirm.tap()
+
+        // Error is visible inside the still-open correction sheet, within the window.
+        let error = failing.staticTexts["occurrence.error"].firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirm.exists, "Correction sheet must stay open after a failed write")
+        XCTAssertEqual(error.label, "未能保存日期修正，请重试")
+        let errorFrame = error.frame
+        let windowFrame = failing.windows.firstMatch.frame
+        XCTAssertGreaterThanOrEqual(errorFrame.minX, windowFrame.minX - 1)
+        XCTAssertLessThanOrEqual(errorFrame.maxX, windowFrame.maxX + 1)
+        XCTAssertGreaterThan(errorFrame.height, 0)
+        saveScreenshot("s4_01_correction_error_in_sheet")
+
+        // Retry after the one-shot fault: sheet closes and the correction is applied.
+        confirm.tap()
+        waitForDisappear(confirm)
+        XCTAssertTrue(failing.staticTexts["detail.occurredAt"].waitForExistence(timeout: 5))
+        XCTAssertTrue(staticTextLabel("detail.occurredAt", in: failing).contains("2026-12-25"))
+        XCTAssertTrue(staticTextLabel("detail.version", in: failing).contains("已改日期 · 第 2 版"))
+        XCTAssertEqual(failing.staticTexts["detail.rawText"].label, rawText)
+        saveScreenshot("s4_02_correction_retry_succeeded")
+
+        // Restart confirms a single event with the persisted correction.
+        failing.terminate()
+        let relaunched = makeApp(resetStore: false)
+        relaunched.launch()
+        let relaunchedCards = relaunched.buttons.matching(identifier: "timeline.entry.card")
+        let day25Chip = relaunched.buttons["datestrip.day.2026-12-25"]
+        XCTAssertTrue(day25Chip.waitForExistence(timeout: 5))
+        day25Chip.tap()
+        XCTAssertTrue(relaunched.staticTexts["timeline.selectedDay.title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(relaunchedCards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(relaunchedCards.count, 1)
+        relaunchedCards.firstMatch.tap()
+        XCTAssertTrue(relaunched.staticTexts["detail.rawText"].waitForExistence(timeout: 5))
+        XCTAssertEqual(relaunched.staticTexts["detail.rawText"].label, rawText)
+        XCTAssertTrue(staticTextLabel("detail.occurredAt", in: relaunched).contains("2026-12-25"))
+        XCTAssertTrue(staticTextLabel("detail.version", in: relaunched).contains("已改日期 · 第 2 版"))
+    }
 }

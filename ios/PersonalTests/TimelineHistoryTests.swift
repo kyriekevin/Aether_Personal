@@ -79,7 +79,7 @@ final class TimelineHistoryTests: XCTestCase {
         XCTAssertEqual(vm.dayEntries.map(\.id), [entry.id])
         XCTAssertEqual(vm.count(for: EventCalendarDay(year: 2026, month: 12, day: 25)), 1)
         XCTAssertEqual(vm.count(for: EventCalendarDay(year: 2026, month: 12, day: 26)), 0)
-        XCTAssertEqual(TimelinePresentation.timeText(for: entry), "23:55")
+        XCTAssertEqual(entry.rowTimeText, "23:55")
 
         // The receive day (today) must not show the backfilled record.
         vm.selectDay(EventCalendarDay(year: 2026, month: 12, day: 26))
@@ -109,31 +109,33 @@ final class TimelineHistoryTests: XCTestCase {
         vm.draftText = "纯日期：去看展"
         let dateOnlyEntry = try XCTUnwrap(vm.submitDraft()).entry
         XCTAssertEqual(dateOnlyEntry.datePrecision, .dateOnly)
+        XCTAssertNil(dateOnlyEntry.occurredAt, "Pure-date entries carry no instant")
         XCTAssertEqual(dateOnlyEntry.eventDay, EventCalendarDay(year: 2026, month: 12, day: 20))
-        XCTAssertEqual(TimelinePresentation.fullOccurredText(for: dateOnlyEntry), "2026-12-20")
-        XCTAssertFalse(TimelinePresentation.fullOccurredText(for: dateOnlyEntry).contains("00:00"))
-        XCTAssertEqual(TimelinePresentation.timeText(for: dateOnlyEntry), "仅日期")
+        XCTAssertEqual(dateOnlyEntry.fullOccurredText, "2026-12-20")
+        XCTAssertFalse(dateOnlyEntry.fullOccurredText.contains("00:00"))
+        XCTAssertEqual(dateOnlyEntry.rowTimeText, "仅日期")
 
         vm.draftOccurrence = .undated
         vm.draftText = "无日期：想起一件事"
         let undatedEntry = try XCTUnwrap(vm.submitDraft()).entry
         XCTAssertEqual(undatedEntry.datePrecision, .undated)
+        XCTAssertNil(undatedEntry.occurredAt, "Undated entries carry no instant")
         XCTAssertNil(undatedEntry.eventDay)
-        XCTAssertEqual(TimelinePresentation.fullOccurredText(for: undatedEntry), "无日期")
-        XCTAssertEqual(TimelinePresentation.timeText(for: undatedEntry), "无日期")
-        XCTAssertEqual(vm.undatedEntriesForDisplay.map(\.id), [undatedEntry.id])
+        XCTAssertEqual(undatedEntry.fullOccurredText, "无日期")
+        XCTAssertEqual(undatedEntry.rowTimeText, "无日期")
+        XCTAssertEqual(vm.undatedEntries.map(\.id), [undatedEntry.id])
         XCTAssertEqual(vm.dayCounts.values.reduce(0, +), 1, "Undated records must not be counted into any calendar day")
         XCTAssertEqual(vm.count(for: EventCalendarDay(year: 2026, month: 12, day: 20)), 1)
 
         let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
         let restarted = TimelineViewModel(store: restartedStore, clock: clock)
         XCTAssertTrue(restarted.loadEntries())
-        XCTAssertEqual(restarted.undatedEntriesForDisplay.map(\.id), [undatedEntry.id])
+        XCTAssertEqual(restarted.undatedEntries.map(\.id), [undatedEntry.id])
         restarted.selectDay(EventCalendarDay(year: 2026, month: 12, day: 20))
         let restoredDateOnly = try XCTUnwrap(restarted.dayEntries.first)
         XCTAssertEqual(restoredDateOnly.datePrecision, .dateOnly)
-        XCTAssertEqual(TimelinePresentation.fullOccurredText(for: restoredDateOnly), "2026-12-20")
-        XCTAssertFalse(TimelinePresentation.fullOccurredText(for: restoredDateOnly).contains(":"))
+        XCTAssertEqual(restoredDateOnly.fullOccurredText, "2026-12-20")
+        XCTAssertFalse(restoredDateOnly.fullOccurredText.contains(":"))
     }
 
     // AC2: Changing the event day updates calendar counts, creates a version without a second event,
@@ -162,7 +164,7 @@ final class TimelineHistoryTests: XCTestCase {
         var updated = try XCTUnwrap(vm.entry(id: original.id))
         XCTAssertEqual(updated.id, original.id)
         XCTAssertEqual(updated.currentVersionNumber, 2)
-        XCTAssertEqual(updated.latestVersionNumber, 2)
+        XCTAssertEqual(updated.highestVersionNumber, 2)
         XCTAssertEqual(updated.occurredAt, today0930)
         XCTAssertEqual(updated.rawText, "补记：昨天 23:55 的晚饭")
         XCTAssertEqual(updated.originalOccurrence, .instant(yesterday2355))
@@ -190,13 +192,13 @@ final class TimelineHistoryTests: XCTestCase {
         XCTAssertEqual(updated.eventDay, day28)
         XCTAssertEqual(vm.count(for: day26), 0)
         XCTAssertEqual(vm.count(for: day28), 1)
-        XCTAssertEqual(TimelinePresentation.fullOccurredText(for: updated), "2026-12-28")
+        XCTAssertEqual(updated.fullOccurredText, "2026-12-28")
 
         // Undo on a fresh store points back to the original version without adding an event.
         let undoStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
         let undoneOnFreshStore = try undoStore.undoCorrection(id: original.id)
         XCTAssertEqual(undoneOnFreshStore.currentVersionNumber, 1)
-        XCTAssertEqual(undoneOnFreshStore.latestVersionNumber, 3)
+        XCTAssertEqual(undoneOnFreshStore.highestVersionNumber, 3)
         XCTAssertEqual(undoneOnFreshStore.occurrence, .instant(yesterday2355))
         XCTAssertEqual(undoneOnFreshStore.rawText, original.rawText)
         XCTAssertEqual(try undoStore.fetchEntries().count, 1)
@@ -208,7 +210,7 @@ final class TimelineHistoryTests: XCTestCase {
         XCTAssertEqual(vm.count(for: day28), 0)
         let undoneEntry = try XCTUnwrap(vm.entry(id: original.id))
         XCTAssertEqual(undoneEntry.currentVersionNumber, 1)
-        XCTAssertEqual(undoneEntry.latestVersionNumber, 3)
+        XCTAssertEqual(undoneEntry.highestVersionNumber, 3)
 
         // Restart after undo: detail still shows the original raw text and original occurrence.
         let finalStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
@@ -237,10 +239,12 @@ final class TimelineHistoryTests: XCTestCase {
         XCTAssertEqual(first.occurredAt, second.occurredAt)
         XCTAssertEqual(second.occurredAt, third.occurredAt)
 
-        let expected = [first, second, third]
-            .sorted { $0.id.uuidString < $1.id.uuidString }
-            .map(\.id)
-        XCTAssertEqual(vm.dayEntries.map(\.id), expected)
+        // The concrete ID ordering rule is pinned by known-good literals in
+        // testOrdering_MixedOccurrencesFollowKnownGoodLiteralOrder; here we verify the observable
+        // contract: every surface agrees on one order and restarts/reversed input keep it.
+        let expected = vm.dayEntries.map(\.id)
+        XCTAssertEqual(expected.count, 3)
+        XCTAssertEqual(Set(expected), Set([first.id, second.id, third.id]))
         XCTAssertEqual(TimelineOrdering.sorted([third, first, second]).map(\.id), expected)
         XCTAssertEqual(try store.fetchEntries().map(\.id), expected)
 
@@ -322,19 +326,19 @@ final class TimelineHistoryTests: XCTestCase {
         vm.selectDay(day26)
         vm.selectFilter(.all)
         XCTAssertEqual(Set(vm.dayEntries.map(\.id)), Set([timed.id, toCorrect.id, dateOnly.id]))
-        XCTAssertEqual(vm.undatedEntriesForDisplay.map(\.id), [undated.id])
+        XCTAssertEqual(vm.undatedEntries.map(\.id), [undated.id])
 
         vm.selectFilter(.timed)
         XCTAssertEqual(Set(vm.dayEntries.map(\.id)), Set([timed.id, toCorrect.id]))
-        XCTAssertTrue(vm.undatedEntriesForDisplay.isEmpty)
+        XCTAssertTrue(vm.undatedEntries.isEmpty)
 
         vm.selectFilter(.dateOnly)
         XCTAssertEqual(vm.dayEntries.map(\.id), [dateOnly.id])
-        XCTAssertTrue(vm.undatedEntriesForDisplay.isEmpty)
+        XCTAssertTrue(vm.undatedEntries.isEmpty)
 
         vm.selectFilter(.corrected)
         XCTAssertEqual(vm.dayEntries.map(\.id), [toCorrect.id])
-        XCTAssertTrue(vm.undatedEntriesForDisplay.isEmpty)
+        XCTAssertTrue(vm.undatedEntries.isEmpty)
     }
 
     // Selection, filter, and expanded state survive corrections, reloads, and detail round trips.
@@ -391,7 +395,8 @@ final class TimelineHistoryTests: XCTestCase {
         let captureId = UUID().uuidString
         let receiptId = UUID().uuidString
 
-        // Build a legacy database with exactly the pre-PA-04 (PA-01 + PA-03) schema and synthetic rows.
+        // Fixture setup only: raw DDL reproduces the pre-PA-04 (PA-01 + PA-03) schema and synthetic rows so
+        // the migration path can be opened. Every assertion below goes through the public store API.
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open_v2(storeURL.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil), SQLITE_OK)
         let legacySQL = """
@@ -492,7 +497,7 @@ final class TimelineHistoryTests: XCTestCase {
         XCTAssertEqual(migrated.originalTimeZoneId, "Asia/Shanghai")
         XCTAssertEqual(migrated.originalUtcOffsetSeconds, 8 * 3600)
         XCTAssertEqual(migrated.currentVersionNumber, 1)
-        XCTAssertEqual(migrated.latestVersionNumber, 1)
+        XCTAssertEqual(migrated.highestVersionNumber, 1)
         XCTAssertEqual(migrated.receiptStatus, .savedLocally)
 
         // PA-03 read-only sources remain readable after migration.
@@ -514,6 +519,40 @@ final class TimelineHistoryTests: XCTestCase {
         XCTAssertEqual(try restarted.fetchEntries().first?.rawText, "旧版本保存的午饭")
         XCTAssertEqual(try restarted.fetchSources().count, 1)
         XCTAssertEqual(try restarted.fetchEntry(id: migrated.id)?.currentVersionNumber, 1)
+
+        // The rebuilt legacy shadow columns accept pure-date entries without inventing an instant.
+        let dateOnlyReceipt = try restarted.saveCapture(
+            rawText: "迁移后的纯日期补记",
+            requestId: "post-migration-date-only",
+            occurrence: .dateOnly(EventCalendarDay(year: 2026, month: 12, day: 28))
+        )
+        XCTAssertNil(dateOnlyReceipt.entry.occurredAt)
+        XCTAssertTrue(
+            try storedOccurredAtIsNull(
+                in: storeURL,
+                table: "captures",
+                id: dateOnlyReceipt.entry.captureId.uuidString,
+                keyColumn: "id"
+            )
+        )
+        XCTAssertTrue(
+            try storedOccurredAtIsNull(
+                in: storeURL,
+                table: "events",
+                id: dateOnlyReceipt.entry.id.uuidString,
+                keyColumn: "id"
+            )
+        )
+        XCTAssertTrue(
+            try storedOccurredAtIsNull(
+                in: storeURL,
+                table: "event_versions",
+                id: dateOnlyReceipt.entry.id.uuidString,
+                keyColumn: "event_id"
+            )
+        )
+        XCTAssertEqual(try restarted.fetchEntry(id: dateOnlyReceipt.entry.id)?.occurredAt, nil)
+        XCTAssertEqual(try restarted.fetchEntry(id: migrated.id)?.occurredAt, occurred)
     }
 
     // Free-exploration counterexample: a different time zone, month/year boundaries, leap day,
@@ -555,7 +594,7 @@ final class TimelineHistoryTests: XCTestCase {
             XCTAssertEqual(a.originalTimeZoneId, "America/New_York")
             XCTAssertEqual(vm.count(for: dayNov30), 1)
             XCTAssertEqual(vm.count(for: dayDec1), 1)
-            XCTAssertEqual(TimelinePresentation.fullOccurredText(for: c), "2028-02-29")
+            XCTAssertEqual(c.fullOccurredText, "2028-02-29")
 
             // Correct across the year boundary while preserving the original New York time zone.
             let newYears = try makeDate(2027, 1, 1, 0, 5, timeZone: ny)
@@ -565,7 +604,7 @@ final class TimelineHistoryTests: XCTestCase {
             XCTAssertEqual(updatedA.originalTimeZoneId, "America/New_York")
             XCTAssertEqual(vm.count(for: dayNov30), 0)
             XCTAssertEqual(vm.count(for: dayJan1), 1)
-            XCTAssertEqual(TimelinePresentation.timeText(for: updatedA), "00:05")
+            XCTAssertEqual(updatedA.rowTimeText, "00:05")
 
             // Undo restores the original day; correcting again to a pure date makes version 3.
             XCTAssertTrue(vm.undoCorrection(id: a.id))
@@ -574,8 +613,8 @@ final class TimelineHistoryTests: XCTestCase {
             XCTAssertTrue(vm.correctEntryDate(id: a.id, occurrence: .dateOnly(dayDec2)))
             updatedA = try XCTUnwrap(vm.entry(id: a.id))
             XCTAssertEqual(updatedA.currentVersionNumber, 3)
-            XCTAssertEqual(TimelinePresentation.timeText(for: updatedA), "仅日期")
-            XCTAssertEqual(TimelinePresentation.fullOccurredText(for: updatedA), "2026-12-02")
+            XCTAssertEqual(updatedA.rowTimeText, "仅日期")
+            XCTAssertEqual(updatedA.fullOccurredText, "2026-12-02")
             XCTAssertEqual(vm.count(for: dayDec2), 1)
         }
 
@@ -588,11 +627,252 @@ final class TimelineHistoryTests: XCTestCase {
         XCTAssertEqual(reopened.count(for: dayDec2), 1)
         XCTAssertEqual(reopened.count(for: dayDec1), 1)
         XCTAssertEqual(reopened.count(for: leapDay), 1)
-        XCTAssertEqual(reopened.undatedEntriesForDisplay.count, 1)
+        XCTAssertEqual(reopened.undatedEntries.count, 1)
         reopened.selectDay(dayDec2)
         let reopenedEntry = try XCTUnwrap(reopened.dayEntries.first)
         XCTAssertEqual(reopenedEntry.originalTimeZoneId, "America/New_York")
         XCTAssertEqual(reopenedEntry.currentVersionNumber, 3)
-        XCTAssertEqual(TimelinePresentation.timeText(for: reopenedEntry), "仅日期")
+        XCTAssertEqual(reopenedEntry.rowTimeText, "仅日期")
+    }
+    // H1: Pure-date and undated saves store NULL in both the canonical version table and the legacy
+    // shadow columns (captures/events), while timed entries keep their real instant.
+    @MainActor
+    func testH1_StoredRowsKeepNoFabricatedInstantForDateOnlyAndUndated() throws {
+        let (clock, tz) = try shanghaiClock()
+        let storeURL = tempDir.appendingPathComponent("pa04-h1-no-fabricated-instant.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let vm = TimelineViewModel(store: store, clock: clock)
+        XCTAssertTrue(vm.loadEntries())
+
+        let timedDate = try makeDate(2026, 12, 26, 10, 0, timeZone: tz)
+        vm.draftOccurrence = .instant(timedDate)
+        vm.draftText = "定时记录"
+        let timed = try XCTUnwrap(vm.submitDraft()).entry
+        vm.draftOccurrence = .dateOnly(EventCalendarDay(year: 2026, month: 12, day: 20))
+        vm.draftText = "纯日期记录"
+        let dateOnly = try XCTUnwrap(vm.submitDraft()).entry
+        vm.draftOccurrence = .undated
+        vm.draftText = "无日期记录"
+        let undated = try XCTUnwrap(vm.submitDraft()).entry
+
+        let expectedTimedMs = Int64((timedDate.timeIntervalSince1970 * 1000.0).rounded())
+        XCTAssertEqual(timed.occurredAt, timedDate)
+        XCTAssertNil(dateOnly.occurredAt)
+        XCTAssertNil(undated.occurredAt)
+
+        for (table, keyColumn, keyId) in [
+            ("captures", "id", timed.captureId.uuidString),
+            ("events", "id", timed.id.uuidString),
+            ("event_versions", "event_id", timed.id.uuidString)
+        ] {
+            let stored = try storedOccurredAtValues(in: storeURL, table: table, keyColumn: keyColumn, id: keyId)
+            XCTAssertFalse(stored.isEmpty, "\(table) must have a row for the timed entry")
+            XCTAssertTrue(stored.allSatisfy { $0 == expectedTimedMs }, "\(table) keeps the real timed instant")
+        }
+        for entry in [dateOnly, undated] {
+            let rows: [(table: String, keyColumn: String, keyId: String)] = [
+                ("captures", "id", entry.captureId.uuidString),
+                ("events", "id", entry.id.uuidString),
+                ("event_versions", "event_id", entry.id.uuidString)
+            ]
+            for row in rows {
+                let stored = try storedOccurredAtValues(in: storeURL, table: row.table, keyColumn: row.keyColumn, id: row.keyId)
+                XCTAssertFalse(stored.isEmpty, "\(row.table) must have a row for \(entry.rawText)")
+                XCTAssertTrue(stored.allSatisfy { $0 == nil }, "\(row.table).occurred_at_ms must stay NULL for \(entry.rawText)")
+            }
+        }
+
+        // Public seam after restart: no instant is exposed for non-timed entries.
+        let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let restarted = TimelineViewModel(store: restartedStore, clock: clock)
+        XCTAssertTrue(restarted.loadEntries())
+        let restoredByText = Dictionary(uniqueKeysWithValues: restarted.entries.map { ($0.rawText, $0) })
+        XCTAssertNil(restoredByText["纯日期记录"]?.occurredAt)
+        XCTAssertNil(restoredByText["无日期记录"]?.occurredAt)
+        XCTAssertEqual(restoredByText["定时记录"]?.occurredAt, timedDate)
+    }
+
+    // S3: Saving while a filter is active keeps the filter when the new entry matches it, and
+    // returns to 全部 with the new entry visible when the filter would hide it.
+    @MainActor
+    func testSave_PreservesActiveFilterWhenItShowsNewEntryAndFallsBackToAllOtherwise() throws {
+        let (clock, tz) = try shanghaiClock()
+        let storeURL = tempDir.appendingPathComponent("pa04-s3-filter-save.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let vm = TimelineViewModel(store: store, clock: clock)
+        XCTAssertTrue(vm.loadEntries())
+
+        vm.selectFilter(.timed)
+        vm.draftOccurrence = .instant(try makeDate(2026, 12, 25, 23, 55, timeZone: tz))
+        vm.draftText = "筛选含时间时补记"
+        let timedBackfill = try XCTUnwrap(vm.submitDraft()).entry
+        XCTAssertEqual(vm.selectedFilter, .timed, "A matching active filter must be preserved on save")
+        XCTAssertEqual(vm.selectedDay, EventCalendarDay(year: 2026, month: 12, day: 25))
+        XCTAssertEqual(vm.dayEntries.map(\.id), [timedBackfill.id])
+
+        vm.selectFilter(.dateOnly)
+        vm.draftOccurrence = .instant(try makeDate(2026, 12, 26, 10, 0, timeZone: tz))
+        vm.draftText = "仅日期筛选下保存定时记录"
+        let timedToday = try XCTUnwrap(vm.submitDraft()).entry
+        XCTAssertEqual(vm.selectedFilter, .all, "A filter that would hide the new entry must fall back to 全部")
+        XCTAssertEqual(vm.selectedDay, EventCalendarDay(year: 2026, month: 12, day: 26))
+        XCTAssertEqual(vm.dayEntries.map(\.id), [timedToday.id])
+
+        vm.selectFilter(.dateOnly)
+        vm.draftOccurrence = .dateOnly(EventCalendarDay(year: 2026, month: 12, day: 27))
+        vm.draftText = "仅日期筛选下保存纯日期记录"
+        let dateOnlyEntry = try XCTUnwrap(vm.submitDraft()).entry
+        XCTAssertEqual(vm.selectedFilter, .dateOnly)
+        XCTAssertEqual(vm.selectedDay, EventCalendarDay(year: 2026, month: 12, day: 27))
+        XCTAssertEqual(vm.dayEntries.map(\.id), [dateOnlyEntry.id])
+    }
+
+    // S4: A failed correction write rolls back, keeps the old version, exposes an error, and a retry
+    // persists exactly one new version without creating a second event.
+    @MainActor
+    func testCorrectionWriteFailureRollsBackExposesErrorAndRetrySucceedsOnce() throws {
+        let (clock, tz) = try shanghaiClock()
+        let originalDate = try makeDate(2026, 12, 25, 23, 55, timeZone: tz)
+        let correctedDate = try makeDate(2026, 12, 26, 9, 30, timeZone: tz)
+        let storeURL = tempDir.appendingPathComponent("pa04-s4-correction-failure.sqlite")
+        let originalStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let original = try originalStore.saveCapture(
+            rawText: "修正失败后重试的记录",
+            requestId: "pa04-s4-original",
+            occurrence: .instant(originalDate)
+        ).entry
+
+        let faultStore = try SQLiteTimelineStore(
+            storageURL: storeURL,
+            clock: clock,
+            faultInjector: WriteFaultInjector(remainingFailures: 1)
+        )
+        let vm = TimelineViewModel(store: faultStore, clock: clock)
+        XCTAssertTrue(vm.loadEntries())
+
+        XCTAssertFalse(vm.correctEntryDate(id: original.id, occurrence: .instant(correctedDate)))
+        XCTAssertNotNil(vm.correctionErrorMessage)
+        let afterFailure = try XCTUnwrap(vm.entry(id: original.id))
+        XCTAssertEqual(afterFailure.currentVersionNumber, 1)
+        XCTAssertEqual(afterFailure.occurrence, .instant(originalDate))
+        XCTAssertEqual(try faultStore.fetchEntries().count, 1)
+
+        XCTAssertTrue(vm.correctEntryDate(id: original.id, occurrence: .instant(correctedDate)))
+        XCTAssertNil(vm.correctionErrorMessage)
+        let afterRetry = try XCTUnwrap(vm.entry(id: original.id))
+        XCTAssertEqual(afterRetry.currentVersionNumber, 2)
+        XCTAssertEqual(afterRetry.highestVersionNumber, 2)
+        XCTAssertEqual(afterRetry.occurrence, .instant(correctedDate))
+        XCTAssertEqual(afterRetry.rawText, "修正失败后重试的记录")
+
+        let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let persisted = try restartedStore.fetchEntries()
+        XCTAssertEqual(persisted.count, 1, "Failed correction must not create extra events or versions rows beyond retry")
+        XCTAssertEqual(persisted.first?.currentVersionNumber, 2)
+        XCTAssertEqual(persisted.first?.occurrence, .instant(correctedDate))
+        XCTAssertEqual(persisted.first?.rawText, "修正失败后重试的记录")
+    }
+
+    // J11: Ordering rule pinned with fixed IDs and known-good literal expectations, independent of how
+    // the implementation computes the comparator.
+    func testOrdering_MixedOccurrencesFollowKnownGoodLiteralOrder() throws {
+        let tz = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let timeZone = EventTimeZone(identifier: "Asia/Shanghai", utcOffsetSeconds: 8 * 3600)
+        let day25 = EventCalendarDay(year: 2026, month: 12, day: 25)
+        let day26 = EventCalendarDay(year: 2026, month: 12, day: 26)
+        let tenOClock = try makeDate(2026, 12, 26, 10, 0, timeZone: tz)
+        let eightOClock = try makeDate(2026, 12, 26, 8, 0, timeZone: tz)
+        let yesterday2355 = try makeDate(2026, 12, 25, 23, 55, timeZone: tz)
+
+        func uuid(_ hex: String) -> UUID {
+            UUID(uuidString: "00000000-0000-0000-0000-0000000000\(hex)")!
+        }
+        func entry(_ hex: String, _ occurrence: EventOccurrence) -> TimelineEntry {
+            TimelineEntry(
+                id: uuid(hex),
+                captureId: uuid(hex),
+                requestId: "literal-\(hex)",
+                rawText: "记录 \(hex)",
+                summary: "记录 \(hex)",
+                occurrence: occurrence,
+                originalTimeZone: timeZone,
+                receivedAt: yesterday2355,
+                receiptStatus: .savedLocally
+            )
+        }
+
+        let sameSecond = [
+            entry("0C", .instant(tenOClock)),
+            entry("0A", .instant(tenOClock)),
+            entry("0B", .instant(tenOClock))
+        ]
+        XCTAssertEqual(
+            TimelineOrdering.sorted(sameSecond).map(\.id.uuidString),
+            [
+                "00000000-0000-0000-0000-00000000000A",
+                "00000000-0000-0000-0000-00000000000B",
+                "00000000-0000-0000-0000-00000000000C"
+            ]
+        )
+
+        let mixed = [
+            entry("0D", .undated),
+            entry("0B", .dateOnly(day26)),
+            entry("0C", .instant(tenOClock)),
+            entry("0F", .instant(yesterday2355)),
+            entry("0A", .dateOnly(day26)),
+            entry("0E", .instant(eightOClock))
+        ]
+        XCTAssertEqual(
+            TimelineOrdering.sorted(mixed).map(\.id.uuidString),
+            [
+                "00000000-0000-0000-0000-00000000000C",
+                "00000000-0000-0000-0000-00000000000E",
+                "00000000-0000-0000-0000-00000000000A",
+                "00000000-0000-0000-0000-00000000000B",
+                "00000000-0000-0000-0000-00000000000F",
+                "00000000-0000-0000-0000-00000000000D"
+            ]
+        )
+        XCTAssertEqual(TimelineOrdering.sorted(mixed).first?.eventDay, day26)
+        XCTAssertEqual(TimelineOrdering.sorted(mixed)[4].eventDay, day25)
+        XCTAssertNil(TimelineOrdering.sorted(mixed).last?.eventDay)
+    }
+
+    // MARK: - Stored-row inspection helpers (rollback-compatible sqlite file view)
+
+    private func storedOccurredAtValues(
+        in url: URL,
+        table: String,
+        keyColumn: String,
+        id: String
+    ) throws -> [Int64?] {
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        defer { if let db { sqlite3_close(db) } }
+        var stmt: OpaquePointer?
+        let sql = "SELECT occurred_at_ms FROM \(table) WHERE \(keyColumn) = ?;"
+        XCTAssertEqual(sqlite3_prepare_v2(db, sql, -1, &stmt, nil), SQLITE_OK)
+        defer { if let stmt { sqlite3_finalize(stmt) } }
+        sqlite3_bind_text(stmt, 1, id, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        var values: [Int64?] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if sqlite3_column_type(stmt, 0) == SQLITE_NULL {
+                values.append(nil)
+            } else {
+                values.append(sqlite3_column_int64(stmt, 0))
+            }
+        }
+        return values
+    }
+
+    private func storedOccurredAtIsNull(
+        in url: URL,
+        table: String,
+        id: String,
+        keyColumn: String
+    ) throws -> Bool {
+        let values = try storedOccurredAtValues(in: url, table: table, keyColumn: keyColumn, id: id)
+        return !values.isEmpty && values.allSatisfy { $0 == nil }
     }
 }

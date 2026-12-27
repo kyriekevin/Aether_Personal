@@ -3,6 +3,10 @@ import UIKit
 import PersonalCore
 
 struct TimelineScreen: View {
+    /// At accessibility text sizes a day list up to this many rows renders eagerly so a freshly
+    /// saved receipt below the tall header exists without lazy-scroll quirks; longer days stay lazy.
+    private static let eagerAccessibilityRowLimit = 60
+
     @Bindable var viewModel: TimelineViewModel
     // Optional only so PA-01-only harnesses/tests can mount the timeline without the 空间 entry;
     // the app always passes a SpacesViewModel.
@@ -68,11 +72,12 @@ struct TimelineScreen: View {
                     title: "补记发生时间",
                     initial: viewModel.draftOccurrence ?? .instant(viewModel.now),
                     today: viewModel.today,
+                    referenceDate: viewModel.now,
                     timeZone: viewModel.timeZone,
                     confirmTitle: "确定",
                     onConfirm: { occurrence in
                         viewModel.draftOccurrence = occurrence
-                        return true
+                        return nil
                     }
                 )
             }
@@ -122,11 +127,7 @@ struct TimelineScreen: View {
     }
 
     private var occurrencePickerButton: some View {
-        let summary = TimelinePresentation.occurrenceSummary(
-            viewModel.draftOccurrence,
-            now: viewModel.now,
-            timeZone: viewModel.timeZone
-        )
+        let summary = viewModel.draftOccurrenceSummary
         return Button {
             isComposerFocused = false
             isOccurrenceSheetPresented = true
@@ -180,16 +181,17 @@ struct TimelineScreen: View {
         }
     }
 
+    private var calendarToggleTitle: String {
+        "\(viewModel.isCalendarExpanded ? "收起日历" : "日历") · \(viewModel.visibleMonth.title)"
+    }
+
     private var calendarCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 8) {
                 Button {
                     viewModel.toggleCalendar()
                 } label: {
-                    Label(
-                        "\(viewModel.isCalendarExpanded ? "收起日历" : "日历") · \(TimelinePresentation.monthTitle(for: viewModel.visibleMonth))",
-                        systemImage: "calendar"
-                    )
+                    Label(calendarToggleTitle, systemImage: "calendar")
                     .font(.headline)
                     .foregroundStyle(.indigo)
                     .multilineTextAlignment(.leading)
@@ -199,9 +201,9 @@ struct TimelineScreen: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("timeline.calendar.toggle")
-                .accessibilityLabel(viewModel.isCalendarExpanded ? "收起日历" : "日历")
+                .accessibilityLabel(calendarToggleTitle)
                 .accessibilityValue(
-                    "\(TimelinePresentation.monthTitle(for: viewModel.visibleMonth))，\(viewModel.isCalendarExpanded ? "已展开" : "已收起")"
+                    "\(viewModel.visibleMonth.title)，\(viewModel.isCalendarExpanded ? "已展开" : "已收起")"
                 )
             } trailing: {
                 HStack(spacing: 6) {
@@ -265,7 +267,7 @@ struct TimelineScreen: View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
         return VStack(spacing: 6) {
             HStack(spacing: 4) {
-                ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { label in
+                ForEach(EventCalendarDay.weekdayNamesMondayFirst, id: \.self) { label in
                     Text(label)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -338,7 +340,7 @@ struct TimelineScreen: View {
             viewModel.selectDay(day)
         } label: {
             VStack(spacing: 2) {
-                Text(TimelinePresentation.weekdayShort(for: day))
+                Text(day.weekdayShort)
                     .font(.caption2)
                     .lineLimit(1)
                 Text("\(day.month)/\(day.day)")
@@ -367,38 +369,35 @@ struct TimelineScreen: View {
     }
 
     private var filterRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(TimelineFilter.allCases) { filter in
-                    let selected = viewModel.selectedFilter == filter
-                    Button {
-                        viewModel.selectFilter(filter)
-                    } label: {
-                        Text(filter.title)
-                            .font(.subheadline.weight(selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? Color.white : Color.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 14)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(selected ? Color.indigo : Color(.secondarySystemGroupedBackground))
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("timeline.filter.\(filter.rawValue)")
-                    .accessibilityValue(filter.title)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
+        WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+            ForEach(TimelineFilter.allCases) { filter in
+                let selected = viewModel.selectedFilter == filter
+                Button {
+                    viewModel.selectFilter(filter)
+                } label: {
+                    Text(filter.title)
+                        .font(.subheadline.weight(selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? Color.white : Color.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 14)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(selected ? Color.indigo : Color(.secondarySystemGroupedBackground))
+                        )
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("timeline.filter.\(filter.rawValue)")
+                .accessibilityValue(filter.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
-            .padding(.vertical, 1)
         }
-        .accessibilityIdentifier("timeline.filterRow")
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var daySectionHeader: some View {
         AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
-            Text(TimelinePresentation.dayTitle(for: viewModel.selectedDay))
+            Text(viewModel.selectedDay.dayTitle)
                 .font(.headline)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("timeline.selectedDay.title")
@@ -426,7 +425,7 @@ struct TimelineScreen: View {
     /// composer/calendar/actions) exists for VoiceOver and automation without scrolling quirks.
     @ViewBuilder
     private func entryList(_ list: [TimelineEntry]) -> some View {
-        if dynamicTypeSize.isAccessibilitySize && list.count <= 60 {
+        if dynamicTypeSize.isAccessibilitySize && list.count <= Self.eagerAccessibilityRowLimit {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(list) { entryRow($0) }
             }
@@ -468,7 +467,7 @@ struct TimelineScreen: View {
 
     @ViewBuilder
     private var undatedSection: some View {
-        let undated = viewModel.undatedEntriesForDisplay
+        let undated = viewModel.undatedEntries
         if !undated.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text("无日期（\(undated.count)）")
@@ -589,11 +588,6 @@ struct TimelineScreen: View {
         return receipt
     }
 
-    @MainActor
-    func performSelectDay(_ day: EventCalendarDay) {
-        viewModel.selectDay(day)
-    }
-
     private func handleSubmit() {
         isComposerFocused = false
         _ = performSubmitAction()
@@ -616,7 +610,7 @@ struct EntryRowView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        let timeText = TimelinePresentation.timeText(for: entry)
+        let timeText = entry.rowTimeText
         VStack(alignment: .leading, spacing: 10) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
@@ -633,7 +627,7 @@ struct EntryRowView: View {
             if isExpanded {
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(TimelinePresentation.fullOccurredText(for: entry))
+                    Text(entry.fullOccurredText)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

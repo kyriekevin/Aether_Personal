@@ -25,15 +25,18 @@ public final class TimelineViewModel {
     private var store: (any TimelineStore)?
     private let storeFactory: (@Sendable () throws -> any TimelineStore)?
     private let clock: any TimelineClock
-    private var knownEntryIds: Set<UUID> = []
     private var isSubmitting = false
     private var entriesByDay: [EventCalendarDay: [TimelineEntry]] = [:]
-    private var undatedEntries: [TimelineEntry] = []
+    private var storedUndatedEntries: [TimelineEntry] = []
     private var entriesById: [UUID: TimelineEntry] = [:]
 
-    public init(store: any TimelineStore, clock: any TimelineClock = SystemTimelineClock()) {
+    private init(
+        store: (any TimelineStore)?,
+        storeFactory: (@Sendable () throws -> any TimelineStore)?,
+        clock: any TimelineClock
+    ) {
         self.store = store
-        self.storeFactory = nil
+        self.storeFactory = storeFactory
         self.clock = clock
         let now = clock.now()
         let day = EventCalendarDay(date: now, timeZone: clock.currentTimeZone())
@@ -41,17 +44,15 @@ public final class TimelineViewModel {
         self.visibleMonth = EventMonth(containing: day)
     }
 
-    public init(
+    public convenience init(store: any TimelineStore, clock: any TimelineClock = SystemTimelineClock()) {
+        self.init(store: store, storeFactory: nil, clock: clock)
+    }
+
+    public convenience init(
         storeFactory: @escaping @Sendable () throws -> any TimelineStore,
         clock: any TimelineClock = SystemTimelineClock()
     ) {
-        self.store = nil
-        self.storeFactory = storeFactory
-        self.clock = clock
-        let now = clock.now()
-        let day = EventCalendarDay(date: now, timeZone: clock.currentTimeZone())
-        self.selectedDay = day
-        self.visibleMonth = EventMonth(containing: day)
+        self.init(store: nil, storeFactory: storeFactory, clock: clock)
     }
 
     public var timeZone: TimeZone { clock.currentTimeZone() }
@@ -62,14 +63,24 @@ public final class TimelineViewModel {
         EventCalendarDay(date: clock.now(), timeZone: clock.currentTimeZone())
     }
 
+    /// Summary shown on the composer's occurrence picker; uses the injected clock, never wall time.
+    public var draftOccurrenceSummary: String {
+        let now = clock.now()
+        let timeZone = EventTimeZone(timeZone: clock.currentTimeZone(), at: now)
+        if let draftOccurrence {
+            return draftOccurrence.displayText(style: .summary, timeZone: timeZone)
+        }
+        return EventOccurrence.instant(now).displayText(style: .full, timeZone: timeZone) + "（现在）"
+    }
+
     public var hasAnyEntries: Bool { !entries.isEmpty }
 
     public var dayEntries: [TimelineEntry] {
         (entriesByDay[selectedDay] ?? []).filter { selectedFilter.matches($0) }
     }
 
-    public var undatedEntriesForDisplay: [TimelineEntry] {
-        undatedEntries.filter { selectedFilter.matches($0) }
+    public var undatedEntries: [TimelineEntry] {
+        storedUndatedEntries.filter { selectedFilter.matches($0) }
     }
 
     public func count(for day: EventCalendarDay) -> Int {
@@ -99,7 +110,6 @@ public final class TimelineViewModel {
         }
         do {
             let loaded = try activeStore.fetchEntries()
-            knownEntryIds = Set(loaded.map(\.id))
             applyEntries(loaded)
             storageErrorMessage = nil
             return true
@@ -139,13 +149,7 @@ public final class TimelineViewModel {
                 receipt = try activeStore.saveCapture(rawText: payload, requestId: requestId)
             }
             var nextEntries = entries
-            if knownEntryIds.insert(receipt.entry.id).inserted {
-                nextEntries.append(receipt.entry)
-            } else if let index = nextEntries.firstIndex(where: { $0.id == receipt.entry.id }) {
-                nextEntries[index] = receipt.entry
-            } else {
-                nextEntries.append(receipt.entry)
-            }
+            upsert(receipt.entry, into: &nextEntries)
             applyEntries(nextEntries)
             lastSavedEntry = receipt.entry
             saveErrorMessage = nil
@@ -156,7 +160,11 @@ public final class TimelineViewModel {
                 selectedDay = savedDay
                 visibleMonth = EventMonth(containing: savedDay)
             }
-            selectedFilter = .all
+            // Return to the saved entry: keep an active filter when it still shows the new entry,
+            // otherwise fall back to 全部 so the receipt is never hidden behind a filter.
+            if !selectedFilter.matches(receipt.entry) {
+                selectedFilter = .all
+            }
             return receipt
         } catch {
             saveErrorMessage = "未能存到本机，原内容已保留"
@@ -199,46 +207,45 @@ public final class TimelineViewModel {
 
     @discardableResult
     public func correctEntryDate(id: UUID, occurrence: EventOccurrence) -> Bool {
-        guard let activeStore = ensureStore(failureMessage: "无法打开本机档案，请重试") else {
-            correctionErrorMessage = "无法打开本机档案，请重试"
-            return false
-        }
-        do {
-            let updated = try activeStore.correctEntryDate(id: id, occurrence: occurrence)
-            replaceEntry(updated)
-            correctionErrorMessage = nil
-            return true
-        } catch {
-            correctionErrorMessage = "未能保存日期修正，请重试"
-            return false
+        mutateEntry(failureMessage: "未能保存日期修正，请重试") { store in
+            try store.correctEntryDate(id: id, occurrence: occurrence)
         }
     }
 
     @discardableResult
     public func undoCorrection(id: UUID) -> Bool {
+        mutateEntry(failureMessage: "未能撤销修正，请重试") { store in
+            try store.undoCorrection(id: id)
+        }
+    }
+
+    private func mutateEntry(
+        failureMessage: String,
+        _ operation: (any TimelineStore) throws -> TimelineEntry
+    ) -> Bool {
         guard let activeStore = ensureStore(failureMessage: "无法打开本机档案，请重试") else {
             correctionErrorMessage = "无法打开本机档案，请重试"
             return false
         }
         do {
-            let updated = try activeStore.undoCorrection(id: id)
-            replaceEntry(updated)
+            let updated = try operation(activeStore)
+            var nextEntries = entries
+            upsert(updated, into: &nextEntries)
+            applyEntries(nextEntries)
             correctionErrorMessage = nil
             return true
         } catch {
-            correctionErrorMessage = "未能撤销修正，请重试"
+            correctionErrorMessage = failureMessage
             return false
         }
     }
 
-    private func replaceEntry(_ updated: TimelineEntry) {
-        var nextEntries = entries
-        if let index = nextEntries.firstIndex(where: { $0.id == updated.id }) {
-            nextEntries[index] = updated
+    private func upsert(_ entry: TimelineEntry, into list: inout [TimelineEntry]) {
+        if let index = list.firstIndex(where: { $0.id == entry.id }) {
+            list[index] = entry
         } else {
-            nextEntries.append(updated)
+            list.append(entry)
         }
-        applyEntries(nextEntries)
     }
 
     private func applyEntries(_ loaded: [TimelineEntry]) {
@@ -259,7 +266,7 @@ public final class TimelineViewModel {
             }
         }
         entriesByDay = grouped
-        undatedEntries = undated
+        storedUndatedEntries = undated
         dayCounts = counts
         entriesById = byId
     }

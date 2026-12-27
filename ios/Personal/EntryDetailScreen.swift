@@ -38,10 +38,16 @@ struct EntryDetailScreen: View {
                     title: "修改发生日期",
                     initial: entry.occurrence,
                     today: viewModel.today,
+                    referenceDate: viewModel.now,
                     timeZone: entry.resolvedTimeZone,
                     confirmTitle: "保存修正",
                     onConfirm: { occurrence in
-                        viewModel.correctEntryDate(id: entryId, occurrence: occurrence)
+                        let saved = viewModel.correctEntryDate(id: entryId, occurrence: occurrence)
+                        if saved {
+                            UIAccessibility.post(notification: .announcement, argument: "已保存日期修正")
+                            return nil
+                        }
+                        return viewModel.correctionErrorMessage ?? "未能保存日期修正，请重试"
                     }
                 )
             }
@@ -83,7 +89,7 @@ struct EntryDetailScreen: View {
 
             metadataRow(
                 title: "发生时间",
-                value: TimelinePresentation.fullOccurredText(for: entry),
+                value: entry.fullOccurredText,
                 identifier: "detail.occurredAt",
                 monospaced: true
             )
@@ -91,11 +97,7 @@ struct EntryDetailScreen: View {
                 Divider()
                 metadataRow(
                     title: "原始发生时间",
-                    value: TimelinePresentation.fullOccurredText(
-                        for: entry.originalOccurrence,
-                        timeZoneId: entry.originalTimeZoneId,
-                        utcOffsetSeconds: entry.originalUtcOffsetSeconds
-                    ),
+                    value: entry.originalOccurredText,
                     identifier: "detail.originalOccurredAt",
                     monospaced: true
                 )
@@ -103,14 +105,14 @@ struct EntryDetailScreen: View {
             Divider()
             metadataRow(
                 title: "原时区",
-                value: TimelinePresentation.timeZoneText(for: entry),
+                value: entry.timeZoneText,
                 identifier: "detail.timezone",
                 monospaced: true
             )
             Divider()
             metadataRow(
                 title: "接收时间",
-                value: TimelinePresentation.receivedText(for: entry),
+                value: entry.receivedText,
                 identifier: "detail.receivedAt",
                 monospaced: true
             )
@@ -124,7 +126,7 @@ struct EntryDetailScreen: View {
             Divider()
             metadataRow(
                 title: "版本",
-                value: TimelinePresentation.versionText(for: entry),
+                value: entry.versionText,
                 identifier: "detail.version",
                 monospaced: false
             )

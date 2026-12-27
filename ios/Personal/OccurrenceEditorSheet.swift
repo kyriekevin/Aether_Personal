@@ -6,36 +6,40 @@ struct OccurrenceEditorSheet: View {
     let timeZone: TimeZone
     let today: EventCalendarDay
     let confirmTitle: String
-    let onConfirm: (EventOccurrence) -> Bool
+    /// Returns nil when the choice was saved, or a user-facing error message to show inside the sheet.
+    let onConfirm: (EventOccurrence) -> String?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var precision: EventDatePrecision
     @State private var selectedDate: Date
+    @State private var errorMessage: String?
 
     init(
         title: String,
         initial: EventOccurrence,
         today: EventCalendarDay,
+        referenceDate: Date,
         timeZone: TimeZone,
         confirmTitle: String,
-        onConfirm: @escaping (EventOccurrence) -> Bool
+        onConfirm: @escaping (EventOccurrence) -> String?
     ) {
         self.title = title
         self.today = today
         self.timeZone = timeZone
         self.confirmTitle = confirmTitle
         self.onConfirm = onConfirm
+        let fallback = today.pickerDate(in: timeZone) ?? referenceDate
         switch initial {
         case .instant(let date):
             _precision = State(initialValue: .instant)
             _selectedDate = State(initialValue: date)
         case .dateOnly(let day):
             _precision = State(initialValue: .dateOnly)
-            _selectedDate = State(initialValue: day.pickerDate(in: timeZone) ?? Date())
+            _selectedDate = State(initialValue: day.pickerDate(in: timeZone) ?? fallback)
         case .undated:
             _precision = State(initialValue: .undated)
-            _selectedDate = State(initialValue: today.pickerDate(in: timeZone) ?? Date())
+            _selectedDate = State(initialValue: fallback)
         }
     }
 
@@ -44,21 +48,13 @@ struct OccurrenceEditorSheet: View {
     }
 
     private var currentOccurrence: EventOccurrence {
-        switch precision {
-        case .instant:
-            return .instant(selectedDate)
-        case .dateOnly:
-            return .dateOnly(selectedDay)
-        case .undated:
-            return .undated
-        }
+        EventOccurrence(precision: precision, date: selectedDate, timeZone: timeZone)
     }
 
     private var previewText: String {
-        TimelinePresentation.occurrenceText(
-            currentOccurrence,
-            timeZoneId: timeZone.identifier,
-            utcOffsetSeconds: timeZone.secondsFromGMT(for: selectedDate)
+        currentOccurrence.displayText(
+            style: .summary,
+            timeZone: EventTimeZone(timeZone: timeZone, at: selectedDate)
         )
     }
 
@@ -88,36 +84,51 @@ struct OccurrenceEditorSheet: View {
         .environment(\.timeZone, timeZone)
         .environment(\.locale, Locale(identifier: "zh_Hans_CN"))
         .environment(\.calendar, Calendar(identifier: .gregorian))
+        .onChange(of: precision) { _, _ in
+            errorMessage = nil
+        }
     }
 
     private var actionBar: some View {
-        AdaptiveRow(horizontalSpacing: 12, verticalSpacing: 10) {
-            Button {
-                dismiss()
-            } label: {
-                Text("取消")
-                    .font(.headline)
+        VStack(alignment: .leading, spacing: 8) {
+            if let errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("occurrence.error")
             }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("occurrence.cancel")
-        } trailing: {
-            Button {
-                if onConfirm(currentOccurrence) {
+            AdaptiveRow(horizontalSpacing: 12, verticalSpacing: 10) {
+                Button {
                     dismiss()
+                } label: {
+                    Text("取消")
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
                 }
-            } label: {
-                Text(confirmTitle)
-                    .font(.headline)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("occurrence.cancel")
+            } trailing: {
+                Button {
+                    if let message = onConfirm(currentOccurrence) {
+                        errorMessage = message
+                    } else {
+                        dismiss()
+                    }
+                } label: {
+                    Text(confirmTitle)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.indigo)
+                .accessibilityIdentifier("occurrence.confirm")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.indigo)
-            .accessibilityIdentifier("occurrence.confirm")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -126,7 +137,7 @@ struct OccurrenceEditorSheet: View {
 
     private var precisionSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("日期精度")
+            Text("日期方式")
                 .font(.headline)
                 .foregroundStyle(.secondary)
             ViewThatFits(in: .horizontal) {
@@ -147,6 +158,7 @@ struct OccurrenceEditorSheet: View {
             let selected = precision == option
             Button {
                 precision = option
+                errorMessage = nil
             } label: {
                 Text(option.displayTitle)
                     .font(.subheadline.weight(selected ? .semibold : .regular))
@@ -276,18 +288,9 @@ struct OccurrenceEditorSheet: View {
     }
 
     private func setDay(_ day: EventCalendarDay) {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let time = calendar.dateComponents([.hour, .minute, .second], from: selectedDate)
-        var components = DateComponents()
-        components.year = day.year
-        components.month = day.month
-        components.day = day.day
-        components.hour = time.hour
-        components.minute = time.minute
-        components.second = time.second
-        if let newDate = calendar.date(from: components) {
+        if let newDate = day.date(in: timeZone, preservingTimeOf: selectedDate) {
             selectedDate = newDate
+            errorMessage = nil
         }
     }
 }

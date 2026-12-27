@@ -32,19 +32,14 @@ private final class ControllableTimelineStore: TimelineStore, @unchecked Sendabl
     }
 
     func saveCapture(rawText: String, requestId: String) throws -> SaveReceipt {
-        let receipt = try underlying.saveCapture(rawText: rawText, requestId: requestId)
-        lock.lock()
-        let shouldThrow = failAfterFirstSaveCommit
-        failAfterFirstSaveCommit = false
-        lock.unlock()
-        if shouldThrow {
-            throw TimelineStoreError.diskWriteFailed("Simulated post-commit acknowledgement loss")
-        }
-        return receipt
+        try acknowledge(try underlying.saveCapture(rawText: rawText, requestId: requestId))
     }
 
     func saveCapture(rawText: String, requestId: String, occurrence: EventOccurrence) throws -> SaveReceipt {
-        let receipt = try underlying.saveCapture(rawText: rawText, requestId: requestId, occurrence: occurrence)
+        try acknowledge(try underlying.saveCapture(rawText: rawText, requestId: requestId, occurrence: occurrence))
+    }
+
+    private func acknowledge(_ receipt: SaveReceipt) throws -> SaveReceipt {
         lock.lock()
         let shouldThrow = failAfterFirstSaveCommit
         failAfterFirstSaveCommit = false

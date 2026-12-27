@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ReceiptStatus: String, Sendable, Equatable, Codable {
+public enum ReceiptStatus: String, Sendable, Equatable {
     case savedLocally = "saved_locally"
 
     public var displayTitle: String {
@@ -11,7 +11,7 @@ public enum ReceiptStatus: String, Sendable, Equatable, Codable {
     }
 }
 
-public enum EventDatePrecision: String, Sendable, Equatable, Codable {
+public enum EventDatePrecision: String, Sendable, Equatable {
     case instant
     case dateOnly = "date_only"
     case undated
@@ -28,7 +28,7 @@ public enum EventDatePrecision: String, Sendable, Equatable, Codable {
     }
 }
 
-public struct EventCalendarDay: Hashable, Sendable, Comparable, Codable, CustomStringConvertible {
+public struct EventCalendarDay: Hashable, Sendable, Comparable, CustomStringConvertible {
     public let year: Int
     public let month: Int
     public let day: Int
@@ -77,10 +77,13 @@ public struct EventCalendarDay: Hashable, Sendable, Comparable, Codable, CustomS
         return lhs.day < rhs.day
     }
 
-    /// Pure calendar arithmetic uses a fixed UTC calendar only to count days; it never becomes a stored instant.
+    /// Monday-first weekday labels shared by the calendar grid, date strip, and day titles.
+    public static let weekdayNamesMondayFirst = ["一", "二", "三", "四", "五", "六", "日"]
+
+    /// Pure calendar arithmetic uses a fixed GMT calendar only to count days; it never becomes a stored instant.
     private static let pureCalendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        calendar.timeZone = .gmt
         return calendar
     }()
 
@@ -110,22 +113,46 @@ public struct EventCalendarDay: Hashable, Sendable, Comparable, Codable, CustomS
         return weekday == 1 ? 7 : weekday - 1
     }
 
+    /// `一` ... `日` for this day.
+    public var weekdayShort: String {
+        let index = min(max(weekdayMondayFirst, 1), 7) - 1
+        return Self.weekdayNamesMondayFirst[index]
+    }
+
+    /// Heading label such as `2026年12月26日 周六`.
+    public var dayTitle: String {
+        "\(year)年\(month)月\(day)日 周\(weekdayShort)"
+    }
+
     /// Builds a picker binding date for this calendar day in `timeZone`. Only used to present dates in UI controls.
-    public func pickerDate(in timeZone: TimeZone, hour: Int = 12, minute: Int = 0, second: Int = 0) -> Date? {
+    public func pickerDate(in timeZone: TimeZone) -> Date? {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         var components = DateComponents()
         components.year = year
         components.month = month
         components.day = day
-        components.hour = hour
-        components.minute = minute
-        components.second = second
+        components.hour = 12
+        return calendar.date(from: components)
+    }
+
+    /// Moves `reference` onto this calendar day in `timeZone`, preserving its wall-clock time.
+    public func date(in timeZone: TimeZone, preservingTimeOf reference: Date) -> Date? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let time = calendar.dateComponents([.hour, .minute, .second], from: reference)
+        var components = DateComponents()
+        components.year = year
+        components.month = month
+        components.day = day
+        components.hour = time.hour
+        components.minute = time.minute
+        components.second = time.second
         return calendar.date(from: components)
     }
 }
 
-public struct EventMonth: Hashable, Sendable, Comparable, Codable {
+public struct EventMonth: Hashable, Sendable, Comparable {
     public let year: Int
     public let month: Int
 
@@ -157,7 +184,7 @@ public struct EventMonth: Hashable, Sendable, Comparable, Codable {
 
     public var days: [EventCalendarDay] {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        calendar.timeZone = .gmt
         var components = DateComponents()
         components.year = year
         components.month = month
@@ -175,6 +202,17 @@ public enum EventOccurrence: Equatable, Hashable, Sendable {
     case dateOnly(EventCalendarDay)
     case undated
 
+    public init(precision: EventDatePrecision, date: Date, timeZone: TimeZone) {
+        switch precision {
+        case .instant:
+            self = .instant(date)
+        case .dateOnly:
+            self = .dateOnly(EventCalendarDay(date: date, timeZone: timeZone))
+        case .undated:
+            self = .undated
+        }
+    }
+
     public var precision: EventDatePrecision {
         switch self {
         case .instant:
@@ -183,6 +221,24 @@ public enum EventOccurrence: Equatable, Hashable, Sendable {
             return .dateOnly
         case .undated:
             return .undated
+        }
+    }
+
+    /// Instant carried only by timed occurrences. Pure-date and undated occurrences carry none.
+    public var instant: Date? {
+        guard case .instant(let date) = self else { return nil }
+        return date
+    }
+
+    /// Within the same calendar day: timed first, then pure date, then undated.
+    public var orderingTier: Int {
+        switch self {
+        case .instant:
+            return 0
+        case .dateOnly:
+            return 1
+        case .undated:
+            return 2
         }
     }
 
@@ -209,12 +265,12 @@ public struct TimelineEntry: Identifiable, Sendable, Equatable, Hashable {
     /// First captured occurrence (version 1). Edits never change it.
     public let originalOccurrence: EventOccurrence
     /// Time zone captured with the original input. Corrections keep it.
-    public let originalTimeZoneId: String
-    public let originalUtcOffsetSeconds: Int
+    public let originalTimeZone: EventTimeZone
     public let receivedAt: Date
     public let receiptStatus: ReceiptStatus
     public let currentVersionNumber: Int
-    public let latestVersionNumber: Int
+    /// Highest version ever created for this entry, including versions left behind after an undo.
+    public let highestVersionNumber: Int
 
     public init(
         id: UUID,
@@ -224,12 +280,11 @@ public struct TimelineEntry: Identifiable, Sendable, Equatable, Hashable {
         summary: String,
         occurrence: EventOccurrence,
         originalOccurrence: EventOccurrence? = nil,
-        originalTimeZoneId: String,
-        originalUtcOffsetSeconds: Int,
+        originalTimeZone: EventTimeZone,
         receivedAt: Date,
         receiptStatus: ReceiptStatus,
         currentVersionNumber: Int = 1,
-        latestVersionNumber: Int = 1
+        highestVersionNumber: Int = 1
     ) {
         self.id = id
         self.captureId = captureId
@@ -238,30 +293,29 @@ public struct TimelineEntry: Identifiable, Sendable, Equatable, Hashable {
         self.summary = summary
         self.occurrence = occurrence
         self.originalOccurrence = originalOccurrence ?? occurrence
-        self.originalTimeZoneId = originalTimeZoneId
-        self.originalUtcOffsetSeconds = originalUtcOffsetSeconds
+        self.originalTimeZone = originalTimeZone
         self.receivedAt = receivedAt
         self.receiptStatus = receiptStatus
         self.currentVersionNumber = currentVersionNumber
-        self.latestVersionNumber = latestVersionNumber
+        self.highestVersionNumber = highestVersionNumber
     }
+
+    public var originalTimeZoneId: String { originalTimeZone.identifier }
+
+    public var originalUtcOffsetSeconds: Int { originalTimeZone.utcOffsetSeconds }
 
     public var datePrecision: EventDatePrecision {
         occurrence.precision
     }
 
     public var resolvedTimeZone: TimeZone {
-        TimeZone(identifier: originalTimeZoneId)
-            ?? TimeZone(secondsFromGMT: originalUtcOffsetSeconds)
-            ?? .current
+        originalTimeZone.resolved
     }
 
-    /// Occurrence instant. Only meaningful when `datePrecision == .instant`; pure-date and undated entries carry no instant.
-    public var occurredAt: Date {
-        if case .instant(let date) = occurrence {
-            return date
-        }
-        return Date(timeIntervalSince1970: 0)
+    /// Occurrence instant, present only for timed entries. Pure-date and undated entries carry no instant,
+    /// so callers cannot accidentally read a fabricated epoch/1970 value.
+    public var occurredAt: Date? {
+        occurrence.instant
     }
 
     /// Calendar day this entry belongs to in its original time zone. Nil for undated entries.
@@ -269,20 +323,16 @@ public struct TimelineEntry: Identifiable, Sendable, Equatable, Hashable {
         occurrence.calendarDay(in: resolvedTimeZone)
     }
 
-    public var originalEventDay: EventCalendarDay? {
-        originalOccurrence.calendarDay(in: resolvedTimeZone)
-    }
-
     public var isCorrected: Bool {
         currentVersionNumber != 1
     }
 
     public var hasVersionHistory: Bool {
-        latestVersionNumber > 1
+        highestVersionNumber > 1
     }
 
     public var wasRevertedToOriginal: Bool {
-        latestVersionNumber > 1 && currentVersionNumber == 1
+        highestVersionNumber > 1 && currentVersionNumber == 1
     }
 }
 
@@ -344,23 +394,12 @@ public enum TimelineOrdering {
             guard let rhsDay else { return true }
             return lhsDay > rhsDay
         }
-        switch (lhs.occurrence, rhs.occurrence) {
-        case (.instant(let left), .instant(let right)):
+        if let left = lhs.occurrence.instant, let right = rhs.occurrence.instant {
             if left != right { return left > right }
-            return lhs.id.uuidString < rhs.id.uuidString
-        case (.instant, _):
-            return true
-        case (_, .instant):
-            return false
-        case (.dateOnly, .dateOnly):
-            return lhs.id.uuidString < rhs.id.uuidString
-        case (.dateOnly, .undated):
-            return true
-        case (.undated, .dateOnly):
-            return false
-        case (.undated, .undated):
-            return lhs.id.uuidString < rhs.id.uuidString
+        } else if lhs.occurrence.orderingTier != rhs.occurrence.orderingTier {
+            return lhs.occurrence.orderingTier < rhs.occurrence.orderingTier
         }
+        return lhs.id.uuidString < rhs.id.uuidString
     }
 
     public static func sorted(_ entries: [TimelineEntry]) -> [TimelineEntry] {
