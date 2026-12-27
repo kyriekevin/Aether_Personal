@@ -141,6 +141,38 @@ final class PhotoReviewRealPhotoKitDemoUITests: XCTestCase {
         }
     }
 
+    /// Gated helper for the real-PhotoKit AC5 precondition: on iOS 26.5 `simctl privacy grant
+    /// photos` produced an access row PhotoKit still reported as notDetermined, so this launches
+    /// the app once and accepts the real system "Allow Full Access" prompt instead. Runs only with
+    /// TEST_RUNNER_PA29_REAL_PHOTO_GRANT=1 on the dedicated seeded simulator.
+    @MainActor
+    func testHelper_RealPhotoKit_AuthorizeAllPhotosViaSystemPrompt() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["PA29_REAL_PHOTO_GRANT"] == "1",
+            "Photo access helper runs only with TEST_RUNNER_PA29_REAL_PHOTO_GRANT=1"
+        )
+        let app = makeApp(resetStore: true)
+        app.launch()
+        XCTAssertTrue(app.staticTexts["时光"].waitForExistence(timeout: 10))
+        openReview(in: app)
+
+        let authorize = app.buttons["review.authorizeButton"]
+        if authorize.waitForExistence(timeout: 5) {
+            authorize.tap()
+            allowPhotoAccessIfPrompted()
+        }
+        let title = app.staticTexts["review.authorization.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 20))
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline && !title.label.contains("已授权读取本机相册") {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTAssertTrue(
+            title.label.contains("已授权读取本机相册"),
+            "Expected authorized state after accepting the system prompt (actual: \(title.label))"
+        )
+    }
+
     @MainActor
     func testAC4_RealPhotoKit_Part1_AuthorizeRecommendReplaceHideAndRestartPersistence() throws {
         try XCTSkipUnless(
