@@ -160,6 +160,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createQuickCoffeeTablesIfNeeded()
         try createNoteParseTablesIfNeeded()
         try createMatterTablesIfNeeded()
+        try createSpendTablesIfNeeded()
     }
 
     /// Quick coffee tables are additive: archives from earlier tickets gain an empty table on open
@@ -917,6 +918,8 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             }
             if existing.category == .promise {
                 try pauseLinkedMatterForUndoneSourceLocked(localResultId: id, nowMs: nowMs)
+            } else if existing.category == .expenseCandidate {
+                try detachSpendLinkForUndoneCandidateLocked(localResultId: id, nowMs: nowMs)
             }
             if faultInjector.consumeFailureIfArmed() {
                 throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
@@ -2299,6 +2302,7 @@ extension SQLiteTimelineStore: PersonalStore {
         do {
             // Revoking any scope row removes every scope of that source instance + space.
             let ids = try sourceScopeRowIds(for: id)
+            try detachSpendLinksForRevokedSourcesLocked(sourceIds: ids, nowMs: Self.toEpochMs(clock.now()))
             try deleteSourceRows(ids: ids)
             try exec("COMMIT TRANSACTION;")
         } catch {

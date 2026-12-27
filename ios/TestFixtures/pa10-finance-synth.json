@@ -1,0 +1,297 @@
+{
+  "package_version": 1,
+  "kind": "personal.readonly-space-package",
+  "source_instance": "spaces-mcp/0.8.0/kapi-synth",
+  "space": {
+    "id": "finance-synth",
+    "name": "支付与财富（合成）"
+  },
+  "observed_at": "2026-12-26T04:34:00Z",
+  "scope": {
+    "complete": true,
+    "categories": [
+      {
+        "space_id": "finance-synth",
+        "category_key": "expense",
+        "category_name": "消费明细",
+        "kind": "business",
+        "fields": [
+          "amount",
+          "category",
+          "currency",
+          "date",
+          "evidence_ref",
+          "note",
+          "original_expense_id",
+          "payer",
+          "record_status",
+          "reimbursement_role",
+          "tags"
+        ]
+      },
+      {
+        "space_id": "finance-synth",
+        "category_key": "budget",
+        "category_name": "分类预算",
+        "kind": "business",
+        "fields": [
+          "category",
+          "currency",
+          "limit",
+          "period",
+          "spent",
+          "tx_count"
+        ]
+      }
+    ]
+  },
+  "entry_count": 12,
+  "content_fingerprint": "0972a7fc701e22c70a6bae169ac186a1a92aa5d4d14555c1ce43e607dbd6d5bb",
+  "entries": [
+    {
+      "id": "exp-lunch-286",
+      "space_id": "finance-synth",
+      "category_key": "expense",
+      "title": "周六午饭",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "date": "2026-12-26",
+        "amount": 286,
+        "currency": "CNY",
+        "category": "餐饮",
+        "note": "周六地铁前午饭",
+        "evidence_ref": "kapi:2026-12-26#lunch-1"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "da1767e986386b844ba074ec2ac41a9d414cafb39f8c9cf68c744b34029c79b7",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "exp-reimb-orig",
+      "space_id": "finance-synth",
+      "category_key": "expense",
+      "title": "外套原单",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "date": "2026-12-26",
+        "amount": 100,
+        "currency": "CNY",
+        "category": "购物",
+        "tags": [
+          "部分报销"
+        ],
+        "evidence_ref": "kapi:2026-12-26#orig-100"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "a93e0dfc379e44f8d12655947598797ce4de78d33c87316aa1de9dc2bbbeff18",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "exp-reimb-diff",
+      "space_id": "finance-synth",
+      "category_key": "expense",
+      "title": "报销差额",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "date": "2026-12-26",
+        "amount": 30,
+        "currency": "CNY",
+        "category": "购物",
+        "reimbursement_role": "reimbursement_diff",
+        "original_expense_id": "exp-reimb-orig",
+        "evidence_ref": "kapi:2026-12-26#diff-30"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "1c6d9d2e363088774ea9d9863b129d097497dfb392ef476f832ba883172a4423",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "exp-reimb-refund",
+      "space_id": "finance-synth",
+      "category_key": "expense",
+      "title": "报销回款",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "date": "2026-12-26",
+        "amount": -10,
+        "currency": "CNY",
+        "category": "购物",
+        "tags": [
+          "报销回款"
+        ],
+        "original_expense_id": "exp-reimb-orig",
+        "evidence_ref": "kapi:2026-12-26#refund-10"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "441b13613da86024954d644c6e4e67bacb4ae37c37ac20c621d63811c1dd49a7",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "exp-unknown-tag",
+      "space_id": "finance-synth",
+      "category_key": "expense",
+      "title": "待定报销单",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "date": "2026-12-25",
+        "amount": 90,
+        "currency": "CNY",
+        "category": "购物",
+        "tags": [
+          "部分报销中"
+        ],
+        "evidence_ref": "kapi:2026-12-25#unk"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "2505215b7d510d1a6edd7200ecbbee9f5d73354418c5eecef96e98a35a5d147c",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "exp-crossday-diff",
+      "space_id": "finance-synth",
+      "category_key": "expense",
+      "title": "跨天报销差额",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "date": "2026-12-25",
+        "amount": 25,
+        "currency": "CNY",
+        "category": "交通",
+        "reimbursement_role": "reimbursement_diff",
+        "evidence_ref": "kapi:2026-12-25#crossday"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "85df9c0df2bd4bc14624a4547a70357c3b75ff62b11a632f17f9f4ca8b1512ec",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "exp-no-voucher",
+      "space_id": "finance-synth",
+      "category_key": "expense",
+      "title": "无凭证简记",
+      "status": "done",
+      "phase": "done",
+      "values": {
+        "date": "2026-12-25",
+        "amount": 40,
+        "currency": "CNY",
+        "category": "餐饮",
+        "note": "仅基础消费字段"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "905f3702f10d85b0f579e5c8e0d585ce04db6b9fc2c6e19ecba4b40052a9f1db",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "exp-void",
+      "space_id": "finance-synth",
+      "category_key": "expense",
+      "title": "作废订单",
+      "status": "作废",
+      "phase": "done",
+      "values": {
+        "date": "2026-12-25",
+        "amount": 150,
+        "currency": "CNY",
+        "category": "购物",
+        "record_status": "void",
+        "evidence_ref": "kapi:2026-12-25#void"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "0e7e361983920d4f9abaf4d2c0d19e635ebca20672c7f90a6a45ae68eec1582a",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "exp-other-payer",
+      "space_id": "finance-synth",
+      "category_key": "expense",
+      "title": "他付聚餐",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "date": "2026-12-25",
+        "amount": 120,
+        "currency": "CNY",
+        "category": "餐饮",
+        "payer": "朋友",
+        "evidence_ref": "kapi:2026-12-25#other"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "4203fecfcfb37890f2b6e0d096c801af5bcf7faab5c0cf450f029730ce72d4d7",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "exp-plan",
+      "space_id": "finance-synth",
+      "category_key": "expense",
+      "title": "未发生周末计划",
+      "status": "计划",
+      "phase": "plan",
+      "values": {
+        "date": "2026-12-26",
+        "amount": 300,
+        "currency": "CNY",
+        "category": "餐饮",
+        "record_status": "unoccurred_plan"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "c093a4c27958576c4e5efe0a3b2bae0e83d64423bc3aca66d4a2d4795aa0535b",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "exp-usd-1",
+      "space_id": "finance-synth",
+      "category_key": "expense",
+      "title": "云盘工具",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "date": "2026-12-26",
+        "amount": "12.50",
+        "currency": "USD",
+        "category": "软件",
+        "evidence_ref": "kapi:2026-12-26#usd-1"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "7acc801d16615feeb67e406f7b5ca47f29c186b1aae4a275182dd10298b83d64",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "bud-dining",
+      "space_id": "finance-synth",
+      "category_key": "budget",
+      "title": "餐饮预算",
+      "status": "active",
+      "phase": "doing",
+      "values": {
+        "category": "餐饮",
+        "spent": 286,
+        "limit": 1200,
+        "tx_count": 1,
+        "currency": "CNY",
+        "period": "2026-12"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "e285a53cef5190a80c00b7c011d550b1b088693fbcacb5cd88ec97491f38722f",
+      "observed_at": "2026-12-26T04:34:00Z"
+    }
+  ]
+}
