@@ -21,6 +21,7 @@ struct PersonalApp: App {
     @State private var quickCoffeeViewModel: QuickCoffeeViewModel
     @State private var noteParseViewModel: NoteParseViewModel
     @State private var matterViewModel: MatterViewModel
+    @State private var spendViewModel: SpendViewModel
 
     init() {
         #if DEBUG
@@ -62,6 +63,15 @@ struct PersonalApp: App {
                 faultInjector: faultInjector
             )
         }
+        #if DEBUG
+        if let packagePath = Self.stringValue(after: "--personal-import-package", in: args),
+           !packagePath.isEmpty,
+           let data = try? Data(contentsOf: URL(fileURLWithPath: packagePath)),
+           let pkg = try? SpacePackageValidator.parse(data),
+           let store = try? makeStore() {
+            _ = try? store.applyPackage(pkg)
+        }
+        #endif
         let vm = TimelineViewModel(storeFactory: makeStore, clock: clock)
         vm.loadEntries()
 
@@ -104,6 +114,9 @@ struct PersonalApp: App {
         )
         matterVM.loadMatters()
 
+        let spendVM = SpendViewModel(storeFactory: makeStore)
+        spendVM.reload()
+
         _viewModel = State(initialValue: vm)
         _spacesViewModel = State(initialValue: spacesVM)
         _savedLinksViewModel = State(initialValue: savedLinksVM)
@@ -111,6 +124,7 @@ struct PersonalApp: App {
         _quickCoffeeViewModel = State(initialValue: quickCoffeeVM)
         _noteParseViewModel = State(initialValue: noteParseVM)
         _matterViewModel = State(initialValue: matterVM)
+        _spendViewModel = State(initialValue: spendVM)
     }
 
     var body: some Scene {
@@ -122,7 +136,8 @@ struct PersonalApp: App {
                 photoReviewViewModel: photoReviewViewModel,
                 quickCoffeeViewModel: quickCoffeeViewModel,
                 noteParseViewModel: noteParseViewModel,
-                matterViewModel: matterViewModel
+                matterViewModel: matterViewModel,
+                spendViewModel: spendViewModel
             )
             .tint(.indigo)
             .onChange(of: scenePhase) { _, newPhase in
@@ -136,6 +151,8 @@ struct PersonalApp: App {
                 quickCoffeeViewModel.refreshToday()
                 // Re-evaluate due/actionable local matters against the current clock on foreground.
                 matterViewModel.loadMatters()
+                // Refresh read-only spend reconciliation view on foreground.
+                spendViewModel.reload()
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }

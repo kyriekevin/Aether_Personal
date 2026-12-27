@@ -5,6 +5,7 @@ import PersonalCore
 struct SpacesScreen: View {
     @Bindable var viewModel: SpacesViewModel
     let matterViewModel: MatterViewModel?
+    let spendViewModel: SpendViewModel?
     let timelineViewModel: TimelineViewModel?
     let noteParseViewModel: NoteParseViewModel?
     @State private var isPickerPresented = false
@@ -14,20 +15,25 @@ struct SpacesScreen: View {
     init(
         viewModel: SpacesViewModel,
         matterViewModel: MatterViewModel? = nil,
+        spendViewModel: SpendViewModel? = nil,
         timelineViewModel: TimelineViewModel? = nil,
         noteParseViewModel: NoteParseViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.matterViewModel = matterViewModel
+        self.spendViewModel = spendViewModel
         self.timelineViewModel = timelineViewModel
         self.noteParseViewModel = noteParseViewModel
     }
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
                 if let matterViewModel {
                     mattersEntryCard(matterViewModel)
+                }
+                if let spendViewModel {
+                    spendEntryCard(spendViewModel)
                 }
 
                 headerCard
@@ -56,6 +62,7 @@ struct SpacesScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             _ = matterViewModel?.loadMatters()
+            _ = spendViewModel?.reload()
         }
         .navigationDestination(item: $viewModel.navigationTarget) { _ in
             SourceDetailScreen(viewModel: viewModel)
@@ -101,6 +108,7 @@ struct SpacesScreen: View {
         ) { source in
             Button("撤掉", role: .destructive) {
                 viewModel.revokeSource(id: source.id)
+                _ = spendViewModel?.reload()
                 revokeCandidate = nil
             }
             .accessibilityIdentifier("spaces.revoke.confirm")
@@ -162,6 +170,55 @@ struct SpacesScreen: View {
         .accessibilityIdentifier("spaces.matters.openButton")
         .accessibilityLabel("进行中的事项，到时可处理 \(matterViewModel.actionableCount) 件，等待与稍后 \(matterViewModel.upcomingMatters.count) 件")
         .accessibilityHint("轻点查看本机到时可处理与等待中的事项")
+    }
+
+    private func spendEntryCard(_ spendViewModel: SpendViewModel) -> some View {
+        let snapshot = spendViewModel.snapshot
+        let anomalyCount = snapshot.anomalies.count
+        let unlinkedCount = snapshot.unlinkedCandidates.count
+        return NavigationLink {
+            SpendScreen(viewModel: spendViewModel)
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
+                    Label("支付核对", systemImage: "yensign.circle")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                } trailing: {
+                    Label(
+                        anomalyCount > 0 ? "异常 \(anomalyCount) 项" : "只读对照",
+                        systemImage: anomalyCount > 0 ? "exclamationmark.triangle.fill" : "checkmark.shield"
+                    )
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(anomalyCount > 0 ? Color(.systemOrange) : Color.indigo)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(anomalyCount > 0 ? Color(.systemOrange).opacity(0.14) : Color.indigo.opacity(0.12))
+                    )
+                    .accessibilityIdentifier("spaces.spend.badge")
+                }
+
+                Text("待关联候选 \(unlinkedCount) 笔 · 币种 \(snapshot.currencySummaries.count) 类 · 手动 1 对 1 关联，不写原账源")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("spaces.spend.summary")
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("spaces.spend.openButton")
+        .accessibilityLabel("支付核对，待关联候选 \(unlinkedCount) 笔，异常 \(anomalyCount) 项")
+        .accessibilityHint("轻点查看已导入消费流水与本机支出候选的只读核对")
     }
 
     private var headerCard: some View {
@@ -387,6 +444,7 @@ struct SpacesScreen: View {
     @discardableResult
     func confirmPreviewImport() -> SpaceImportOutcome? {
         let outcome = viewModel.confirmImport()
+        _ = spendViewModel?.reload()
         if outcome == nil, let error = viewModel.importErrorMessage {
             UIAccessibility.post(notification: .announcement, argument: error)
         }

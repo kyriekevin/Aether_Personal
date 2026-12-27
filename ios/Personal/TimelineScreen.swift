@@ -22,6 +22,8 @@ struct TimelineScreen: View {
     let noteParseViewModel: NoteParseViewModel?
     // Optional only so pre-PA-08 harnesses/tests can mount the timeline without local follow-up matters.
     let matterViewModel: MatterViewModel?
+    // Optional only so pre-PA-10 harnesses/tests can mount the timeline without spend reconciliation.
+    let spendViewModel: SpendViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
     @State private var isOccurrenceSheetPresented = false
@@ -33,7 +35,8 @@ struct TimelineScreen: View {
         photoReviewViewModel: PhotoReviewViewModel? = nil,
         quickCoffeeViewModel: QuickCoffeeViewModel? = nil,
         noteParseViewModel: NoteParseViewModel? = nil,
-        matterViewModel: MatterViewModel? = nil
+        matterViewModel: MatterViewModel? = nil,
+        spendViewModel: SpendViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
@@ -42,6 +45,7 @@ struct TimelineScreen: View {
         self.quickCoffeeViewModel = quickCoffeeViewModel
         self.noteParseViewModel = noteParseViewModel
         self.matterViewModel = matterViewModel
+        self.spendViewModel = spendViewModel
     }
 
     var body: some View {
@@ -103,6 +107,7 @@ struct TimelineScreen: View {
                             SpacesScreen(
                                 viewModel: spacesViewModel,
                                 matterViewModel: matterViewModel,
+                                spendViewModel: spendViewModel,
                                 timelineViewModel: viewModel,
                                 noteParseViewModel: noteParseViewModel
                             )

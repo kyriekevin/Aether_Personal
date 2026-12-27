@@ -428,6 +428,9 @@ public enum TimelineStoreError: Error, Sendable, Equatable {
     case staleMatterRevision
     case illegalMatterTransition(String)
     case invalidMatter(String)
+    case spendLinkNotFound
+    case invalidSpendLink(String)
+    case spendLinkConflict(String)
 }
 
 public protocol TimelineClock: Sendable {
