@@ -159,6 +159,15 @@ public enum PrivacyDataRegistry {
             deletionScopes: [.ownPersonalData, .allLocalData],
             ownershipNote: "你主动隐藏每日代表照片的日期列表"
         ),
+        PrivacyRegisteredModule(
+            id: "entry_review_metadata",
+            storageKind: .sqliteTable,
+            displayName: "记录回顾可见性与精选标记",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "每条记录的仅自己看/可分享与精选/隐藏标记"
+        ),
 
         // MARK: Imported external read-only source copies
         PrivacyRegisteredModule(

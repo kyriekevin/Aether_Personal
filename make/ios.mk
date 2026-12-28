@@ -27,6 +27,8 @@ IOS_PA21_AX_LIGHT_TEST := PersonalUITests/PrivacyUITests/testAX_LargeTextLightMo
 IOS_PA21_AX_DARK_TEST := PersonalUITests/PrivacyUITests/testAX_LargeTextDarkModePrivacyUsable
 IOS_PA30_AX_LIGHT_TEST := PersonalUITests/PhotoCalendarUITests/testAX_LargeTextLightModePhotoCalendarUsable
 IOS_PA30_AX_DARK_TEST := PersonalUITests/PhotoCalendarUITests/testAX_LargeTextDarkModePhotoCalendarUsable
+IOS_PA31_AX_LIGHT_TEST := PersonalUITests/StageReviewUITests/testAX_LargeTextLightModeStageReviewUsable
+IOS_PA31_AX_DARK_TEST := PersonalUITests/StageReviewUITests/testAX_LargeTextDarkModeStageReviewUsable
 # Optional override for the AC4 Mac-generated package demo; verify-ios leaves this empty and
 # uses the committed shared fixtures in ios/TestFixtures (no installed Spaces binary needed).
 PA03_PACKAGE_DIR ?=
@@ -52,8 +54,10 @@ PA14_EVIDENCE_DIR ?=
 PA21_EVIDENCE_DIR ?=
 # Optional output directory for PA-30 demo & accessibility screenshots.
 PA30_EVIDENCE_DIR ?=
+# Optional output directory for PA-31 demo & accessibility screenshots.
+PA31_EVIDENCE_DIR ?=
 # Test-runner environment shared by the UI and accessibility stages below.
-IOS_TEST_RUNNER_ENV := TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" TEST_RUNNER_PA04_EVIDENCE_DIR="$(PA04_EVIDENCE_DIR)" TEST_RUNNER_PA05_EVIDENCE_DIR="$(PA05_EVIDENCE_DIR)" TEST_RUNNER_PA29_EVIDENCE_DIR="$(PA29_AX_EVIDENCE_DIR)" TEST_RUNNER_PA06_EVIDENCE_DIR="$(PA06_EVIDENCE_DIR)" TEST_RUNNER_PA07_EVIDENCE_DIR="$(PA07_EVIDENCE_DIR)" TEST_RUNNER_PA08_EVIDENCE_DIR="$(PA08_EVIDENCE_DIR)" TEST_RUNNER_PA10_EVIDENCE_DIR="$(PA10_EVIDENCE_DIR)" TEST_RUNNER_PA13_EVIDENCE_DIR="$(PA13_EVIDENCE_DIR)" TEST_RUNNER_PA14_EVIDENCE_DIR="$(PA14_EVIDENCE_DIR)" TEST_RUNNER_PA21_EVIDENCE_DIR="$(PA21_EVIDENCE_DIR)" TEST_RUNNER_PA30_EVIDENCE_DIR="$(PA30_EVIDENCE_DIR)"
+IOS_TEST_RUNNER_ENV := TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" TEST_RUNNER_PA04_EVIDENCE_DIR="$(PA04_EVIDENCE_DIR)" TEST_RUNNER_PA05_EVIDENCE_DIR="$(PA05_EVIDENCE_DIR)" TEST_RUNNER_PA29_EVIDENCE_DIR="$(PA29_AX_EVIDENCE_DIR)" TEST_RUNNER_PA06_EVIDENCE_DIR="$(PA06_EVIDENCE_DIR)" TEST_RUNNER_PA07_EVIDENCE_DIR="$(PA07_EVIDENCE_DIR)" TEST_RUNNER_PA08_EVIDENCE_DIR="$(PA08_EVIDENCE_DIR)" TEST_RUNNER_PA10_EVIDENCE_DIR="$(PA10_EVIDENCE_DIR)" TEST_RUNNER_PA13_EVIDENCE_DIR="$(PA13_EVIDENCE_DIR)" TEST_RUNNER_PA14_EVIDENCE_DIR="$(PA14_EVIDENCE_DIR)" TEST_RUNNER_PA21_EVIDENCE_DIR="$(PA21_EVIDENCE_DIR)" TEST_RUNNER_PA30_EVIDENCE_DIR="$(PA30_EVIDENCE_DIR)" TEST_RUNNER_PA31_EVIDENCE_DIR="$(PA31_EVIDENCE_DIR)"
 
 define FIND_SIM_UDID
 xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(IOS_SIM_NAME)'), ''))"
@@ -135,6 +139,8 @@ ios-test-ui: ios-generate ios-ensure-sim
 		-skip-testing:$(IOS_PA21_AX_DARK_TEST) \
 		-skip-testing:$(IOS_PA30_AX_LIGHT_TEST) \
 		-skip-testing:$(IOS_PA30_AX_DARK_TEST) \
+		-skip-testing:$(IOS_PA31_AX_LIGHT_TEST) \
+		-skip-testing:$(IOS_PA31_AX_DARK_TEST) \
 		CODE_SIGN_IDENTITY=- && \
 	(xcrun simctl ui "$$UDID" content_size accessibility-extra-extra-large; \
 	xcrun simctl ui "$$UDID" appearance light; \
@@ -154,6 +160,7 @@ ios-test-ui: ios-generate ios-ensure-sim
 		-only-testing:$(IOS_PA14_AX_LIGHT_TEST) \
 		-only-testing:$(IOS_PA21_AX_LIGHT_TEST) \
 		-only-testing:$(IOS_PA30_AX_LIGHT_TEST) \
+		-only-testing:$(IOS_PA31_AX_LIGHT_TEST) \
 		CODE_SIGN_IDENTITY=-; \
 	RC=$$?; \
 	if [ $$RC -eq 0 ]; then \
@@ -173,6 +180,7 @@ ios-test-ui: ios-generate ios-ensure-sim
 			-only-testing:$(IOS_PA14_AX_DARK_TEST) \
 			-only-testing:$(IOS_PA21_AX_DARK_TEST) \
 			-only-testing:$(IOS_PA30_AX_DARK_TEST) \
+			-only-testing:$(IOS_PA31_AX_DARK_TEST) \
 			CODE_SIGN_IDENTITY=-; \
 		RC=$$?; \
 	fi; \

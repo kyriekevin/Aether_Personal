@@ -87,6 +87,22 @@ public struct EventCalendarDay: Hashable, Sendable, Comparable, CustomStringConv
         return calendar
     }()
 
+    /// Midnight UTC representation used solely for pure calendar day arithmetic and coarse SQL range bounds;
+    /// never stored as an event occurrence timestamp.
+    public var gmtCalendarDate: Date? {
+        Self.pureCalendar.date(from: DateComponents(year: year, month: month, day: day))
+    }
+
+    /// Exact number of whole calendar days from `self` to `other`.
+    public func days(until other: EventCalendarDay) -> Int {
+        guard let startDate = gmtCalendarDate,
+              let endDate = other.gmtCalendarDate,
+              let days = Self.pureCalendar.dateComponents([.day], from: startDate, to: endDate).day else {
+            return 0
+        }
+        return days
+    }
+
     public func addingDays(_ delta: Int) -> EventCalendarDay {
         let calendar = Self.pureCalendar
         var components = DateComponents()

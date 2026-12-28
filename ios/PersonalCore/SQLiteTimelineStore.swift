@@ -163,6 +163,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createSpendTablesIfNeeded()
         try createScreenshotTablesIfNeeded()
         try createPlaceTablesIfNeeded()
+        try createStageReviewTablesIfNeeded()
         try createPrivacyMetaTablesIfNeeded()
     }
 

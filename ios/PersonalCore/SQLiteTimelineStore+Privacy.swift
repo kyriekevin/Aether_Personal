@@ -58,6 +58,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             let photoUserOverridesCount = try queryCountLocked(
                 "SELECT COUNT(*) FROM photo_recommendations WHERE source = 'user_replaced';"
             )
+            let reviewMetadataCount = try tableRowCountLocked("entry_review_metadata")
 
             let importedSourcesCount = try tableRowCountLocked("space_sources")
             let importedEntriesCount = try tableRowCountLocked("space_entries")
@@ -161,6 +162,15 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "项",
                     exportIncluded: true,
                     ownershipNote: "你隐藏的日期与手动替换的代表照片记录"
+                ),
+                PrivacyDataCategoryCount(
+                    id: "own.review_metadata",
+                    displayName: "回顾可见性与精选标记",
+                    ownership: .ownPersonal,
+                    itemCount: reviewMetadataCount,
+                    unit: "条",
+                    exportIncluded: true,
+                    ownershipNote: "记录的仅自己看/可分享与精选/隐藏标记"
                 ),
 
                 // Imported external read-only source copies
@@ -421,6 +431,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         try runStatement("DELETE FROM local_result_receipts;", bind: { _ in })
         try runStatement("DELETE FROM local_results;", bind: { _ in })
         try runStatement("DELETE FROM receipts;", bind: { _ in })
+        try runStatement("DELETE FROM entry_review_metadata;", bind: { _ in })
         try runStatement("DELETE FROM event_versions;", bind: { _ in })
         try runStatement("DELETE FROM events;", bind: { _ in })
         try runStatement("DELETE FROM captures;", bind: { _ in })
@@ -522,6 +533,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             let photoUserOverrides = try queryCountLocked(
                 "SELECT COUNT(*) FROM photo_recommendations WHERE source = 'user_replaced';"
             )
+            let reviewMetadata = try tableRowCountLocked("entry_review_metadata")
             let parseCache = try tableRowCountLocked("note_parse_requests")
                 + (try tableRowCountLocked("note_parse_candidates"))
             let shareFiles = countShareQueueArtifacts(shareQueue: shareQueue)
@@ -537,6 +549,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 PrivacyDeletionImpactItem(id: "own.screenshot_files", displayName: "受保护截图附件", count: screenshotFiles, unit: "份", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.places", displayName: "地点清单与到访记录", count: places, unit: "处", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.photo_overrides", displayName: "照片回顾个人设置", count: photoHidden + photoUserOverrides, unit: "项", actionSummary: "清除"),
+                PrivacyDeletionImpactItem(id: "own.review_metadata", displayName: "回顾可见性与精选标记", count: reviewMetadata, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.note_parse", displayName: "单条解析缓存", count: parseCache, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.share_queue", displayName: "待处理分享任务与查重索引", count: shareFiles, unit: "份", actionSummary: "清除")
             ])
@@ -583,7 +596,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         switch scope {
         case .importedSourcesAndCaches:
             try appendImportedAndCacheItems(includeSpendDetach: true, includeParseCache: true, photoCacheOnlyAuto: true)
-            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、收藏、受保护截图附件、地点记录与照片回顾个人设置。"
+            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、收藏、受保护截图附件、地点记录、照片回顾个人设置及回顾可见性与精选标记。"
         case .ownPersonalData:
             try appendOwnItems()
             preservedSummary = "将保留已导入的外来只读 Persona 空间副本与搜索索引。"
@@ -652,6 +665,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         let screenshotExtractions = try exportScreenshotExtractionsLocked()
         let places = try exportPlacesLocked()
         let photoOverrides = try exportPhotoReviewOverridesLocked()
+        let reviewMetadata = try exportEntryReviewMetadataLocked()
 
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -675,7 +689,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             savedLinks: savedLinks,
             screenshotExtractions: screenshotExtractions,
             places: places,
-            photoReviewOverrides: photoOverrides
+            photoReviewOverrides: photoOverrides,
+            entryReviewMetadata: reviewMetadata
         )
     }
 
@@ -1150,6 +1165,27 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             hiddenDays: hiddenDays,
             userReplacedRecommendations: overrides
         )
+    }
+
+    private func exportEntryReviewMetadataLocked() throws -> [ExportedEntryReviewMetadata] {
+        try queryExportRowsLocked(
+            sql: """
+                SELECT entry_id, visibility, curation, updated_at_ms
+                FROM entry_review_metadata
+                ORDER BY entry_id ASC;
+                """,
+            context: "记录回顾可见性与精选标记"
+        ) { stmt in
+            guard let entryId = columnText(stmt, 0),
+                  let visibility = columnText(stmt, 1),
+                  let curation = columnText(stmt, 2) else { return nil }
+            return ExportedEntryReviewMetadata(
+                entryId: entryId,
+                visibility: visibility,
+                curation: curation,
+                updatedAtMs: sqlite3_column_int64(stmt, 3)
+            )
+        }
     }
 
     // MARK: - File-Backed Storage Helpers

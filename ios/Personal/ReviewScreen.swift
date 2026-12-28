@@ -4,26 +4,64 @@ import PersonalCore
 
 struct ReviewScreen: View {
     @Bindable var viewModel: PhotoReviewViewModel
+    let stageReviewViewModel: StageReviewViewModel?
+    let timelineViewModel: TimelineViewModel?
+    let noteParseViewModel: NoteParseViewModel?
+    let matterViewModel: MatterViewModel?
+
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var selectedMetricForSources: StageReviewMetricKind?
+    @State private var isCustomRangeSheetPresented = false
+    @State private var selectedFeaturedEntryId: UUID?
+
+    init(
+        viewModel: PhotoReviewViewModel,
+        stageReviewViewModel: StageReviewViewModel? = nil,
+        timelineViewModel: TimelineViewModel? = nil,
+        noteParseViewModel: NoteParseViewModel? = nil,
+        matterViewModel: MatterViewModel? = nil
+    ) {
+        self.viewModel = viewModel
+        self.stageReviewViewModel = stageReviewViewModel
+        self.timelineViewModel = timelineViewModel
+        self.noteParseViewModel = noteParseViewModel
+        self.matterViewModel = matterViewModel
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                authorizationCard
+                if stageReviewViewModel == nil || viewModel.canRequestAuthorization {
+                    authorizationCard
+                }
+
+                if let stageReviewViewModel {
+                    stageControlsCard(stageReviewViewModel)
+
+                    if let stageError = stageReviewViewModel.errorMessage {
+                        InlineErrorCard(message: stageError, accessibilityIdentifier: "review.stage.error")
+                    }
+
+                    if let summary = stageReviewViewModel.summary {
+                        metricsSection(summary)
+                        if !summary.featuredEntries.isEmpty {
+                            featuredSection(summary)
+                        }
+                    }
+
+                    aiNarrativeCard(stageReviewViewModel)
+
+                    if !viewModel.canRequestAuthorization {
+                        authorizationCard
+                    }
+                }
 
                 if let errorMessage = viewModel.errorMessage {
                     InlineErrorCard(message: errorMessage, accessibilityIdentifier: "review.error")
                 }
 
-                if viewModel.dayCards.isEmpty {
-                    loadingCard
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(viewModel.dayCards) { card in
-                            ReviewDayCardView(viewModel: viewModel, card: card)
-                        }
-                    }
-                }
+                dailyPhotoCardsSection
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -31,13 +69,416 @@ struct ReviewScreen: View {
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("回顾")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            _ = stageReviewViewModel?.reload()
+        }
         .task {
             _ = await viewModel.loadReview()
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
+            _ = stageReviewViewModel?.reload()
             // Full reload only while the review page is on screen; app-level foreground checks stay lightweight.
             Task { _ = await viewModel.loadReview() }
+        }
+        .sheet(
+            item: $selectedMetricForSources,
+            onDismiss: {
+                _ = stageReviewViewModel?.reload()
+                Task { _ = await viewModel.loadReview() }
+            }
+        ) { metricKind in
+            if let stageReviewViewModel {
+                StageMetricSourcesSheet(
+                    stageReviewViewModel: stageReviewViewModel,
+                    metricKind: metricKind,
+                    timelineViewModel: timelineViewModel,
+                    noteParseViewModel: noteParseViewModel,
+                    matterViewModel: matterViewModel,
+                    onEntriesMutated: {
+                        Task { _ = await viewModel.loadReview() }
+                    }
+                )
+            }
+        }
+        .sheet(
+            isPresented: $isCustomRangeSheetPresented,
+            onDismiss: {
+                stageReviewViewModel?.clearError()
+            }
+        ) {
+            if let stageReviewViewModel {
+                CustomStageRangeSheet(
+                    initialStartDay: stageReviewViewModel.activeRange.startDay,
+                    initialEndDay: stageReviewViewModel.activeRange.endDay,
+                    timeZone: timelineViewModel?.timeZone ?? TimeZone.current
+                ) { startDay, endDay in
+                    if stageReviewViewModel.applyCustomRange(startDay: startDay, endDay: endDay) {
+                        UIAccessibility.post(notification: .announcement, argument: "已应用自定义阶段区间")
+                        return nil
+                    }
+                    return stageReviewViewModel.errorMessage ?? StageReviewRange.invalidRangeMessage
+                }
+            }
+        }
+        .navigationDestination(item: $selectedFeaturedEntryId) { entryId in
+            if let timelineViewModel {
+                EntryDetailScreen(
+                    viewModel: timelineViewModel,
+                    entryId: entryId,
+                    noteParseViewModel: noteParseViewModel,
+                    matterViewModel: matterViewModel,
+                    stageReviewViewModel: stageReviewViewModel
+                )
+            }
+        }
+        .onChange(of: selectedFeaturedEntryId) { _, newValue in
+            if newValue == nil {
+                _ = timelineViewModel?.loadEntries()
+                _ = stageReviewViewModel?.reload()
+                Task { _ = await viewModel.loadReview() }
+            }
+        }
+    }
+
+    // MARK: - PA-31 Stage Controls, Deterministic Metrics, Highlights & Optional AI Notice
+
+    private func stageControlsCard(_ stageVM: StageReviewViewModel) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("阶段回顾")
+                .font(.headline)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("review.stage.header")
+
+            WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                ForEach(StageReviewPreset.allCases) { presetOption in
+                    SelectablePillButton(
+                        title: presetOption.displayTitle,
+                        systemImage: nil,
+                        isSelected: stageVM.preset == presetOption,
+                        horizontalPadding: 14,
+                        accessibilityIdentifier: "review.stage.preset.\(presetOption.rawValue)"
+                    ) {
+                        if presetOption == .custom {
+                            isCustomRangeSheetPresented = true
+                        } else {
+                            stageVM.selectPreset(presetOption)
+                        }
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(stageVM.activeRange.displayTitle(for: stageVM.preset))
+                    .font(.title3.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("review.stage.rangeTitle")
+
+                Text("区间 \(stageVM.activeRange.halfOpenNotation) · 按发生地当地日归属")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("review.stage.halfOpenRange")
+            }
+
+            if stageVM.preset == .custom {
+                Button {
+                    isCustomRangeSheetPresented = true
+                } label: {
+                    Label("调整自定义起止日期", systemImage: "calendar.badge.clock")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+                .accessibilityIdentifier("review.stage.editCustomRangeButton")
+            } else {
+                AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 8) {
+                    Button {
+                        stageVM.shiftPeriod(by: -1)
+                    } label: {
+                        Label(stageVM.preset == .weekly ? "上一周" : "上个月", systemImage: "chevron.left")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.indigo)
+                    .accessibilityIdentifier("review.stage.prevPeriod")
+                } trailing: {
+                    Button {
+                        stageVM.shiftPeriod(by: 1)
+                    } label: {
+                        Label(stageVM.preset == .weekly ? "下一周" : "下个月", systemImage: "chevron.right")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.indigo)
+                    .accessibilityIdentifier("review.stage.nextPeriod")
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("回顾版本")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                    ForEach(StageReviewMode.allCases) { modeOption in
+                        SelectablePillButton(
+                            title: modeOption.displayTitle,
+                            systemImage: modeOption.systemImage,
+                            isSelected: stageVM.mode == modeOption,
+                            accessibilityIdentifier: "review.stage.mode.\(modeOption.rawValue)"
+                        ) {
+                            stageVM.selectMode(modeOption)
+                        }
+                    }
+                }
+
+                Text(stageVM.mode.detailText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("review.stage.modeDetail")
+
+                if let summary = stageVM.summary,
+                   summary.excludedHiddenCount > 0 || summary.excludedPrivateCount > 0 {
+                    Text(exclusionNote(for: summary))
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.indigo)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("review.stage.exclusionNotice")
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("review.stage.controlsCard")
+    }
+
+    private func exclusionNote(for summary: StageReviewSummary) -> String {
+        var parts: [String] = []
+        if summary.excludedHiddenCount > 0 {
+            parts.append("已排除 \(summary.excludedHiddenCount) 条隐藏记录")
+        }
+        if summary.excludedPrivateCount > 0 {
+            parts.append("可分享版本已排除 \(summary.excludedPrivateCount) 条仅自己看记录")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func metricsSection(_ summary: StageReviewSummary) -> some View {
+        let columns: [GridItem] = dynamicTypeSize.isAccessibilitySize
+            ? [GridItem(.flexible())]
+            : [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+
+        VStack(alignment: .leading, spacing: 12) {
+            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
+                Text("自动统计")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("review.stage.metricsTitle")
+            } trailing: {
+                Text("点任一项回查来源")
+                    .font(.footnote)
+                    .foregroundStyle(.indigo)
+            }
+
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(summary.metrics) { metric in
+                    metricCard(metric)
+                }
+            }
+        }
+    }
+
+    private func metricCard(_ metric: StageReviewMetric) -> some View {
+        Button {
+            selectedMetricForSources = metric.kind
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: metric.kind.systemImage)
+                        .foregroundStyle(.indigo)
+                        .accessibilityHidden(true)
+                    Text(metric.kind.displayTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+
+                Text(metric.formattedValue)
+                    .font(.title3.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("review.metric.\(metric.kind.rawValue).value")
+
+                if let secondary = metric.secondaryValueText {
+                    Text(secondary)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("review.metric.\(metric.kind.rawValue).secondary")
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("review.metric.\(metric.kind.rawValue)")
+        .accessibilityLabel("\(metric.kind.displayTitle)，\(metric.formattedValue)")
+        .accessibilityValue(metric.secondaryValueText ?? "")
+        .accessibilityHint("点按查看计算口径与来源记录")
+    }
+
+    private func featuredSection(_ summary: StageReviewSummary) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("精选记录（\(summary.featuredEntries.count) 条）", systemImage: "star.fill")
+                .font(.headline)
+                .foregroundStyle(.indigo)
+                .accessibilityIdentifier("review.stage.featuredTitle")
+
+            ForEach(summary.featuredEntries) { item in
+                Button {
+                    _ = timelineViewModel?.loadEntries()
+                    selectedFeaturedEntryId = item.entryId
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
+                            Text("\(item.occurredDay.isoString) · \(item.timeText)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        } trailing: {
+                            Label(item.visibility.displayTitle, systemImage: item.visibility.systemImage)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.indigo)
+                        }
+                        Text(item.rawText)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Color(.secondarySystemGroupedBackground))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("review.featured.\(item.entryId.uuidString)")
+            }
+        }
+    }
+
+    private func aiNarrativeCard(_ stageVM: StageReviewViewModel) -> some View {
+        let status = stageVM.narrativeStatus
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(.indigo)
+                    .accessibilityHidden(true)
+                Text("AI 叙述（可选）")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .accessibilityIdentifier("review.ai.title")
+            }
+
+            Text(status.displayTitle)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.indigo)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("review.ai.status")
+
+            Text(status.detailText)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("review.ai.detail")
+
+            Text(status.policyNotice)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("review.ai.policy")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("review.ai.card")
+    }
+
+    // MARK: - Daily Representative Photos Filtered to Stage & Visibility
+
+    private var filteredDayCards: [PhotoReviewDayCard] {
+        guard let stageReviewViewModel else {
+            return viewModel.dayCards
+        }
+        return stageReviewViewModel.filteredDayCards(from: viewModel.dayCards)
+    }
+
+    @ViewBuilder
+    private var dailyPhotoCardsSection: some View {
+        let cards = filteredDayCards
+        if viewModel.dayCards.isEmpty {
+            loadingCard
+        } else if cards.isEmpty, stageReviewViewModel != nil {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("该阶段暂无可展示的每日照片或文字卡")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("切换阶段或回顾版本即可查看其他日期的每日代表照片与记录。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .accessibilityIdentifier("review.dayCards.emptyInStage")
+        } else if cards.count <= 14 {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(cards) { card in
+                    ReviewDayCardView(viewModel: viewModel, card: card)
+                }
+            }
+        } else {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(cards) { card in
+                    ReviewDayCardView(viewModel: viewModel, card: card)
+                }
+            }
         }
     }
 

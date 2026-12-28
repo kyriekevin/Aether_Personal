@@ -761,6 +761,20 @@ public struct ExportedPhotoReviewOverrides: Codable, Sendable, Equatable {
     }
 }
 
+public struct ExportedEntryReviewMetadata: Codable, Sendable, Equatable {
+    public let entryId: String
+    public let visibility: String
+    public let curation: String
+    public let updatedAtMs: Int64
+
+    public init(entryId: String, visibility: String, curation: String, updatedAtMs: Int64) {
+        self.entryId = entryId
+        self.visibility = visibility
+        self.curation = curation
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
 public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
 
@@ -779,6 +793,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public let screenshotExtractions: [ExportedScreenshotExtraction]
     public let places: [ExportedPlace]
     public let photoReviewOverrides: ExportedPhotoReviewOverrides
+    public let entryReviewMetadata: [ExportedEntryReviewMetadata]
 
     public init(
         schemaVersion: Int = PersonalArchiveExport.currentSchemaVersion,
@@ -799,7 +814,8 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         savedLinks: [ExportedSavedLink],
         screenshotExtractions: [ExportedScreenshotExtraction],
         places: [ExportedPlace],
-        photoReviewOverrides: ExportedPhotoReviewOverrides
+        photoReviewOverrides: ExportedPhotoReviewOverrides,
+        entryReviewMetadata: [ExportedEntryReviewMetadata] = []
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
@@ -816,6 +832,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         self.screenshotExtractions = screenshotExtractions
         self.places = places
         self.photoReviewOverrides = photoReviewOverrides
+        self.entryReviewMetadata = entryReviewMetadata
     }
 
     public var totalOwnRecordCount: Int {
@@ -829,6 +846,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
             + places.count
             + photoReviewOverrides.hiddenDays.count
             + photoReviewOverrides.userReplacedRecommendations.count
+            + entryReviewMetadata.count
     }
 }
 

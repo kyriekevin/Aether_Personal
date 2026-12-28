@@ -7,22 +7,27 @@ struct EntryDetailScreen: View {
     let entryId: UUID
     let noteParseViewModel: NoteParseViewModel?
     let matterViewModel: MatterViewModel?
+    let stageReviewViewModel: StageReviewViewModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isCorrectionSheetPresented = false
     @State private var localResultEditor: LocalResultEditorMode?
     @State private var isParseConsentPresented = false
     @State private var openedMatterId: UUID?
+    @State private var entryVisibility: EntryReviewVisibility = .privateOnly
+    @State private var entryCuration: EntryReviewCuration = .normal
 
     init(
         viewModel: TimelineViewModel,
         entryId: UUID,
         noteParseViewModel: NoteParseViewModel? = nil,
-        matterViewModel: MatterViewModel? = nil
+        matterViewModel: MatterViewModel? = nil,
+        stageReviewViewModel: StageReviewViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.entryId = entryId
         self.noteParseViewModel = noteParseViewModel
         self.matterViewModel = matterViewModel
+        self.stageReviewViewModel = stageReviewViewModel
     }
 
     private var entry: TimelineEntry? {
@@ -35,6 +40,9 @@ struct EntryDetailScreen: View {
                 VStack(alignment: .leading, spacing: 12) {
                     rawTextCard(entry)
                     metadataCard(entry)
+                    if let stageReviewViewModel {
+                        reviewSettingsCard(stageReviewViewModel)
+                    }
                     actionCard(entry)
                     localResultsCard(entry)
                 }
@@ -50,6 +58,18 @@ struct EntryDetailScreen: View {
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("记录详情")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if let stageReviewViewModel {
+                let meta = stageReviewViewModel.metadata(for: entryId)
+                entryVisibility = meta.visibility
+                entryCuration = meta.curation
+            }
+        }
+        .onChange(of: openedMatterId) { _, newValue in
+            if newValue == nil {
+                _ = stageReviewViewModel?.reload()
+            }
+        }
         .sheet(isPresented: $isCorrectionSheetPresented) {
             if let entry {
                 OccurrenceEditorSheet(
@@ -62,6 +82,7 @@ struct EntryDetailScreen: View {
                     onConfirm: { occurrence in
                         let saved = viewModel.correctEntryDate(id: entryId, occurrence: occurrence)
                         if saved {
+                            _ = stageReviewViewModel?.reload()
                             UIAccessibility.post(notification: .announcement, argument: "已保存日期修正")
                             return nil
                         }
@@ -199,6 +220,7 @@ struct EntryDetailScreen: View {
             if entry.currentVersionNumber != 1 {
                 Button {
                     if viewModel.undoCorrection(id: entryId) {
+                        _ = stageReviewViewModel?.reload()
                         UIAccessibility.post(notification: .announcement, argument: "已撤销修正")
                     }
                 } label: {
@@ -442,6 +464,7 @@ struct EntryDetailScreen: View {
                 Button {
                     if viewModel.undoLocalResult(entryId: entryId, LocalResultGuard(result)) {
                         _ = matterViewModel?.loadMatters()
+                        _ = stageReviewViewModel?.reload()
                         UIAccessibility.post(notification: .announcement, argument: "已撤销确认")
                     }
                 } label: {
@@ -575,11 +598,82 @@ struct EntryDetailScreen: View {
         viewModel.clearLocalResultError()
         let receipt = viewModel.confirmSuggestedResults(entryId: entryId)
         if let receipt {
+            _ = stageReviewViewModel?.reload()
             UIAccessibility.post(notification: .announcement, argument: "已确认 \(receipt.confirmedCount) 项，本地收据已存本机")
         } else if let errorMessage = viewModel.localResultErrorMessage {
             UIAccessibility.post(notification: .announcement, argument: errorMessage)
         }
         return receipt
+    }
+
+    private func reviewSettingsCard(_ stageReviewViewModel: StageReviewViewModel) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("回顾设置")
+                .font(.headline)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("detail.reviewSettings.title")
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("可见性")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                    ForEach(EntryReviewVisibility.allCases) { option in
+                        SelectablePillButton(
+                            title: option.displayTitle,
+                            systemImage: option.systemImage,
+                            isSelected: entryVisibility == option,
+                            accessibilityIdentifier: "detail.reviewSettings.visibility.\(option.rawValue)"
+                        ) {
+                            if stageReviewViewModel.setEntryMetadata(
+                                entryId: entryId,
+                                visibility: option,
+                                curation: entryCuration
+                            ) {
+                                entryVisibility = option
+                                UIAccessibility.post(notification: .announcement, argument: "已设为\(option.displayTitle)")
+                            }
+                        }
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("精选与隐藏")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                    ForEach(EntryReviewCuration.allCases) { option in
+                        SelectablePillButton(
+                            title: option.displayTitle,
+                            systemImage: option.systemImage,
+                            isSelected: entryCuration == option,
+                            accessibilityIdentifier: "detail.reviewSettings.curation.\(option.rawValue)"
+                        ) {
+                            if stageReviewViewModel.setEntryMetadata(
+                                entryId: entryId,
+                                visibility: entryVisibility,
+                                curation: option
+                            ) {
+                                entryCuration = option
+                                UIAccessibility.post(notification: .announcement, argument: "已设为\(option.displayTitle)")
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text("默认仅自己看；切换到「可分享版本」时排除仅自己看和隐藏记录；隐藏记录不计入回顾统计，原文仍保留在本机。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
     }
 
     private func metadataRow(title: String, value: String, identifier: String, monospaced: Bool) -> some View {

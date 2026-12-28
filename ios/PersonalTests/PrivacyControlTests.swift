@@ -562,6 +562,7 @@ final class PrivacyControlTests: XCTestCase {
             "screenshot_extractions",
             "places",
             "photo_hidden_days",
+            "entry_review_metadata",
             "space_sources",
             "space_entries",
             "space_search_index",

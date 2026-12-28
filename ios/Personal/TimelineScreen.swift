@@ -16,6 +16,8 @@ struct TimelineScreen: View {
     let savedLinksViewModel: SavedLinksViewModel?
     // Optional only so pre-PA-29 harnesses/tests can mount the timeline without the 回顾 entry.
     let photoReviewViewModel: PhotoReviewViewModel?
+    // Optional only so pre-PA-31 harnesses/tests can mount the timeline without stage review summaries.
+    let stageReviewViewModel: StageReviewViewModel?
     // Optional only so pre-PA-06 harnesses/tests can mount the timeline without the coffee quick action.
     let quickCoffeeViewModel: QuickCoffeeViewModel?
     // Optional only so pre-PA-07 harnesses/tests can mount the timeline without single-note parsing.
@@ -46,6 +48,7 @@ struct TimelineScreen: View {
         spacesViewModel: SpacesViewModel? = nil,
         savedLinksViewModel: SavedLinksViewModel? = nil,
         photoReviewViewModel: PhotoReviewViewModel? = nil,
+        stageReviewViewModel: StageReviewViewModel? = nil,
         quickCoffeeViewModel: QuickCoffeeViewModel? = nil,
         noteParseViewModel: NoteParseViewModel? = nil,
         matterViewModel: MatterViewModel? = nil,
@@ -60,6 +63,7 @@ struct TimelineScreen: View {
         self.spacesViewModel = spacesViewModel
         self.savedLinksViewModel = savedLinksViewModel
         self.photoReviewViewModel = photoReviewViewModel
+        self.stageReviewViewModel = stageReviewViewModel
         self.quickCoffeeViewModel = quickCoffeeViewModel
         self.noteParseViewModel = noteParseViewModel
         self.matterViewModel = matterViewModel
@@ -76,6 +80,7 @@ struct TimelineScreen: View {
         spacesViewModel: SpacesViewModel? = nil,
         savedLinksViewModel: SavedLinksViewModel? = nil,
         photoReviewViewModel: PhotoReviewViewModel? = nil,
+        stageReviewViewModel: StageReviewViewModel? = nil,
         quickCoffeeViewModel: QuickCoffeeViewModel? = nil,
         noteParseViewModel: NoteParseViewModel? = nil,
         matterViewModel: MatterViewModel? = nil,
@@ -88,6 +93,7 @@ struct TimelineScreen: View {
         self.spacesViewModel = spacesViewModel
         self.savedLinksViewModel = savedLinksViewModel
         self.photoReviewViewModel = photoReviewViewModel
+        self.stageReviewViewModel = stageReviewViewModel
         self.quickCoffeeViewModel = quickCoffeeViewModel
         self.noteParseViewModel = noteParseViewModel
         self.matterViewModel = matterViewModel
@@ -214,7 +220,8 @@ struct TimelineScreen: View {
                     viewModel: viewModel,
                     entryId: entryId,
                     noteParseViewModel: noteParseViewModel,
-                    matterViewModel: matterViewModel
+                    matterViewModel: matterViewModel,
+                    stageReviewViewModel: stageReviewViewModel
                 )
             }
             .sheet(isPresented: $isOccurrenceSheetPresented) {
@@ -342,7 +349,13 @@ struct TimelineScreen: View {
             systemImage: "photo.on.rectangle",
             identifier: "timeline.openReview"
         ) {
-            ReviewScreen(viewModel: photoReviewViewModel)
+            ReviewScreen(
+                viewModel: photoReviewViewModel,
+                stageReviewViewModel: stageReviewViewModel,
+                timelineViewModel: viewModel,
+                noteParseViewModel: noteParseViewModel,
+                matterViewModel: matterViewModel
+            )
         }
     }
 
