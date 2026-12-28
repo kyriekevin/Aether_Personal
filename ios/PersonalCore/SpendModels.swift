@@ -685,6 +685,27 @@ public struct SpendReconciliationSnapshot: Sendable, Equatable {
         let code = SpendMoney.normalizedCurrency(currency)
         return currencySummaries.first { $0.currency == code }
     }
+
+    /// Most recent `observedAt` ISO timestamp across imported source rows or budget rollups, if any.
+    public var latestObservedAt: String? {
+        var candidates: [String] = []
+        candidates.reserveCapacity(allRows.count + budgetRollups.count)
+        for row in allRows where !row.observedAt.isEmpty {
+            candidates.append(row.observedAt)
+        }
+        for rollup in budgetRollups where !rollup.observedAt.isEmpty {
+            candidates.append(rollup.observedAt)
+        }
+        guard !candidates.isEmpty else { return nil }
+        return candidates.max { lhs, rhs in
+            switch (SpaceDateFormatter.parseISO8601(lhs), SpaceDateFormatter.parseISO8601(rhs)) {
+            case (let l?, let r?):
+                return l < r
+            default:
+                return lhs < rhs
+            }
+        }
+    }
 }
 
 // MARK: - Store Protocol

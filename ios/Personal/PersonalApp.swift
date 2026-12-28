@@ -26,6 +26,7 @@ struct PersonalApp: App {
     @State private var screenshotViewModel: ScreenshotViewModel
     @State private var placesViewModel: PlacesViewModel
     @State private var privacyViewModel: PrivacyViewModel
+    @State private var todayViewModel: TodayViewModel
     #if DEBUG
     private let screenshotFixtureProvider: DebugScreenshotFixtureProvider?
     private let privacyDebugExportDirectory: URL?
@@ -78,6 +79,9 @@ struct PersonalApp: App {
            let pkg = try? SpacePackageValidator.parse(data),
            let store = try? makeStore() {
             _ = try? store.applyPackage(pkg)
+        }
+        if args.contains("--personal-seed-today-demo"), let store = try? makeStore() {
+            Self.seedTodayDemoArchive(store: store, now: clock.now(), timeZone: clock.currentTimeZone())
         }
         #endif
         let vm = TimelineViewModel(storeFactory: makeStore, clock: clock)
@@ -143,6 +147,12 @@ struct PersonalApp: App {
         )
         placesVM.loadPlaces()
 
+        let todayVM = TodayViewModel(
+            storeFactory: makeStore,
+            clock: clock
+        )
+        todayVM.reload()
+
         let privacyVM = PrivacyViewModel(
             storeFactory: makeStore,
             shareQueue: shareQueue,
@@ -154,6 +164,7 @@ struct PersonalApp: App {
                     _ = spacesVM.loadSources()
                     photoReviewVM.resetAfterPrivacyWipe()
                     _ = spendVM.reload()
+                    _ = todayVM.reload()
                 case .ownPersonalData:
                     noteParseVM.clearAllInMemoryState()
                     _ = vm.loadEntries()
@@ -167,6 +178,7 @@ struct PersonalApp: App {
                     screenshotVM.resetSession()
                     _ = screenshotVM.loadExtractions()
                     _ = placesVM.loadPlaces()
+                    todayVM.resetAfterPrivacyWipe()
                 case .allLocalData:
                     noteParseVM.clearAllInMemoryState()
                     _ = vm.loadEntries()
@@ -180,6 +192,7 @@ struct PersonalApp: App {
                     screenshotVM.resetSession()
                     _ = screenshotVM.loadExtractions()
                     _ = placesVM.loadPlaces()
+                    todayVM.resetAfterPrivacyWipe()
                 }
             }
         )
@@ -197,6 +210,7 @@ struct PersonalApp: App {
         _screenshotViewModel = State(initialValue: screenshotVM)
         _placesViewModel = State(initialValue: placesVM)
         _privacyViewModel = State(initialValue: privacyVM)
+        _todayViewModel = State(initialValue: todayVM)
         #if DEBUG
         self.screenshotFixtureProvider = Self.resolveScreenshotFixtureProvider(arguments: args)
         self.privacyDebugExportDirectory = Self.resolvePrivacyDebugExportDirectory(arguments: args)
@@ -227,6 +241,8 @@ struct PersonalApp: App {
                 placesViewModel.loadPlaces()
                 // Refresh live privacy ownership counts on foreground.
                 privacyViewModel.loadInventory()
+                // Refresh Today due matters, pinned cards & 「那年今日」 on foreground.
+                todayViewModel.reload()
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
@@ -254,6 +270,7 @@ struct PersonalApp: App {
             screenshotViewModel: screenshotViewModel,
             placesViewModel: placesViewModel,
             privacyViewModel: privacyViewModel,
+            todayViewModel: todayViewModel,
             screenshotFixtureProvider: screenshotFixtureProvider,
             privacyDebugExportDirectory: privacyDebugExportDirectory
         )
@@ -270,7 +287,8 @@ struct PersonalApp: App {
             spendViewModel: spendViewModel,
             screenshotViewModel: screenshotViewModel,
             placesViewModel: placesViewModel,
-            privacyViewModel: privacyViewModel
+            privacyViewModel: privacyViewModel,
+            todayViewModel: todayViewModel
         )
         #endif
     }
@@ -359,6 +377,73 @@ struct PersonalApp: App {
     private static func intValue(after flag: String, in args: [String]) -> Int? {
         guard let raw = stringValue(after: flag, in: args) else { return nil }
         return Int(raw)
+    }
+
+    /// Deterministic synthetic seed strictly for DEBUG PA-09 UI automation & simulator demos.
+    /// Seeds 5 due matters (3 overdue + 2 due today), 1 sample place, and 2 past-year 「那年今日」
+    /// entries plus 1 hidden past-year entry using the public SQLiteTimelineStore API.
+    private static func seedTodayDemoArchive(store: SQLiteTimelineStore, now: Date, timeZone: TimeZone) {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let today = EventCalendarDay(date: now, timeZone: timeZone)
+
+        func localTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int) -> Date {
+            var comps = DateComponents()
+            comps.calendar = cal
+            comps.timeZone = timeZone
+            comps.year = year
+            comps.month = month
+            comps.day = day
+            comps.hour = hour
+            comps.minute = minute
+            return comps.date ?? now
+        }
+
+        let specs: [(String, String, Date, String)] = [
+            ("pa09-demo-1", "把午饭合影照片发给朋友", localTime(today.year, today.month, today.day, 9, 0), "整理相册原图发送"),
+            ("pa09-demo-2", "回复修表店取表时间", localTime(today.year, today.month, today.day, 10, 15), "确认下午能否取表"),
+            ("pa09-demo-3", "寄回借来的摄影书", localTime(today.year, today.month, today.day, 11, 30), "预约快递上门"),
+            ("pa09-demo-4", "确认周末聚餐餐厅", localTime(today.year, today.month, today.day, 17, 0), "发菜单给同行朋友"),
+            ("pa09-demo-5", "今晚整理报销小票", localTime(today.year, today.month, today.day, 20, 0), "核对发票金额")
+        ]
+        for (prefix, title, trigger, nextStep) in specs {
+            guard let receipt = try? store.saveCapture(rawText: "原承诺：\(title)", requestId: "\(prefix)-cap"),
+                  let added = try? store.addLocalResults(
+                    entryId: receipt.entry.id,
+                    drafts: [LocalResultDraft(kind: .promise(text: title))],
+                    requestId: "\(prefix)-add"
+                  ),
+                  let first = added.results.first,
+                  let confirmed = try? store.confirmLocalResults(
+                    entryId: receipt.entry.id,
+                    items: [LocalResultGuard(first)],
+                    requestId: "\(prefix)-cfm"
+                  ).confirmedResults.first else {
+                continue
+            }
+            _ = try? store.promotePromise(localResultId: confirmed.id, nextStep: nextStep, triggerAt: trigger)
+        }
+
+        _ = try? store.createPlace(name: "蓝瓶咖啡", city: "上海", source: .empty)
+
+        // Past-year 「那年今日」 synthetic entries (2 visible + 1 hidden).
+        _ = try? store.saveCapture(
+            rawText: "去年今天在海边喝了一杯热美式，风很大但很安静",
+            requestId: "pa09-demo-otd-1",
+            occurrence: .instant(localTime(today.year - 1, today.month, today.day, 10, 20))
+        )
+        _ = try? store.saveCapture(
+            rawText: "两年前今天和老友吃冬日火锅",
+            requestId: "pa09-demo-otd-2",
+            occurrence: .instant(localTime(today.year - 2, today.month, today.day, 19, 10))
+        )
+        if let hidden = try? store.saveCapture(
+            rawText: "去年今天已隐藏的私人草稿",
+            requestId: "pa09-demo-otd-hidden",
+            occurrence: .instant(localTime(today.year - 1, today.month, today.day, 22, 0))
+        ).entry {
+            _ = try? store.setEntryReviewMetadata(entryId: hidden.id, visibility: .privateOnly, curation: .hidden)
+        }
     }
     #endif
 }

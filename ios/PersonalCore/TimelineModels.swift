@@ -458,6 +458,7 @@ public enum TimelineStoreError: Error, Sendable, Equatable {
     case privacyWipeFailed(String)
     case privacyPartialDeletion(String)
     case stalePrivacyWipeEpoch
+    case invalidTodayPreference(String)
 }
 
 public protocol TimelineClock: Sendable {

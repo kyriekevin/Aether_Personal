@@ -32,6 +32,8 @@ struct TimelineScreen: View {
     let placesViewModel: PlacesViewModel?
     // Optional only so pre-PA-21 harnesses/tests can mount the timeline without the 我的 privacy screen.
     let privacyViewModel: PrivacyViewModel?
+    // Optional only so pre-PA-09 harnesses/tests can mount the timeline without the 今日 screen.
+    let todayViewModel: TodayViewModel?
     #if DEBUG
     let screenshotFixtureProvider: DebugScreenshotFixtureProvider?
     let privacyDebugExportDirectory: URL?
@@ -56,6 +58,7 @@ struct TimelineScreen: View {
         screenshotViewModel: ScreenshotViewModel? = nil,
         placesViewModel: PlacesViewModel? = nil,
         privacyViewModel: PrivacyViewModel? = nil,
+        todayViewModel: TodayViewModel? = nil,
         screenshotFixtureProvider: DebugScreenshotFixtureProvider? = nil,
         privacyDebugExportDirectory: URL? = nil
     ) {
@@ -71,6 +74,7 @@ struct TimelineScreen: View {
         self.screenshotViewModel = screenshotViewModel
         self.placesViewModel = placesViewModel
         self.privacyViewModel = privacyViewModel
+        self.todayViewModel = todayViewModel
         self.screenshotFixtureProvider = screenshotFixtureProvider
         self.privacyDebugExportDirectory = privacyDebugExportDirectory
     }
@@ -87,7 +91,8 @@ struct TimelineScreen: View {
         spendViewModel: SpendViewModel? = nil,
         screenshotViewModel: ScreenshotViewModel? = nil,
         placesViewModel: PlacesViewModel? = nil,
-        privacyViewModel: PrivacyViewModel? = nil
+        privacyViewModel: PrivacyViewModel? = nil,
+        todayViewModel: TodayViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
@@ -101,6 +106,7 @@ struct TimelineScreen: View {
         self.screenshotViewModel = screenshotViewModel
         self.placesViewModel = placesViewModel
         self.privacyViewModel = privacyViewModel
+        self.todayViewModel = todayViewModel
     }
     #endif
 
@@ -164,6 +170,31 @@ struct TimelineScreen: View {
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("时光")
             .toolbar {
+                if let todayViewModel {
+                    ToolbarItem(placement: .topBarLeading) {
+                        NavigationLink {
+                            TodayScreen(
+                                viewModel: todayViewModel,
+                                timelineViewModel: viewModel,
+                                matterViewModel: matterViewModel,
+                                quickCoffeeViewModel: quickCoffeeViewModel,
+                                spendViewModel: spendViewModel,
+                                placesViewModel: placesViewModel,
+                                savedLinksViewModel: savedLinksViewModel,
+                                stageReviewViewModel: stageReviewViewModel,
+                                photoReviewViewModel: photoReviewViewModel,
+                                noteParseViewModel: noteParseViewModel
+                            )
+                        } label: {
+                            Label("今日", systemImage: "sun.max")
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("timeline.openToday")
+                        .accessibilityLabel("今日")
+                    }
+                }
                 if let privacyViewModel {
                     ToolbarItem(placement: .topBarLeading) {
                         NavigationLink {

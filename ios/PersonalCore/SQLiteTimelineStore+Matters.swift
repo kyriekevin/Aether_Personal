@@ -553,6 +553,39 @@ extension SQLiteTimelineStore: MatterStore {
         }.first
     }
 
+    func decodeMatterRowLocked(_ stmt: OpaquePointer) throws -> Matter {
+        guard let idStr = columnText(stmt, 0), let id = UUID(uuidString: idStr),
+              let srcResStr = columnText(stmt, 1), let srcResId = UUID(uuidString: srcResStr),
+              let srcEntStr = columnText(stmt, 2), let srcEntId = UUID(uuidString: srcEntStr),
+              let title = columnText(stmt, 4),
+              let nextStep = columnText(stmt, 5),
+              let stateRaw = columnText(stmt, 6), let state = MatterState(rawValue: stateRaw),
+              let tzId = columnText(stmt, 8) else {
+            throw TimelineStoreError.storageUnavailable("Corrupt matter row")
+        }
+        let triggerAt: Date? = sqlite3_column_type(stmt, 7) == SQLITE_NULL
+            ? nil
+            : Self.fromEpochMs(sqlite3_column_int64(stmt, 7))
+        let tz = EventTimeZone(identifier: tzId, utcOffsetSeconds: Int(sqlite3_column_int64(stmt, 9)))
+        return Matter(
+            id: id,
+            sourceLocalResultId: srcResId,
+            sourceEntryId: srcEntId,
+            sourceVersionNumber: Int(sqlite3_column_int64(stmt, 3)),
+            title: title,
+            nextStep: nextStep,
+            state: state,
+            triggerAt: triggerAt,
+            timeZone: tz,
+            waitingOn: columnText(stmt, 10),
+            terminalReason: columnText(stmt, 11),
+            pausedReason: columnText(stmt, 12),
+            revision: Int(sqlite3_column_int64(stmt, 13)),
+            createdAt: Self.fromEpochMs(sqlite3_column_int64(stmt, 14)),
+            updatedAt: Self.fromEpochMs(sqlite3_column_int64(stmt, 15))
+        )
+    }
+
     private func queryMattersLocked(
         whereClause: String?,
         orderClause: String,
@@ -578,38 +611,7 @@ extension SQLiteTimelineStore: MatterStore {
         while true {
             let step = sqlite3_step(stmt)
             if step == SQLITE_ROW {
-                guard let idStr = columnText(stmt, 0), let id = UUID(uuidString: idStr),
-                      let srcResStr = columnText(stmt, 1), let srcResId = UUID(uuidString: srcResStr),
-                      let srcEntStr = columnText(stmt, 2), let srcEntId = UUID(uuidString: srcEntStr),
-                      let title = columnText(stmt, 4),
-                      let nextStep = columnText(stmt, 5),
-                      let stateRaw = columnText(stmt, 6), let state = MatterState(rawValue: stateRaw),
-                      let tzId = columnText(stmt, 8) else {
-                    throw TimelineStoreError.storageUnavailable("Corrupt matter row")
-                }
-                let triggerAt: Date? = sqlite3_column_type(stmt, 7) == SQLITE_NULL
-                    ? nil
-                    : Self.fromEpochMs(sqlite3_column_int64(stmt, 7))
-                let tz = EventTimeZone(identifier: tzId, utcOffsetSeconds: Int(sqlite3_column_int64(stmt, 9)))
-                items.append(
-                    Matter(
-                        id: id,
-                        sourceLocalResultId: srcResId,
-                        sourceEntryId: srcEntId,
-                        sourceVersionNumber: Int(sqlite3_column_int64(stmt, 3)),
-                        title: title,
-                        nextStep: nextStep,
-                        state: state,
-                        triggerAt: triggerAt,
-                        timeZone: tz,
-                        waitingOn: columnText(stmt, 10),
-                        terminalReason: columnText(stmt, 11),
-                        pausedReason: columnText(stmt, 12),
-                        revision: Int(sqlite3_column_int64(stmt, 13)),
-                        createdAt: Self.fromEpochMs(sqlite3_column_int64(stmt, 14)),
-                        updatedAt: Self.fromEpochMs(sqlite3_column_int64(stmt, 15))
-                    )
-                )
+                items.append(try decodeMatterRowLocked(stmt))
             } else if step == SQLITE_DONE {
                 break
             } else {

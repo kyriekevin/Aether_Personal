@@ -140,6 +140,42 @@ public final class TimelineViewModel {
     @discardableResult
     public func submitDraft() -> SaveReceipt? {
         guard canSubmit else { return nil }
+        let payload = draftText
+        let requestId = currentRequestId
+        let occurrence = draftOccurrence
+
+        guard let receipt = saveCaptureAndApply(rawText: payload, requestId: requestId, occurrence: occurrence) else {
+            return nil
+        }
+        draftText = ""
+        draftOccurrence = nil
+        currentRequestId = UUID().uuidString
+        if let savedDay = receipt.entry.eventDay {
+            selectedDay = savedDay
+            visibleMonth = EventMonth(containing: savedDay)
+        }
+        // Return to the saved entry: keep an active filter when it still shows the new entry,
+        // otherwise fall back to 全部 so the receipt is never hidden behind a filter.
+        if !selectedFilter.matches(receipt.entry) {
+            selectedFilter = .all
+        }
+        return receipt
+    }
+
+    /// Saves a direct note from another surface (e.g. Today's quick-capture bar) without modifying
+    /// `draftText` on the Timeline composer. Callers should pass a stable client `requestId` per
+    /// draft and rotate it only after a successful receipt so retries stay idempotent.
+    @discardableResult
+    public func submitDirectNote(_ rawText: String, requestId: String = UUID().uuidString) -> SaveReceipt? {
+        guard !isSubmitting, !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return saveCaptureAndApply(rawText: rawText, requestId: requestId, occurrence: nil)
+    }
+
+    private func saveCaptureAndApply(
+        rawText: String,
+        requestId: String,
+        occurrence: EventOccurrence?
+    ) -> SaveReceipt? {
         isSubmitting = true
         defer { isSubmitting = false }
 
@@ -149,40 +185,23 @@ public final class TimelineViewModel {
                 return nil
             }
         }
-
         guard let activeStore = store else {
             saveErrorMessage = "未能存到本机，原内容已保留"
             return nil
         }
 
-        let payload = draftText
-        let requestId = currentRequestId
-        let occurrence = draftOccurrence
-
         do {
             let receipt: SaveReceipt
             if let occurrence {
-                receipt = try activeStore.saveCapture(rawText: payload, requestId: requestId, occurrence: occurrence)
+                receipt = try activeStore.saveCapture(rawText: rawText, requestId: requestId, occurrence: occurrence)
             } else {
-                receipt = try activeStore.saveCapture(rawText: payload, requestId: requestId)
+                receipt = try activeStore.saveCapture(rawText: rawText, requestId: requestId)
             }
             var nextEntries = entries
             upsert(receipt.entry, into: &nextEntries)
             applyEntries(nextEntries)
             lastSavedEntry = receipt.entry
             saveErrorMessage = nil
-            draftText = ""
-            draftOccurrence = nil
-            currentRequestId = UUID().uuidString
-            if let savedDay = receipt.entry.eventDay {
-                selectedDay = savedDay
-                visibleMonth = EventMonth(containing: savedDay)
-            }
-            // Return to the saved entry: keep an active filter when it still shows the new entry,
-            // otherwise fall back to 全部 so the receipt is never hidden behind a filter.
-            if !selectedFilter.matches(receipt.entry) {
-                selectedFilter = .all
-            }
             return receipt
         } catch {
             saveErrorMessage = "未能存到本机，原内容已保留"
