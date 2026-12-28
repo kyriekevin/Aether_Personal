@@ -153,6 +153,8 @@ public struct EventCalendarDay: Hashable, Sendable, Comparable, CustomStringConv
 }
 
 public struct EventMonth: Hashable, Sendable, Comparable {
+    public static let supportedYearRange = 1900...2200
+
     public let year: Int
     public let month: Int
 

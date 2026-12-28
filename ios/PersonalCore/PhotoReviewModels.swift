@@ -327,3 +327,53 @@ public struct ReviewReplacementCandidate: Identifiable, Equatable, Sendable {
         self.thumbnailData = thumbnailData
     }
 }
+
+/// Photo layer state shown for one selected day inside Timeline's Calendar view (PA-30).
+/// Unauthorized, revoked, hidden, or photo-free days must always resolve to `.none`.
+public enum PhotoCalendarDayState: Equatable, Sendable {
+    case none
+    case loading(photoCount: Int)
+    case recommended(PhotoRecommendation, thumbnailData: Data?, photoCount: Int)
+
+    public var isVisible: Bool {
+        switch self {
+        case .none:
+            return false
+        case .loading, .recommended:
+            return true
+        }
+    }
+
+    public var needsLoad: Bool {
+        switch self {
+        case .none:
+            return false
+        case .loading:
+            return true
+        case .recommended(_, let data, _):
+            return data == nil
+        }
+    }
+
+    public var thumbnailData: Data? {
+        switch self {
+        case .recommended(_, let data, _):
+            return data
+        case .none, .loading:
+            return nil
+        }
+    }
+
+    public var stateKey: String {
+        switch self {
+        case .none:
+            return "calendar-photo-none"
+        case .loading(let count):
+            return "calendar-photo-loading-\(count)"
+        case .recommended(let recommendation, let data, let count):
+            return data == nil
+                ? "calendar-photo-rec-nil-\(recommendation.photoLocalIdentifier)-\(count)"
+                : "calendar-photo-rec-\(recommendation.photoLocalIdentifier)-\(count)"
+        }
+    }
+}

@@ -37,6 +37,8 @@ struct TimelineScreen: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
     @State private var isOccurrenceSheetPresented = false
+    @State private var isMonthYearJumpPresented = false
+    @State private var isCalendarPhotoReplacePresented = false
 
     #if DEBUG
     init(
@@ -129,11 +131,18 @@ struct TimelineScreen: View {
                             )
                         }
 
-                        if viewModel.hasAnyEntries {
-                            filterRow
+                        if viewModel.hasAnyEntries || hasVisibleCalendarPhotoLayer {
+                            if viewModel.hasAnyEntries {
+                                filterRow
+                            }
                             daySectionHeader
+                            if viewModel.isCalendarExpanded {
+                                calendarDayPhotoSection
+                            }
                             dayEntriesSection
-                            undatedSection
+                            if viewModel.hasAnyEntries {
+                                undatedSection
+                            }
                         } else if viewModel.storageErrorMessage == nil {
                             emptyStateCard
                         }
@@ -222,7 +231,86 @@ struct TimelineScreen: View {
                     }
                 )
             }
+            .sheet(isPresented: $isMonthYearJumpPresented) {
+                CalendarMonthYearSheet(
+                    initialMonth: viewModel.visibleMonth,
+                    onConfirm: { month in
+                        viewModel.jumpToMonth(month)
+                    }
+                )
+            }
+            .sheet(isPresented: $isCalendarPhotoReplacePresented) {
+                if let photoReviewViewModel,
+                   case .recommended(let recommendation, _, _) = photoReviewViewModel.calendarDayPhotoState(for: viewModel.selectedDay) {
+                    ReviewReplaceSheet(
+                        viewModel: photoReviewViewModel,
+                        day: viewModel.selectedDay,
+                        currentLocalIdentifier: recommendation.photoLocalIdentifier
+                    )
+                }
+            }
+            .task(id: calendarPhotoIndexTaskKey) {
+                guard viewModel.isCalendarExpanded, let photoReviewViewModel else { return }
+                _ = await photoReviewViewModel.loadCalendarPhotosIfNeeded()
+            }
+            .task(id: selectedDayPhotoTaskKey) {
+                guard viewModel.isCalendarExpanded,
+                      let photoReviewViewModel,
+                      photoReviewViewModel.hasVisiblePhoto(for: viewModel.selectedDay),
+                      selectedDayCalendarPhotoState.needsLoad else {
+                    return
+                }
+                await photoReviewViewModel.loadCalendarDayPhotoIfNeeded(
+                    for: viewModel.selectedDay,
+                    dayEntries: viewModel.entries(for: viewModel.selectedDay)
+                )
+            }
         }
+    }
+
+    private struct CalendarPhotoIndexTaskKey: Equatable {
+        let isCalendarExpanded: Bool
+        let authorizationState: PhotoAuthorizationState?
+    }
+
+    private struct SelectedDayPhotoTaskKey: Equatable {
+        let isCalendarExpanded: Bool
+        let selectedDay: EventCalendarDay
+        let authorizationState: PhotoAuthorizationState?
+        let photoCount: Int
+        let stateKey: String
+    }
+
+    private var hasVisibleCalendarPhotoLayer: Bool {
+        guard viewModel.isCalendarExpanded, let photoReviewViewModel else { return false }
+        return photoReviewViewModel.hasAnyVisiblePhotos
+    }
+
+    private var calendarPhotoIndexTaskKey: CalendarPhotoIndexTaskKey {
+        CalendarPhotoIndexTaskKey(
+            isCalendarExpanded: viewModel.isCalendarExpanded,
+            authorizationState: photoReviewViewModel?.authorizationState
+        )
+    }
+
+    private var selectedDayPhotoTaskKey: SelectedDayPhotoTaskKey {
+        SelectedDayPhotoTaskKey(
+            isCalendarExpanded: viewModel.isCalendarExpanded,
+            selectedDay: viewModel.selectedDay,
+            authorizationState: photoReviewViewModel?.authorizationState,
+            photoCount: photoReviewViewModel?.visiblePhotoCount(for: viewModel.selectedDay) ?? 0,
+            stateKey: selectedDayCalendarPhotoState.stateKey
+        )
+    }
+
+    private func calendarPhotoCount(for day: EventCalendarDay) -> Int {
+        guard let photoReviewViewModel else { return 0 }
+        return photoReviewViewModel.visiblePhotoCount(for: day)
+    }
+
+    private var selectedDayCalendarPhotoState: PhotoCalendarDayState {
+        guard viewModel.isCalendarExpanded, let photoReviewViewModel else { return .none }
+        return photoReviewViewModel.calendarDayPhotoState(for: viewModel.selectedDay)
     }
 
     @ViewBuilder
@@ -481,6 +569,10 @@ struct TimelineScreen: View {
             }
 
             if viewModel.isCalendarExpanded {
+                monthYearJumpBar
+                if viewModel.visibleMonth != viewModel.selectedDay.calendarMonth {
+                    selectedDayOutsideMonthBar
+                }
                 monthGrid
             }
 
@@ -523,35 +615,153 @@ struct TimelineScreen: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
+    private var monthYearJumpBar: some View {
+        HStack(spacing: 6) {
+            Button {
+                viewModel.shiftVisibleYear(by: -1)
+            } label: {
+                Image(systemName: "chevron.left.2")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .foregroundStyle(.indigo)
+            .accessibilityIdentifier("timeline.calendar.prevYear")
+            .accessibilityLabel("上一年")
+
+            Button {
+                isMonthYearJumpPresented = true
+            } label: {
+                HStack(spacing: 4) {
+                    Text(viewModel.visibleMonth.title)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(.indigo)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color(.tertiarySystemGroupedBackground))
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .accessibilityIdentifier("timeline.calendar.monthYearPicker")
+            .accessibilityLabel("切换年月")
+            .accessibilityValue(viewModel.visibleMonth.title)
+
+            Button {
+                viewModel.shiftVisibleYear(by: 1)
+            } label: {
+                Image(systemName: "chevron.right.2")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .foregroundStyle(.indigo)
+            .accessibilityIdentifier("timeline.calendar.nextYear")
+            .accessibilityLabel("下一年")
+        }
+    }
+
+    private var selectedDayOutsideMonthBar: some View {
+        let selectedDayText = viewModel.selectedDay.year != viewModel.visibleMonth.year
+            ? "\(viewModel.selectedDay.year)年\(viewModel.selectedDay.month)月\(viewModel.selectedDay.day)日"
+            : "\(viewModel.selectedDay.month)月\(viewModel.selectedDay.day)日"
+        let selectedLabel = "已选 \(viewModel.selectedDay.isoString)，点此回到该月"
+        return Button {
+            viewModel.returnToSelectedDayMonth()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "scope")
+                    .font(.footnote)
+                    .accessibilityHidden(true)
+                Text("已选 \(selectedDayText) · 回到该月")
+                    .font(.footnote.weight(.medium).monospacedDigit())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(.indigo)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.indigo.opacity(0.10))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("timeline.calendar.selectedDayIndicator")
+        .accessibilityLabel(selectedLabel)
+    }
+
     private func calendarDayCell(_ day: EventCalendarDay) -> some View {
         let count = viewModel.count(for: day)
+        let photoCount = calendarPhotoCount(for: day)
+        let hasPhotos = photoCount > 0
+        let hasAnyMark = count > 0 || hasPhotos
         let selected = day == viewModel.selectedDay
+        let dayLabel: String = {
+            if hasPhotos {
+                return count > 0
+                    ? "\(day.isoString)，\(count) 条记录，\(photoCount) 张照片"
+                    : "\(day.isoString)，\(photoCount) 张照片"
+            }
+            return "\(day.isoString)，\(count) 条记录"
+        }()
+        let dayValue: String = hasPhotos ? "\(count) 条记录，\(photoCount) 张照片" : "\(count)"
         return Button {
-            viewModel.selectDay(day)
+            viewModel.selectDay(
+                day,
+                departingDayHasPhotos: calendarPhotoCount(for: viewModel.selectedDay) > 0
+            )
         } label: {
             VStack(spacing: 2) {
                 Text("\(day.day)")
                     .font(.subheadline.weight(selected ? .bold : .regular).monospacedDigit())
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                Text(count > 0 ? "\(count)" : " ")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(selected ? Color.white.opacity(0.9) : Color.indigo)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                HStack(spacing: 2) {
+                    if count > 0 {
+                        Text("\(count)")
+                            .font(.caption2.monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    if hasPhotos {
+                        Image(systemName: "photo.fill")
+                            .font(.caption2)
+                            .accessibilityHidden(true)
+                    }
+                    if !hasAnyMark {
+                        Text(" ")
+                            .font(.caption2.monospacedDigit())
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(selected ? Color.white.opacity(0.9) : Color.indigo)
             }
             .foregroundStyle(selected ? Color.white : Color.primary)
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? Color.indigo : (count > 0 ? Color.indigo.opacity(0.10) : Color.clear))
+                    .fill(selected ? Color.indigo : (hasAnyMark ? Color.indigo.opacity(0.10) : Color.clear))
             )
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("calendar.day.\(day.isoString)")
-        .accessibilityLabel("\(day.isoString)，\(count) 条记录")
-        .accessibilityValue("\(count)")
+        .accessibilityLabel(dayLabel)
+        .accessibilityValue(dayValue)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -571,7 +781,10 @@ struct TimelineScreen: View {
         let count = viewModel.count(for: day)
         let selected = day == viewModel.selectedDay
         return Button {
-            viewModel.selectDay(day)
+            viewModel.selectDay(
+                day,
+                departingDayHasPhotos: calendarPhotoCount(for: viewModel.selectedDay) > 0
+            )
         } label: {
             VStack(spacing: 2) {
                 Text(day.weekdayShort)
@@ -630,13 +843,17 @@ struct TimelineScreen: View {
     }
 
     private var daySectionHeader: some View {
-        AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
+        let photoCount = viewModel.isCalendarExpanded ? calendarPhotoCount(for: viewModel.selectedDay) : 0
+        let countText = photoCount > 0
+            ? "\(viewModel.dayEntries.count) 条 · \(photoCount) 张照片"
+            : "\(viewModel.dayEntries.count) 条"
+        return AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
             Text(viewModel.selectedDay.dayTitle)
                 .font(.headline)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("timeline.selectedDay.title")
         } trailing: {
-            Text("\(viewModel.dayEntries.count) 条")
+            Text(countText)
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -645,13 +862,110 @@ struct TimelineScreen: View {
     }
 
     @ViewBuilder
+    private var calendarDayPhotoSection: some View {
+        if let photoError = photoReviewViewModel?.errorMessage {
+            InlineErrorCard(message: photoError, accessibilityIdentifier: "calendar.dayPhoto.error")
+        }
+
+        switch selectedDayCalendarPhotoState {
+        case .none:
+            EmptyView()
+        case .loading(let photoCount):
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("正在读取当日代表照片（共 \(photoCount) 张）…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .accessibilityIdentifier("calendar.dayPhoto.loading")
+        case .recommended(let recommendation, let thumbnailData, let photoCount):
+            RepresentativePhotoCardContent(
+                recommendation: recommendation,
+                thumbnailData: thumbnailData,
+                photoCount: photoCount,
+                style: RepresentativePhotoCardStyle(
+                    imageIdentifier: "calendar.dayPhoto.image",
+                    imageAccessibilityLabel: "当日代表照片",
+                    placeholderIdentifier: "calendar.dayPhoto.placeholder",
+                    sourceIdentifier: "calendar.dayPhoto.source",
+                    sourceSystemImage: "photo.fill",
+                    photoCountIdentifier: "calendar.dayPhoto.count",
+                    reasonIdentifier: "calendar.dayPhoto.reason",
+                    localNoteText: nil,
+                    localNoteIdentifier: nil,
+                    replaceButtonTitle: "替换照片",
+                    replaceButtonIdentifier: "calendar.dayPhoto.replaceButton",
+                    replaceAccessibilityLabel: "替换当日代表照片",
+                    hideButtonTitle: "隐藏照片",
+                    hideButtonIdentifier: "calendar.dayPhoto.hideButton",
+                    hideAccessibilityLabel: "隐藏当日照片",
+                    hideAccessibilityHint: "隐藏只影响推荐显示，不删除或修改原相册照片"
+                ),
+                onReplace: {
+                    isCalendarPhotoReplacePresented = true
+                },
+                onHide: {
+                    if let photoReviewViewModel, photoReviewViewModel.hideDay(viewModel.selectedDay) {
+                        UIAccessibility.post(
+                            notification: .announcement,
+                            argument: "已隐藏这一天的照片推荐"
+                        )
+                    }
+                }
+            )
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("calendar.dayPhoto.card")
+        }
+    }
+
+    @ViewBuilder
     private var dayEntriesSection: some View {
         let dayEntries = viewModel.dayEntries
         if dayEntries.isEmpty {
-            emptyDayCard
+            let filteredOut = viewModel.count(for: viewModel.selectedDay) > 0 && viewModel.selectedFilter != .all
+            if filteredOut {
+                emptyDayCard
+            } else if selectedDayCalendarPhotoState.isVisible {
+                photoOnlyDayNoteCard
+            } else {
+                emptyDayCard
+            }
         } else {
             entryList(dayEntries)
         }
+    }
+
+    private var photoOnlyDayNoteCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("这一天有照片，暂无文字记录", systemImage: "text.alignleft")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+            Text("上方为本机相册推荐的当日代表照片；你也可以继续写下当天的文字记录。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("timeline.photoOnlyDay")
     }
 
     /// Large lists stay lazy for memory and day-switch latency. Short day lists render eagerly at
@@ -684,7 +998,19 @@ struct TimelineScreen: View {
 
     private var emptyDayCard: some View {
         let filteredOut = viewModel.count(for: viewModel.selectedDay) > 0 && viewModel.selectedFilter != .all
-        return VStack(alignment: .leading, spacing: 8) {
+        let returnTarget = viewModel.emptyDayReturnTarget
+        let returnLabel: String = {
+            guard let target = returnTarget else { return "回到今天" }
+            if viewModel.isEmptyDayReturnToTodayFallback {
+                return "回到今天"
+            }
+            if target.year != viewModel.selectedDay.year {
+                return "返回 \(target.year)年\(target.month)月\(target.day)日"
+            }
+            return "返回 \(target.month)月\(target.day)日"
+        }()
+        let canReturn = !filteredOut && returnTarget != nil
+        return VStack(alignment: .leading, spacing: 10) {
             Label(filteredOut ? "没有符合筛选的记录" : "这一天没有记录", systemImage: "calendar")
                 .font(.headline)
                 .foregroundStyle(.primary)
@@ -692,6 +1018,33 @@ struct TimelineScreen: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if filteredOut {
+                Button {
+                    viewModel.selectFilter(.all)
+                } label: {
+                    Text("查看全部")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 12)
+                }
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+                .accessibilityIdentifier("timeline.emptyDay.resetFilterButton")
+                .accessibilityLabel("查看全部记录")
+            } else if canReturn {
+                Button {
+                    viewModel.returnFromEmptyDay()
+                } label: {
+                    Label(returnLabel, systemImage: "arrow.uturn.backward")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 12)
+                }
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+                .accessibilityIdentifier("timeline.emptyDay.returnButton")
+                .accessibilityLabel(returnLabel)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
@@ -699,7 +1052,7 @@ struct TimelineScreen: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(Color(.secondarySystemGroupedBackground))
         )
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("timeline.emptyDay")
     }
 

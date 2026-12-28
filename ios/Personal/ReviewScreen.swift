@@ -121,7 +121,6 @@ struct ReviewScreen: View {
 private struct ReviewDayCardView: View {
     @Bindable var viewModel: PhotoReviewViewModel
     let card: PhotoReviewDayCard
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isReplaceSheetPresented = false
 
     var body: some View {
@@ -168,91 +167,37 @@ private struct ReviewDayCardView: View {
     }
 
     private func photoSection(_ recommendation: PhotoRecommendation, thumbnailData: Data?) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let thumbnailData, let image = UIImage(data: thumbnailData) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity)
-                    .frame(height: dynamicTypeSize.isAccessibilitySize ? 180 : 200)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .accessibilityIdentifier("review.photo.image")
-                    .accessibilityLabel("每日代表照片")
-                    .accessibilityValue(recommendation.reason.displayText)
-            } else {
-                HStack(spacing: 8) {
-                    Image(systemName: "photo")
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    Text("缩略图暂不可用")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        RepresentativePhotoCardContent(
+            recommendation: recommendation,
+            thumbnailData: thumbnailData,
+            photoCount: nil,
+            style: RepresentativePhotoCardStyle(
+                imageIdentifier: "review.photo.image",
+                imageAccessibilityLabel: "每日代表照片",
+                placeholderIdentifier: "review.photo.placeholder",
+                sourceIdentifier: "review.photo.source",
+                sourceSystemImage: nil,
+                photoCountIdentifier: nil,
+                reasonIdentifier: "review.photo.reason",
+                localNoteText: "只在本机保存选中的照片记录和推荐原因，不上传照片。",
+                localNoteIdentifier: "review.photo.localNote",
+                replaceButtonTitle: "替换",
+                replaceButtonIdentifier: "review.replaceButton.\(card.day.isoString)",
+                replaceAccessibilityLabel: "替换这天的代表照片",
+                hideButtonTitle: "隐藏",
+                hideButtonIdentifier: "review.hideButton.\(card.day.isoString)",
+                hideAccessibilityLabel: "隐藏这天的照片推荐",
+                hideAccessibilityHint: "隐藏只影响推荐显示，不删除或修改原相册照片"
+            ),
+            onReplace: {
+                isReplaceSheetPresented = true
+            },
+            onHide: {
+                if viewModel.hideDay(card.day) {
+                    UIAccessibility.post(notification: .announcement, argument: "已隐藏这天的照片推荐")
                 }
-                .padding(12)
-                .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color(.tertiarySystemGroupedBackground))
-                )
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("review.photo.placeholder")
             }
-
-            Text(recommendation.source.displayTitle)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.indigo)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(Color.indigo.opacity(0.12))
-                )
-                .accessibilityIdentifier("review.photo.source")
-
-            Text("推荐原因：\(recommendation.reason.displayText)")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("review.photo.reason")
-
-            Text("只在本机保存选中的照片记录和推荐原因，不上传照片。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("review.photo.localNote")
-
-            WrappingRowLayout(horizontalSpacing: 12, verticalSpacing: 10) {
-                Button {
-                    isReplaceSheetPresented = true
-                } label: {
-                    Label("替换", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minWidth: 96, minHeight: 44)
-                        .padding(.horizontal, 8)
-                }
-                .buttonStyle(.bordered)
-                .tint(.indigo)
-                .accessibilityIdentifier("review.replaceButton.\(card.day.isoString)")
-                .accessibilityLabel("替换这天的代表照片")
-
-                Button {
-                    if viewModel.hideDay(card.day) {
-                        UIAccessibility.post(notification: .announcement, argument: "已隐藏这天的照片推荐")
-                    }
-                } label: {
-                    Label("隐藏", systemImage: "eye.slash")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minWidth: 96, minHeight: 44)
-                        .padding(.horizontal, 8)
-                }
-                .buttonStyle(.bordered)
-                .tint(.indigo)
-                .accessibilityIdentifier("review.hideButton.\(card.day.isoString)")
-                .accessibilityLabel("隐藏这天的照片推荐")
-                .accessibilityHint("隐藏只影响推荐显示，不删除或修改原相册照片")
-            }
-        }
+        )
     }
 
     private var loadingSection: some View {
@@ -332,7 +277,7 @@ private struct ReviewDayCardView: View {
     }
 }
 
-private struct ReviewReplaceSheet: View {
+struct ReviewReplaceSheet: View {
     @Bindable var viewModel: PhotoReviewViewModel
     let day: EventCalendarDay
     let currentLocalIdentifier: String
