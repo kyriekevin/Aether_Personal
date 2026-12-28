@@ -73,8 +73,17 @@ private final class StderrBuffer: @unchecked Sendable {
 /// "entity_write" for the PA-27 single-field isolated writeback flow. Never reads spaces.json directly.
 public final class SpacesMCPClient {
     public static let readOnlyAllowedTools: Set<String> = ["schema", "query"]
+    public static let requiredSchemaParameters: Set<String> = ["space"]
     public static let requiredQueryParameters: Set<String> = ["space", "type", "id", "limit", "offset", "sort"]
-    public static let supportedVersionPrefix = "0.8."
+    public static let requiredEntityWriteParameters: Set<String> = ["space", "id", "values"]
+    public static let minimumSupportedMinorVersion: Int = 8
+
+    public static func isSupportedServerVersion(_ raw: String) -> Bool {
+        guard let parsed = SemanticVersion.parse(raw) else {
+            return false
+        }
+        return parsed.major == 0 && parsed.minor >= minimumSupportedMinorVersion
+    }
 
     private let process: Process
     private let stdinHandle: FileHandle
@@ -92,17 +101,6 @@ public final class SpacesMCPClient {
     public private(set) var writeCapability: WriteCapability = .unavailable
     public private(set) var auditLog: [AuditEntry] = []
     public let sourceInstanceId: String
-
-    /// Returns the real OS user home directory via `getpwuid(getuid())`, independent of `$HOME`.
-    public static func realUserHomeDirectory() -> String {
-        if let pw = getpwuid(getuid()), let homeCStr = pw.pointee.pw_dir {
-            let path = String(cString: homeCStr)
-            if !path.isEmpty {
-                return path
-            }
-        }
-        return NSHomeDirectory()
-    }
 
     private static func checkNotForbiddenPersonaPath(_ path: String) throws {
         let realHome = URL(fileURLWithPath: realUserHomeDirectory()).resolvingSymlinksInPath().path
@@ -254,11 +252,12 @@ public final class SpacesMCPClient {
             : try Self.validateIsolatedDataDirectory(dataDirectory)
         self.allowsWrites = allowingWrites
 
-        guard FileManager.default.isExecutableFile(atPath: binaryPath) else {
+        let resolvedBinaryPath = Self.expandTildeAgainstRealHome(binaryPath)
+        guard Self.isExecutableRegularFile(atPath: resolvedBinaryPath) else {
             throw BridgeError(
                 code: .backendError,
                 message: "找不到可执行的 Spaces 程序",
-                detail: Self.redactPaths(binaryPath)
+                detail: Self.redactPaths(resolvedBinaryPath)
             )
         }
 
@@ -272,7 +271,7 @@ public final class SpacesMCPClient {
         self.sourceInstanceId = "isolated-" + String(sha256Hex(dataURL.resolvingSymlinksInPath().path).prefix(12))
 
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: binaryPath)
+        proc.executableURL = URL(fileURLWithPath: resolvedBinaryPath)
         proc.arguments = ["mcp", "--data", dataURL.path]
         proc.currentDirectoryURL = isolatedHome
         proc.environment = [
@@ -375,17 +374,18 @@ public final class SpacesMCPClient {
         let serverName = infoObj["name"]?.stringValue ?? ""
         let serverVersion = infoObj["version"]?.stringValue ?? ""
 
-        // Version & server compatibility check: strictly require verified 0.8.x Spaces server
+        // Version & server compatibility check: require verified 0.x contract range (0.8.0+)
+        // together with strict MCP tool & query-parameter capability negotiation below.
         if serverName != "spaces" {
             throw BridgeError(
                 code: .incompatibleVersion,
                 message: "不兼容的 MCP 服务：期望 spaces，实际为 \(serverName.isEmpty ? "未知" : serverName)"
             )
         }
-        if serverVersion.isEmpty || !serverVersion.hasPrefix(Self.supportedVersionPrefix) {
+        if !Self.isSupportedServerVersion(serverVersion) {
             throw BridgeError(
                 code: .incompatibleVersion,
-                message: "不兼容的 Spaces 版本：\(serverVersion.isEmpty ? "（未提供版本号）" : serverVersion)（本读桥仅兼容已验证的 0.8.x 版本）"
+                message: "不兼容的 Spaces 版本：\(serverVersion.isEmpty ? "（未提供版本号）" : serverVersion)（本读桥仅兼容已验证的 0.\(Self.minimumSupportedMinorVersion).0 及以上 0.x 契约版本）"
             )
         }
 
@@ -406,6 +406,7 @@ public final class SpacesMCPClient {
 
         var discovered: Set<String> = []
         var readOnlyStatus: [String: Bool] = [:]
+        var schemaParamKeys: Set<String> = []
         var queryParamKeys: Set<String> = []
         var entityWriteParamKeys: Set<String> = []
         for item in toolsArray {
@@ -415,20 +416,20 @@ public final class SpacesMCPClient {
                    let ro = ann["readOnlyHint"]?.boolValue {
                     readOnlyStatus[name] = ro
                 }
-                if name == "query",
-                   let inputSchema = obj["inputSchema"]?.objectValue,
+                if let inputSchema = obj["inputSchema"]?.objectValue,
                    let props = inputSchema["properties"]?.objectValue {
-                    queryParamKeys = Set(props.keys)
-                }
-                if name == "entity_write",
-                   let inputSchema = obj["inputSchema"]?.objectValue,
-                   let props = inputSchema["properties"]?.objectValue {
-                    entityWriteParamKeys = Set(props.keys)
+                    let keys = Set(props.keys)
+                    switch name {
+                    case "schema": schemaParamKeys = keys
+                    case "query": queryParamKeys = keys
+                    case "entity_write": entityWriteParamKeys = keys
+                    default: break
+                    }
                 }
             }
         }
         self.availableTools = discovered
-        // Verified Spaces 0.8.x entity_write schema exposes only unconditional fields
+        // Verified Spaces 0.8.x–0.13.x entity_write schema exposes only unconditional fields
         // (entities/id/space/status/title/type/values): no version condition or idempotency key.
         self.writeCapability = WriteCapability(
             toolAvailable: discovered.contains("entity_write"),
@@ -455,6 +456,13 @@ public final class SpacesMCPClient {
                 message: "Spaces MCP 的 schema/query 工具未声明只读属性，拒绝继续"
             )
         }
+        let missingSchemaParams = Self.requiredSchemaParameters.subtracting(schemaParamKeys).sorted()
+        if !missingSchemaParams.isEmpty {
+            throw BridgeError(
+                code: .incompatibleVersion,
+                message: "Spaces MCP 的 schema 工具缺少必需参数（\(missingSchemaParams.joined(separator: ", "))），不兼容当前读桥"
+            )
+        }
         let missingQueryParams = Self.requiredQueryParameters.subtracting(queryParamKeys).sorted()
         if !missingQueryParams.isEmpty {
             throw BridgeError(
@@ -473,6 +481,13 @@ public final class SpacesMCPClient {
                 throw BridgeError(
                     code: .incompatibleVersion,
                     message: "Spaces MCP 的 entity_write 异常声明为只读工具，拒绝继续"
+                )
+            }
+            let missingWriteParams = Self.requiredEntityWriteParameters.subtracting(entityWriteParamKeys).sorted()
+            if !missingWriteParams.isEmpty {
+                throw BridgeError(
+                    code: .incompatibleVersion,
+                    message: "Spaces MCP 的 entity_write 工具缺少必需参数（\(missingWriteParams.joined(separator: ", "))），不兼容当前写回流程"
                 )
             }
         }

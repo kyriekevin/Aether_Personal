@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 import XCTest
 import PersonalSummaryCard
 
@@ -50,6 +51,105 @@ final class SummaryCardTests: XCTestCase {
             return nil
         }
         return path
+    }
+
+    private func realUserHomeDirectory() -> String {
+        if let pw = getpwuid(getuid()), let homeCStr = pw.pointee.pw_dir {
+            let path = String(cString: homeCStr)
+            if !path.isEmpty {
+                return path
+            }
+        }
+        return NSHomeDirectory()
+    }
+
+    private struct SemVer: Comparable {
+        let major: Int
+        let minor: Int
+        let patch: Int
+
+        static func < (lhs: SemVer, rhs: SemVer) -> Bool {
+            (lhs.major, lhs.minor, lhs.patch) < (rhs.major, rhs.minor, rhs.patch)
+        }
+    }
+
+    private func expandTildeAgainstRealHome(_ rawPath: String) -> String {
+        let home = realUserHomeDirectory()
+        if rawPath == "~" { return home }
+        if rawPath.hasPrefix("~/") {
+            let trimmed = home.hasSuffix("/") ? String(home.dropLast()) : home
+            return trimmed + String(rawPath.dropFirst(1))
+        }
+        return rawPath
+    }
+
+    private func isExecutableRegularFile(atPath path: String) -> Bool {
+        var st = stat()
+        guard stat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            return false
+        }
+        return FileManager.default.isExecutableFile(atPath: path)
+    }
+
+    private func parseStrictSemVer(_ name: String) -> SemVer? {
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { return nil }
+        var nums: [Int] = []
+        for part in parts {
+            guard !part.isEmpty else { return nil }
+            if part.count > 1 && part.first == "0" { return nil }
+            for scalar in part.unicodeScalars {
+                guard scalar.value >= 0x30 && scalar.value <= 0x39 else { return nil }
+            }
+            guard let n = Int(part) else { return nil }
+            nums.append(n)
+        }
+        return SemVer(major: nums[0], minor: nums[1], patch: nums[2])
+    }
+
+    private func resolveSpacesBinaryPath() -> String? {
+        let env = ProcessInfo.processInfo.environment
+        for key in ["PA_SPACES_BIN", "PERSONA_SPACES_BIN"] {
+            if let raw = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                let explicit = expandTildeAgainstRealHome(raw)
+                if isExecutableRegularFile(atPath: explicit) {
+                    return explicit
+                }
+                XCTFail("Spaces binary from \(key) is not an executable regular file at \(explicit)")
+                return nil
+            }
+        }
+        let installedRoot = URL(fileURLWithPath: realUserHomeDirectory())
+            .appendingPathComponent(".persona/extensions/installed/spaces", isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: installedRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            XCTFail("Installed Spaces directory not found at \(installedRoot.path)")
+            return nil
+        }
+        var best: (version: SemVer, path: String)?
+        for entry in entries {
+            var entryIsDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: entry.path, isDirectory: &entryIsDir),
+                  entryIsDir.boolValue,
+                  let ver = parseStrictSemVer(entry.lastPathComponent) else {
+                continue
+            }
+            let candidate = entry.appendingPathComponent("bin/spaces-darwin-arm64").path
+            guard isExecutableRegularFile(atPath: candidate) else {
+                continue
+            }
+            if best == nil || ver > best!.version {
+                best = (ver, candidate)
+            }
+        }
+        guard let best else {
+            XCTFail("No executable installed Spaces binary found under \(installedRoot.path)")
+            return nil
+        }
+        return best.path
     }
 
     private func friendlyTimeMatch(in text: String) -> String? {
@@ -290,11 +390,7 @@ final class SummaryCardTests: XCTestCase {
             env: "PA_BRIDGE_BIN",
             fallback: root.appendingPathComponent("bridge/.build/release/pa-bridge").path,
             label: "pa-bridge binary"
-        ), let spacesSource = binaryPath(
-            env: "PA_SPACES_BIN",
-            fallback: NSHomeDirectory() + "/.persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64",
-            label: "Spaces binary"
-        ) else { return }
+        ), let spacesSource = resolveSpacesBinaryPath() else { return }
 
         let ws = try makeTempWorkspace(prefix: "pa23-bridge")
         let wsRoot = ws.root
@@ -379,11 +475,7 @@ final class SummaryCardTests: XCTestCase {
             env: "PA_BRIDGE_BIN",
             fallback: root.appendingPathComponent("bridge/.build/release/pa-bridge").path,
             label: "pa-bridge binary"
-        ), let spacesSource = binaryPath(
-            env: "PA_SPACES_BIN",
-            fallback: NSHomeDirectory() + "/.persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64",
-            label: "Spaces binary"
-        ) else { return }
+        ), let spacesSource = resolveSpacesBinaryPath() else { return }
 
         let ws = try makeTempWorkspace(prefix: "pa23-proto")
         let wsRoot = ws.root

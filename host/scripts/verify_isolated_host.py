@@ -29,6 +29,8 @@ import urllib.error
 import urllib.request
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR.parent.parent / "bridge" / "scripts"))
+from spaces_discovery import real_user_home, resolve_spaces_bin
 
 
 def sha256_file(path: pathlib.Path) -> str:
@@ -979,9 +981,8 @@ def main():
     repo_root = here.parent.parent
     parser.add_argument("--extension-dir", default=str(repo_root / "host" / "extension"))
     parser.add_argument("--bridge-bin", default=str(repo_root / "bridge" / ".build" / "release" / "pa-bridge"))
-    parser.add_argument("--spaces-bin", default=str(
-        pathlib.Path.home() / ".persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64"))
-    parser.add_argument("--personad-bin", default=str(pathlib.Path.home() / ".persona/bin/personad"))
+    parser.add_argument("--spaces-bin", default=None)
+    parser.add_argument("--personad-bin", default=str(real_user_home() / ".persona/bin/personad"))
     parser.add_argument("--pg-bin", default=None)
     parser.add_argument("--chrome-bin", default="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
     parser.add_argument("--node-bin", default=None)
@@ -989,7 +990,11 @@ def main():
     parser.add_argument("--perf-budget-ms", type=float, default=500.0)
     parser.add_argument("--keep-temp", action="store_true")
     args = parser.parse_args()
-    for field in ("extension_dir", "bridge_bin", "spaces_bin", "personad_bin", "chrome_bin",
+    try:
+        args.spaces_bin = resolve_spaces_bin(args.spaces_bin)
+    except FileNotFoundError as exc:
+        raise SystemExit(str(exc))
+    for field in ("extension_dir", "bridge_bin", "personad_bin", "chrome_bin",
                   "pg_bin", "node_bin", "evidence_dir"):
         value = getattr(args, field, None)
         if value:

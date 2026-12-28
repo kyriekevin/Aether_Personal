@@ -14,10 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-DEFAULT_SPACES_BIN = str(
-    pathlib.Path.home()
-    / ".persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64"
-)
+from spaces_discovery import resolve_spaces_bin
 
 FORBIDDEN_WRITE_TOOLS = {
     "entity_write",
@@ -114,16 +111,17 @@ def run_cli(bridge_bin: str, args: list, isolated_home: pathlib.Path, data_dir: 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bridge-bin", required=True)
-    parser.add_argument("--spaces-bin", default=DEFAULT_SPACES_BIN)
+    parser.add_argument("--spaces-bin", default=None)
     parser.add_argument("--evidence-dir", default=None)
     args = parser.parse_args()
     args.bridge_bin = os.path.abspath(args.bridge_bin)
-    args.spaces_bin = os.path.abspath(args.spaces_bin)
+    try:
+        args.spaces_bin = resolve_spaces_bin(args.spaces_bin)
+    except FileNotFoundError as exc:
+        raise SystemExit(str(exc))
 
     if not os.path.isfile(args.bridge_bin):
         raise SystemExit(f"Bridge binary not found: {args.bridge_bin}")
-    if not os.path.isfile(args.spaces_bin):
-        raise SystemExit(f"Spaces binary not found: {args.spaces_bin}")
 
     evidence_dir = pathlib.Path(args.evidence_dir) if args.evidence_dir else None
     if evidence_dir:
