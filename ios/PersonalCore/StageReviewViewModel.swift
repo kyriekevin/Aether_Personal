@@ -58,6 +58,10 @@ public final class StageReviewViewModel {
         }
     }
 
+    public func clearError() {
+        errorMessage = nil
+    }
+
     public func selectPreset(_ newPreset: StageReviewPreset) {
         preset = newPreset
         switch newPreset {
@@ -79,7 +83,7 @@ public final class StageReviewViewModel {
     @discardableResult
     public func applyCustomRange(startDay: EventCalendarDay, endDay: EventCalendarDay) -> Bool {
         guard let range = StageReviewRange.custom(startDay: startDay, endDay: endDay) else {
-            errorMessage = "结束日期必须晚于开始日期（左闭右开区间）"
+            errorMessage = StageReviewRange.invalidRangeMessage
             return false
         }
         preset = .custom
@@ -88,7 +92,14 @@ public final class StageReviewViewModel {
     }
 
     public func shiftPeriod(by delta: Int) {
-        activeRange = activeRange.shifted(by: delta, preset: preset)
+        switch preset {
+        case .weekly:
+            activeRange = activeRange.shiftedWeeks(by: delta)
+        case .monthly:
+            activeRange = activeRange.shiftedMonths(by: delta)
+        case .custom:
+            return
+        }
         _ = reload()
     }
 
@@ -125,6 +136,11 @@ public final class StageReviewViewModel {
         summary = nil
         errorMessage = nil
         _ = reload()
+    }
+
+    public func filteredDayCards(from cards: [PhotoReviewDayCard]) -> [PhotoReviewDayCard] {
+        guard let summary else { return [] }
+        return summary.filteredDayCards(from: cards)
     }
 
     private func ensureStore() -> (any StageReviewStore)? {

@@ -73,7 +73,6 @@ struct ReviewScreen: View {
             _ = stageReviewViewModel?.reload()
         }
         .task {
-            _ = stageReviewViewModel?.reload()
             _ = await viewModel.loadReview()
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -82,18 +81,32 @@ struct ReviewScreen: View {
             // Full reload only while the review page is on screen; app-level foreground checks stay lightweight.
             Task { _ = await viewModel.loadReview() }
         }
-        .sheet(item: $selectedMetricForSources) { metricKind in
+        .sheet(
+            item: $selectedMetricForSources,
+            onDismiss: {
+                _ = stageReviewViewModel?.reload()
+                Task { _ = await viewModel.loadReview() }
+            }
+        ) { metricKind in
             if let stageReviewViewModel {
                 StageMetricSourcesSheet(
                     stageReviewViewModel: stageReviewViewModel,
                     metricKind: metricKind,
                     timelineViewModel: timelineViewModel,
                     noteParseViewModel: noteParseViewModel,
-                    matterViewModel: matterViewModel
+                    matterViewModel: matterViewModel,
+                    onEntriesMutated: {
+                        Task { _ = await viewModel.loadReview() }
+                    }
                 )
             }
         }
-        .sheet(isPresented: $isCustomRangeSheetPresented) {
+        .sheet(
+            isPresented: $isCustomRangeSheetPresented,
+            onDismiss: {
+                stageReviewViewModel?.clearError()
+            }
+        ) {
             if let stageReviewViewModel {
                 CustomStageRangeSheet(
                     initialStartDay: stageReviewViewModel.activeRange.startDay,
@@ -104,7 +117,7 @@ struct ReviewScreen: View {
                         UIAccessibility.post(notification: .announcement, argument: "已应用自定义阶段区间")
                         return nil
                     }
-                    return stageReviewViewModel.errorMessage ?? "结束日期必须晚于开始日期（左闭右开区间）"
+                    return stageReviewViewModel.errorMessage ?? StageReviewRange.invalidRangeMessage
                 }
             }
         }
@@ -123,6 +136,7 @@ struct ReviewScreen: View {
             if newValue == nil {
                 _ = timelineViewModel?.loadEntries()
                 _ = stageReviewViewModel?.reload()
+                Task { _ = await viewModel.loadReview() }
             }
         }
     }
@@ -138,27 +152,19 @@ struct ReviewScreen: View {
 
             WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                 ForEach(StageReviewPreset.allCases) { presetOption in
-                    let isSelected = stageVM.preset == presetOption
-                    Button {
+                    SelectablePillButton(
+                        title: presetOption.displayTitle,
+                        systemImage: nil,
+                        isSelected: stageVM.preset == presetOption,
+                        horizontalPadding: 14,
+                        accessibilityIdentifier: "review.stage.preset.\(presetOption.rawValue)"
+                    ) {
                         if presetOption == .custom {
                             isCustomRangeSheetPresented = true
                         } else {
                             stageVM.selectPreset(presetOption)
                         }
-                    } label: {
-                        Text(presetOption.displayTitle)
-                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? Color.white : Color.primary)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(isSelected ? Color.indigo : Color(.tertiarySystemGroupedBackground))
-                            )
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("review.stage.preset.\(presetOption.rawValue)")
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
 
@@ -222,23 +228,14 @@ struct ReviewScreen: View {
 
                 WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                     ForEach(StageReviewMode.allCases) { modeOption in
-                        let isSelected = stageVM.mode == modeOption
-                        Button {
+                        SelectablePillButton(
+                            title: modeOption.displayTitle,
+                            systemImage: modeOption.systemImage,
+                            isSelected: stageVM.mode == modeOption,
+                            accessibilityIdentifier: "review.stage.mode.\(modeOption.rawValue)"
+                        ) {
                             stageVM.selectMode(modeOption)
-                        } label: {
-                            Label(modeOption.displayTitle, systemImage: modeOption.systemImage)
-                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? Color.white : Color.primary)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 44)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(isSelected ? Color.indigo : Color(.tertiarySystemGroupedBackground))
-                                )
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("review.stage.mode.\(modeOption.rawValue)")
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
 
@@ -285,9 +282,9 @@ struct ReviewScreen: View {
             ? [GridItem(.flexible())]
             : [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
-                Text("确定性统计")
+                Text("自动统计")
                     .font(.headline)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("review.stage.metricsTitle")
@@ -357,7 +354,7 @@ struct ReviewScreen: View {
     }
 
     private func featuredSection(_ summary: StageReviewSummary) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Label("精选记录（\(summary.featuredEntries.count) 条）", systemImage: "star.fill")
                 .font(.headline)
                 .foregroundStyle(.indigo)
@@ -445,32 +442,7 @@ struct ReviewScreen: View {
         guard let stageReviewViewModel else {
             return viewModel.dayCards
         }
-        let range = stageReviewViewModel.activeRange
-        let summary = stageReviewViewModel.summary
-        let mode = stageReviewViewModel.mode
-
-        return viewModel.dayCards.compactMap { card in
-            guard range.contains(card.day) else { return nil }
-            let allowedEntryIds = summary?.includedEntryIdsByDay[card.day] ?? []
-            let visibleEntries = card.entries.filter { allowedEntryIds.contains($0.id) }
-            if mode == .shareable {
-                // Shareable mode strictly excludes days with no shareable entries so private/hidden
-                // days or private text never leak into the shareable view.
-                guard !visibleEntries.isEmpty else { return nil }
-                return PhotoReviewDayCard(day: card.day, entries: visibleEntries, photoState: card.photoState)
-            }
-            // Personal mode keeps photo days even without text (PA-29) and filters out hidden text entries.
-            let hasPhoto: Bool
-            if case .textOnly(.noPhotos) = card.photoState {
-                hasPhoto = false
-            } else {
-                hasPhoto = true
-            }
-            if visibleEntries.isEmpty && !hasPhoto && !card.entries.isEmpty {
-                return nil
-            }
-            return PhotoReviewDayCard(day: card.day, entries: visibleEntries, photoState: card.photoState)
-        }
+        return stageReviewViewModel.filteredDayCards(from: viewModel.dayCards)
     }
 
     @ViewBuilder

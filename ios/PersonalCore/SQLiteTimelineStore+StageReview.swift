@@ -2,6 +2,27 @@ import Foundation
 import SQLite3
 
 extension SQLiteTimelineStore: StageReviewStore {
+    private static let coarseRangePredicateSQL = """
+        (
+            (v.date_precision = 'date_only' AND v.occurred_day >= ? AND v.occurred_day < ?)
+            OR
+            (v.date_precision = 'instant' AND v.occurred_at_ms >= ? AND v.occurred_at_ms < ?)
+        )
+        """
+
+    private static func bindCoarseRange(
+        _ stmt: OpaquePointer,
+        startISO: String,
+        endISO: String,
+        coarseStartMs: Int64,
+        coarseEndMs: Int64
+    ) {
+        sqlite3_bind_text(stmt, 1, startISO, -1, sqliteTransient)
+        sqlite3_bind_text(stmt, 2, endISO, -1, sqliteTransient)
+        sqlite3_bind_int64(stmt, 3, coarseStartMs)
+        sqlite3_bind_int64(stmt, 4, coarseEndMs)
+    }
+
     /// Additive PA-31 table and indexes: opening archives from PA-01..PA-30 creates
     /// `entry_review_metadata` and range indexes without altering any existing table or row.
     func createStageReviewTablesIfNeeded() throws {
@@ -53,40 +74,6 @@ extension SQLiteTimelineStore: StageReviewStore {
                 curation: curation,
                 updatedAt: Self.fromEpochMs(sqlite3_column_int64(stmt, 2))
             )
-        }
-    }
-
-    public func fetchAllEntryReviewMetadata() throws -> [UUID: EntryReviewMetadata] {
-        try lock.withLock {
-            guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
-            var stmt: OpaquePointer?
-            let sql = "SELECT entry_id, visibility, curation, updated_at_ms FROM entry_review_metadata;"
-            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-                throw TimelineStoreError.storageUnavailable(lastErrorMessage())
-            }
-            defer { sqlite3_finalize(stmt) }
-            var result: [UUID: EntryReviewMetadata] = [:]
-            while true {
-                let step = sqlite3_step(stmt)
-                if step == SQLITE_ROW {
-                    guard let idStr = columnText(stmt, 0), let id = UUID(uuidString: idStr),
-                          let visRaw = columnText(stmt, 1), let visibility = EntryReviewVisibility(rawValue: visRaw),
-                          let curRaw = columnText(stmt, 2), let curation = EntryReviewCuration(rawValue: curRaw) else {
-                        throw TimelineStoreError.storageUnavailable("Corrupt entry_review_metadata row")
-                    }
-                    result[id] = EntryReviewMetadata(
-                        entryId: id,
-                        visibility: visibility,
-                        curation: curation,
-                        updatedAt: Self.fromEpochMs(sqlite3_column_int64(stmt, 3))
-                    )
-                } else if step == SQLITE_DONE {
-                    break
-                } else {
-                    throw TimelineStoreError.storageUnavailable(lastErrorMessage())
-                }
-            }
-            return result
         }
     }
 
@@ -165,11 +152,7 @@ extension SQLiteTimelineStore: StageReviewStore {
                     ON c.id = e.capture_id
                 LEFT JOIN entry_review_metadata m
                     ON m.entry_id = e.id
-                WHERE (
-                    (v.date_precision = 'date_only' AND v.occurred_day >= ? AND v.occurred_day < ?)
-                    OR
-                    (v.date_precision = 'instant' AND v.occurred_at_ms >= ? AND v.occurred_at_ms < ?)
-                );
+                WHERE \(Self.coarseRangePredicateSQL);
                 """
 
             var includedEntries: [MatchedEntry] = []
@@ -183,10 +166,13 @@ extension SQLiteTimelineStore: StageReviewStore {
                 throw TimelineStoreError.storageUnavailable(lastErrorMessage())
             }
             defer { sqlite3_finalize(entryStmt) }
-            sqlite3_bind_text(entryStmt, 1, startISO, -1, sqliteTransient)
-            sqlite3_bind_text(entryStmt, 2, endISO, -1, sqliteTransient)
-            sqlite3_bind_int64(entryStmt, 3, coarseStartMs)
-            sqlite3_bind_int64(entryStmt, 4, coarseEndMs)
+            Self.bindCoarseRange(
+                entryStmt,
+                startISO: startISO,
+                endISO: endISO,
+                coarseStartMs: coarseStartMs,
+                coarseEndMs: coarseEndMs
+            )
 
             while true {
                 let step = sqlite3_step(entryStmt)
@@ -282,11 +268,7 @@ extension SQLiteTimelineStore: StageReviewStore {
                     JOIN event_versions v ON v.event_id = e.id AND v.version_number = e.current_version
                     WHERE r.state = 'confirmed'
                       AND r.category IN ('expense_candidate', 'coffee')
-                      AND (
-                        (v.date_precision = 'date_only' AND v.occurred_day >= ? AND v.occurred_day < ?)
-                        OR
-                        (v.date_precision = 'instant' AND v.occurred_at_ms >= ? AND v.occurred_at_ms < ?)
-                      )
+                      AND \(Self.coarseRangePredicateSQL)
                     ORDER BY r.seq DESC;
                     """
                 var resStmt: OpaquePointer?
@@ -294,10 +276,13 @@ extension SQLiteTimelineStore: StageReviewStore {
                     throw TimelineStoreError.storageUnavailable(lastErrorMessage())
                 }
                 defer { sqlite3_finalize(resStmt) }
-                sqlite3_bind_text(resStmt, 1, startISO, -1, sqliteTransient)
-                sqlite3_bind_text(resStmt, 2, endISO, -1, sqliteTransient)
-                sqlite3_bind_int64(resStmt, 3, coarseStartMs)
-                sqlite3_bind_int64(resStmt, 4, coarseEndMs)
+                Self.bindCoarseRange(
+                    resStmt,
+                    startISO: startISO,
+                    endISO: endISO,
+                    coarseStartMs: coarseStartMs,
+                    coarseEndMs: coarseEndMs
+                )
 
                 while true {
                     let step = sqlite3_step(resStmt)
@@ -323,8 +308,7 @@ extension SQLiteTimelineStore: StageReviewStore {
                                     valueText: "\(LocalResultKind.formatCNY(cents: cents))（\(cents) 分）",
                                     subtitle: "来自已确认支出候选 · \(entry.occurredDay.isoString)",
                                     visibility: entry.visibility,
-                                    curation: entry.curation,
-                                    kind: .expenseCandidate(resultId: resId, amountCents: cents)
+                                    curation: entry.curation
                                 )
                             )
                         } else if categoryRaw == LocalResultCategory.coffee.rawValue,
@@ -342,8 +326,7 @@ extension SQLiteTimelineStore: StageReviewStore {
                                     valueText: "\(cups) 杯",
                                     subtitle: "来自记录咖啡 · \(entry.occurredDay.isoString)",
                                     visibility: entry.visibility,
-                                    curation: entry.curation,
-                                    kind: .manualCoffee(resultId: resId, cups: cups)
+                                    curation: entry.curation
                                 )
                             )
                         }
@@ -355,20 +338,19 @@ extension SQLiteTimelineStore: StageReviewStore {
                 }
             }
 
-            // Step 3: Query completed matters (`state = 'done'`) linked to included entries.
+            // Step 3: Query completed matters (`state = 'done'`) whose backing promise local_result
+            // is still `confirmed`, linked to included entries.
             var completedMatterSources: [StageReviewSourceRecord] = []
             if !includedById.isEmpty {
                 let mattersSQL = """
-                    SELECT m.id, m.source_local_result_id, m.source_entry_id, m.title, m.terminal_reason
+                    SELECT m.id, m.source_entry_id, m.title, m.terminal_reason
                     FROM matters m
+                    JOIN local_results r ON r.id = m.source_local_result_id
                     JOIN events e ON e.id = m.source_entry_id
                     JOIN event_versions v ON v.event_id = e.id AND v.version_number = e.current_version
                     WHERE m.state = 'done'
-                      AND (
-                        (v.date_precision = 'date_only' AND v.occurred_day >= ? AND v.occurred_day < ?)
-                        OR
-                        (v.date_precision = 'instant' AND v.occurred_at_ms >= ? AND v.occurred_at_ms < ?)
-                      )
+                      AND r.state = 'confirmed'
+                      AND \(Self.coarseRangePredicateSQL)
                     ORDER BY m.seq DESC;
                     """
                 var matterStmt: OpaquePointer?
@@ -376,22 +358,24 @@ extension SQLiteTimelineStore: StageReviewStore {
                     throw TimelineStoreError.storageUnavailable(lastErrorMessage())
                 }
                 defer { sqlite3_finalize(matterStmt) }
-                sqlite3_bind_text(matterStmt, 1, startISO, -1, sqliteTransient)
-                sqlite3_bind_text(matterStmt, 2, endISO, -1, sqliteTransient)
-                sqlite3_bind_int64(matterStmt, 3, coarseStartMs)
-                sqlite3_bind_int64(matterStmt, 4, coarseEndMs)
+                Self.bindCoarseRange(
+                    matterStmt,
+                    startISO: startISO,
+                    endISO: endISO,
+                    coarseStartMs: coarseStartMs,
+                    coarseEndMs: coarseEndMs
+                )
 
                 while true {
                     let step = sqlite3_step(matterStmt)
                     if step == SQLITE_ROW {
                         guard let matterIdStr = columnText(matterStmt, 0), let matterId = UUID(uuidString: matterIdStr),
-                              let srcResStr = columnText(matterStmt, 1), let srcResId = UUID(uuidString: srcResStr),
-                              let entryIdStr = columnText(matterStmt, 2), let entryId = UUID(uuidString: entryIdStr),
+                              let entryIdStr = columnText(matterStmt, 1), let entryId = UUID(uuidString: entryIdStr),
                               let entry = includedById[entryId],
-                              let title = columnText(matterStmt, 3) else {
+                              let title = columnText(matterStmt, 2) else {
                             continue
                         }
-                        let note = columnText(matterStmt, 4)
+                        let note = columnText(matterStmt, 3)
                         let subtitle = note.map { "已完成（\($0)）· \(entry.occurredDay.isoString)" }
                             ?? "已完成承诺 · \(entry.occurredDay.isoString)"
                         completedMatterSources.append(
@@ -404,12 +388,7 @@ extension SQLiteTimelineStore: StageReviewStore {
                                 valueText: "已完成",
                                 subtitle: subtitle,
                                 visibility: entry.visibility,
-                                curation: entry.curation,
-                                kind: .completedMatter(
-                                    matterId: matterId,
-                                    sourceLocalResultId: srcResId,
-                                    title: title
-                                )
+                                curation: entry.curation
                             )
                         )
                     } else if step == SQLITE_DONE {
@@ -420,7 +399,9 @@ extension SQLiteTimelineStore: StageReviewStore {
                 }
             }
 
-            // Step 4: In `.personal` mode, include confirmed quick coffee logs in `[startDay, endDay)`.
+            // Step 4: Quick coffee logs in `[startDay, endDay)`.
+            // Quick coffee defaults to privateOnly: include in `.personal` mode, and count as
+            // excluded private records in `.shareable` mode.
             var recordedDaysSet = Set(includedEntries.map(\.occurredDay))
             var quickCoffeeDaySources: [StageReviewSourceRecord] = []
 
@@ -468,8 +449,7 @@ extension SQLiteTimelineStore: StageReviewStore {
                             valueText: "1 杯",
                             subtitle: "快捷记录 · \(day.isoString)\(doseSuffix)",
                             visibility: .privateOnly,
-                            curation: .normal,
-                            kind: .quickCoffee(logId: logId, cups: 1, caffeineMg: caffeineMg)
+                            curation: .normal
                         )
                         coffeeSources.append(record)
                         quickCoffeeDaySources.append(record)
@@ -478,6 +458,22 @@ extension SQLiteTimelineStore: StageReviewStore {
                     } else {
                         throw TimelineStoreError.storageUnavailable(lastErrorMessage())
                     }
+                }
+            } else {
+                let quickCountSQL = """
+                    SELECT COUNT(*)
+                    FROM quick_coffee_logs
+                    WHERE state = 'confirmed' AND occurred_day >= ? AND occurred_day < ?;
+                    """
+                var countStmt: OpaquePointer?
+                guard sqlite3_prepare_v2(db, quickCountSQL, -1, &countStmt, nil) == SQLITE_OK, let countStmt else {
+                    throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+                }
+                defer { sqlite3_finalize(countStmt) }
+                sqlite3_bind_text(countStmt, 1, startISO, -1, sqliteTransient)
+                sqlite3_bind_text(countStmt, 2, endISO, -1, sqliteTransient)
+                if sqlite3_step(countStmt) == SQLITE_ROW {
+                    excludedPrivateCount += Int(sqlite3_column_int64(countStmt, 0))
                 }
             }
 
@@ -501,8 +497,7 @@ extension SQLiteTimelineStore: StageReviewStore {
                     valueText: entry.occurredDay.isoString,
                     subtitle: "\(entry.visibility.displayTitle) · \(entry.curation.displayTitle)",
                     visibility: entry.visibility,
-                    curation: entry.curation,
-                    kind: .timelineEntry
+                    curation: entry.curation
                 )
             }
             recordedDaySources.append(contentsOf: quickCoffeeDaySources)
@@ -523,22 +518,22 @@ extension SQLiteTimelineStore: StageReviewStore {
             let metrics: [StageReviewMetric] = [
                 StageReviewMetric(
                     kind: .spendCandidateTotal,
-                    valueCents: spendSources.isEmpty ? nil : spendTotalCents,
+                    value: spendSources.isEmpty ? nil : .cnyCents(spendTotalCents),
                     sourceRecords: spendSources
                 ),
                 StageReviewMetric(
                     kind: .coffeeCups,
-                    countValue: coffeeSources.isEmpty ? nil : coffeeTotalCups,
+                    value: coffeeSources.isEmpty ? nil : .count(coffeeTotalCups),
                     sourceRecords: coffeeSources
                 ),
                 StageReviewMetric(
                     kind: .completedCommitments,
-                    countValue: completedMatterSources.isEmpty ? nil : completedMatterSources.count,
+                    value: completedMatterSources.isEmpty ? nil : .count(completedMatterSources.count),
                     sourceRecords: completedMatterSources
                 ),
                 StageReviewMetric(
                     kind: .recordedDays,
-                    countValue: recordedDaysSet.isEmpty ? nil : recordedDaysSet.count,
+                    value: recordedDaysSet.isEmpty ? nil : .count(recordedDaysSet.count),
                     sourceRecords: recordedDaySources
                 )
             ]
@@ -560,12 +555,8 @@ extension SQLiteTimelineStore: StageReviewStore {
     /// Computes a ±16-hour UTC millisecond envelope around `[startDay, endDay)` so any valid IANA
     /// timezone offset (UTC-12 to UTC+14) is guaranteed to be included before exact local-day filtering.
     private static func coarseUtcBoundsMs(for range: StageReviewRange) -> (Int64, Int64) {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .gmt
-        let startComps = DateComponents(year: range.startDay.year, month: range.startDay.month, day: range.startDay.day)
-        let endComps = DateComponents(year: range.endDay.year, month: range.endDay.month, day: range.endDay.day)
-        let startUTC = calendar.date(from: startComps) ?? Date(timeIntervalSince1970: 0)
-        let endUTC = calendar.date(from: endComps) ?? Date(timeIntervalSince1970: 0)
+        let startUTC = range.startDay.gmtCalendarDate ?? Date(timeIntervalSince1970: 0)
+        let endUTC = range.endDay.gmtCalendarDate ?? Date(timeIntervalSince1970: 0)
         let bufferMs: Int64 = 16 * 3600 * 1000
         return (toEpochMs(startUTC) - bufferMs, toEpochMs(endUTC) + bufferMs)
     }

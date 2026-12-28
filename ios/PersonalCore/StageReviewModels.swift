@@ -141,6 +141,8 @@ public enum StageReviewMode: String, CaseIterable, Sendable, Equatable, Hashable
 /// Half-open local calendar day window `[startDay, endDay)` attributed by occurrence local day.
 /// Pure calendar days are never converted into fabricated wall-clock instants.
 public struct StageReviewRange: Equatable, Hashable, Sendable {
+    public static let invalidRangeMessage = "结束日期必须晚于开始日期（左闭右开区间）"
+
     public let startDay: EventCalendarDay
     public let endDay: EventCalendarDay
 
@@ -181,16 +183,7 @@ public struct StageReviewRange: Equatable, Hashable, Sendable {
 
     /// Exact number of local calendar days in `[startDay, endDay)`.
     public var dayCount: Int {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .gmt
-        let startComps = DateComponents(year: startDay.year, month: startDay.month, day: startDay.day)
-        let endComps = DateComponents(year: endDay.year, month: endDay.month, day: endDay.day)
-        guard let startDate = calendar.date(from: startComps),
-              let endDate = calendar.date(from: endComps),
-              let days = calendar.dateComponents([.day], from: startDate, to: endDate).day else {
-            return 0
-        }
-        return max(0, days)
+        max(0, startDay.days(until: endDay))
     }
 
     public var halfOpenNotation: String {
@@ -208,22 +201,16 @@ public struct StageReviewRange: Equatable, Hashable, Sendable {
         }
     }
 
-    public func shifted(by delta: Int, preset: StageReviewPreset) -> StageReviewRange {
-        switch preset {
-        case .weekly:
-            let newStart = startDay.addingDays(delta * 7)
-            let newEnd = newStart.addingDays(7)
-            return StageReviewRange(startDay: newStart, endDay: newEnd) ?? self
-        case .monthly:
-            let shiftedMonth = startDay.calendarMonth.addingMonths(delta)
-            let anchor = EventCalendarDay(year: shiftedMonth.year, month: shiftedMonth.month, day: 1)
-            return StageReviewRange.month(containing: anchor)
-        case .custom:
-            let span = max(1, dayCount)
-            let newStart = startDay.addingDays(delta * span)
-            let newEnd = endDay.addingDays(delta * span)
-            return StageReviewRange(startDay: newStart, endDay: newEnd) ?? self
-        }
+    public func shiftedWeeks(by delta: Int) -> StageReviewRange {
+        let newStart = startDay.addingDays(delta * 7)
+        let newEnd = newStart.addingDays(7)
+        return StageReviewRange(startDay: newStart, endDay: newEnd) ?? self
+    }
+
+    public func shiftedMonths(by delta: Int) -> StageReviewRange {
+        let shiftedMonth = startDay.calendarMonth.addingMonths(delta)
+        let anchor = EventCalendarDay(year: shiftedMonth.year, month: shiftedMonth.month, day: 1)
+        return StageReviewRange.month(containing: anchor)
     }
 }
 
@@ -276,22 +263,13 @@ public enum StageReviewMetricKind: String, CaseIterable, Sendable, Equatable, Ha
         case .spendCandidateTotal:
             return "口径：按发生地当地日归属的左闭右开区间内，符合当前可见性且未隐藏记录的已确认人民币支出候选合计（整数分），不含待确认/已撤销项，不计入正式账本；缺值显示暂无，不记为零。"
         case .coffeeCups:
-            return "口径：区间内符合当前可见性且未隐藏记录的已确认咖啡杯数（个人完整版另含区间内已确认快捷咖啡记录），只计杯数不推算毫克；缺值显示暂无，不记为零。"
+            return "口径：区间内符合当前可见性且未隐藏记录的已确认咖啡杯数（个人完整版另含区间内已确认快捷咖啡记录；可分享版本自动排除默认仅自己看的快捷咖啡），只计杯数不推算毫克；缺值显示暂无，不记为零。"
         case .completedCommitments:
-            return "口径：区间内符合当前可见性且未隐藏记录所关联、且当前状态为「已完成」的跟进事项数（按原记录发生地当地日归属）；缺值显示暂无，不记为零。"
+            return "口径：区间内符合当前可见性且未隐藏记录所关联、来源承诺仍为已确认且当前状态为「已完成」的跟进事项数（按原记录发生地当地日归属）；缺值显示暂无，不记为零。"
         case .recordedDays:
             return "口径：区间内至少有一条符合当前可见性且未隐藏记录（个人完整版含已确认快捷咖啡）的不同当地日数；缺值显示暂无，不记为零。"
         }
     }
-}
-
-/// Concrete source backing one row in a metric's drill-down list.
-public enum StageReviewSourceRecordKind: Sendable, Equatable, Hashable {
-    case expenseCandidate(resultId: UUID, amountCents: Int)
-    case manualCoffee(resultId: UUID, cups: Int)
-    case quickCoffee(logId: UUID, cups: Int, caffeineMg: Int?)
-    case completedMatter(matterId: UUID, sourceLocalResultId: UUID, title: String)
-    case timelineEntry
 }
 
 public struct StageReviewSourceRecord: Identifiable, Sendable, Equatable, Hashable {
@@ -304,7 +282,6 @@ public struct StageReviewSourceRecord: Identifiable, Sendable, Equatable, Hashab
     public let subtitle: String
     public let visibility: EntryReviewVisibility
     public let curation: EntryReviewCuration
-    public let kind: StageReviewSourceRecordKind
 
     public init(
         id: String,
@@ -315,8 +292,7 @@ public struct StageReviewSourceRecord: Identifiable, Sendable, Equatable, Hashab
         valueText: String,
         subtitle: String,
         visibility: EntryReviewVisibility,
-        curation: EntryReviewCuration,
-        kind: StageReviewSourceRecordKind
+        curation: EntryReviewCuration
     ) {
         self.id = id
         self.entryId = entryId
@@ -327,8 +303,13 @@ public struct StageReviewSourceRecord: Identifiable, Sendable, Equatable, Hashab
         self.subtitle = subtitle
         self.visibility = visibility
         self.curation = curation
-        self.kind = kind
     }
+}
+
+/// Typed deterministic metric value eliminating impossible dual-value states.
+public enum StageReviewMetricValue: Sendable, Equatable, Hashable {
+    case cnyCents(Int)
+    case count(Int)
 }
 
 /// One deterministic metric value with its exact computation basis and drill-down source list.
@@ -336,60 +317,62 @@ public struct StageReviewSourceRecord: Identifiable, Sendable, Equatable, Hashab
 public struct StageReviewMetric: Identifiable, Sendable, Equatable {
     public var id: StageReviewMetricKind { kind }
     public let kind: StageReviewMetricKind
-    /// Exact integer minor units (CNY fen) when `kind == .spendCandidateTotal` and data exists; nil when missing.
-    public let valueCents: Int?
-    /// Exact integer count for coffee cups, completed commitments, or recorded days; nil when missing.
-    public let countValue: Int?
+    public let value: StageReviewMetricValue?
     public let basisDescription: String
     public let sourceRecords: [StageReviewSourceRecord]
 
     public init(
         kind: StageReviewMetricKind,
-        valueCents: Int? = nil,
-        countValue: Int? = nil,
+        value: StageReviewMetricValue? = nil,
         basisDescription: String? = nil,
         sourceRecords: [StageReviewSourceRecord]
     ) {
         self.kind = kind
-        self.valueCents = valueCents
-        self.countValue = countValue
+        self.value = value
         self.basisDescription = basisDescription ?? kind.basisDescription
         self.sourceRecords = sourceRecords
     }
 
     public var hasData: Bool {
-        switch kind {
-        case .spendCandidateTotal:
-            return valueCents != nil
-        case .coffeeCups, .completedCommitments, .recordedDays:
-            return countValue != nil
+        value != nil
+    }
+
+    public var valueCents: Int? {
+        if case .cnyCents(let cents) = value {
+            return cents
         }
+        return nil
+    }
+
+    public var countValue: Int? {
+        if case .count(let count) = value {
+            return count
+        }
+        return nil
     }
 
     public var formattedValue: String {
-        switch kind {
-        case .spendCandidateTotal:
-            guard let valueCents else { return kind.missingValueDisplayText }
-            return LocalResultKind.formatCNY(cents: valueCents)
-        case .coffeeCups:
-            guard let countValue else { return kind.missingValueDisplayText }
-            return "\(countValue) 杯"
-        case .completedCommitments:
-            guard let countValue else { return kind.missingValueDisplayText }
-            return "\(countValue) 项"
-        case .recordedDays:
-            guard let countValue else { return kind.missingValueDisplayText }
-            return "\(countValue) 天"
+        guard let value else { return kind.missingValueDisplayText }
+        switch (kind, value) {
+        case (.spendCandidateTotal, .cnyCents(let cents)):
+            return LocalResultKind.formatCNY(cents: cents)
+        case (.coffeeCups, .count(let count)):
+            return "\(count) 杯"
+        case (.completedCommitments, .count(let count)):
+            return "\(count) 项"
+        case (.recordedDays, .count(let count)):
+            return "\(count) 天"
+        default:
+            return kind.missingValueDisplayText
         }
     }
 
     public var secondaryValueText: String? {
-        switch kind {
-        case .spendCandidateTotal:
-            guard let valueCents else { return "缺值不记为零" }
-            return "\(valueCents) 分（CNY 整数分）"
-        case .coffeeCups, .completedCommitments, .recordedDays:
-            guard hasData else { return "缺值不记为零" }
+        guard let value else { return "缺值不记为零" }
+        switch value {
+        case .cnyCents(let cents):
+            return "\(cents) 分（CNY 整数分）"
+        case .count:
             return "\(sourceRecords.count) 条来源"
         }
     }
@@ -423,23 +406,18 @@ public struct StageReviewFeaturedEntry: Identifiable, Sendable, Equatable, Hasha
 /// refusal or unavailability never falls back to an alternate channel.
 public enum StageReviewNarrativeStatus: String, Sendable, Equatable {
     case unavailableOffline = "unavailable_offline"
-    case refusedNoFallback = "refused_no_fallback"
 
     public var displayTitle: String {
         switch self {
         case .unavailableOffline:
             return "未接入模型（离线完整可用）"
-        case .refusedNoFallback:
-            return "已拒绝 AI 叙述（未发送任何数据）"
         }
     }
 
     public var detailText: String {
         switch self {
         case .unavailableOffline:
-            return "当前版本不发送任何网络请求，无需 AI 即可使用全部确定性统计、来源回查与每日代表照片。"
-        case .refusedNoFallback:
-            return "已尊重你的决定，未发送任何记录，也不会通过其他渠道重试。"
+            return "当前版本不发送任何网络请求，无需 AI 即可使用全部自动统计、来源回查与每日代表照片。"
         }
     }
 
@@ -489,29 +467,39 @@ public struct StageReviewSummary: Sendable, Equatable {
             ?? StageReviewMetric(kind: kind, sourceRecords: [])
     }
 
-    public static func empty(
-        preset: StageReviewPreset,
-        range: StageReviewRange,
-        mode: StageReviewMode
-    ) -> StageReviewSummary {
-        StageReviewSummary(
-            preset: preset,
-            range: range,
-            mode: mode,
-            metrics: StageReviewMetricKind.allCases.map { StageReviewMetric(kind: $0, sourceRecords: []) },
-            featuredEntries: [],
-            includedEntryCount: 0,
-            excludedHiddenCount: 0,
-            excludedPrivateCount: 0,
-            includedEntryIdsByDay: [:]
-        )
+    /// Filters PA-29 daily photo/text cards to the active half-open stage range and privacy mode.
+    /// Hidden-only text days (`.noPhotos`, `.unauthorized`, `.hidden`) never leak as empty text cards.
+    public func filteredDayCards(from cards: [PhotoReviewDayCard]) -> [PhotoReviewDayCard] {
+        cards.compactMap { card in
+            guard range.contains(card.day) else { return nil }
+            let allowedEntryIds = includedEntryIdsByDay[card.day] ?? []
+            let visibleEntries = card.entries.filter { allowedEntryIds.contains($0.id) }
+            if mode == .shareable {
+                // Shareable mode strictly excludes days with no shareable entries so private/hidden
+                // days or private text never leak into the shareable view.
+                guard !visibleEntries.isEmpty else { return nil }
+                return PhotoReviewDayCard(day: card.day, entries: visibleEntries, photoState: card.photoState)
+            }
+            // Personal mode keeps visible photo days even without text (PA-29), and never leaks a
+            // text-only day whose entries were all hidden.
+            let hasVisiblePhoto: Bool
+            switch card.photoState {
+            case .recommended, .loading:
+                hasVisiblePhoto = true
+            case .textOnly:
+                hasVisiblePhoto = false
+            }
+            if !card.entries.isEmpty && visibleEntries.isEmpty && !hasVisiblePhoto {
+                return nil
+            }
+            return PhotoReviewDayCard(day: card.day, entries: visibleEntries, photoState: card.photoState)
+        }
     }
 }
 
 /// Persistence & deterministic query seam for PA-31 stage reviews.
 public protocol StageReviewStore: Sendable {
     func fetchEntryReviewMetadata(entryId: UUID) throws -> EntryReviewMetadata
-    func fetchAllEntryReviewMetadata() throws -> [UUID: EntryReviewMetadata]
     func setEntryReviewMetadata(
         entryId: UUID,
         visibility: EntryReviewVisibility,

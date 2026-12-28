@@ -326,6 +326,7 @@ final class StageReviewUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["review.stage.rangeTitle"].waitForExistence(timeout: 8))
         XCTAssertEqual(app.staticTexts["review.stage.rangeTitle"].label, "2026-12-21 至 2026-12-27")
         XCTAssertTrue(app.staticTexts["review.stage.halfOpenRange"].label.contains("[2026-12-21, 2026-12-28)"))
+        XCTAssertEqual(app.staticTexts["review.stage.metricsTitle"].label, "自动统计")
 
         let spendCard = app.buttons["review.metric.spend_candidate_total"]
         let coffeeCard = app.buttons["review.metric.coffee_cups"]
@@ -379,13 +380,19 @@ final class StageReviewUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["review.sources.metricValue"].label, "¥79.00")
         saveScreenshotIfRequested("ac4_04_source_drilldown_after_edit")
 
-        // Close sheet and confirm ReviewScreen numbers updated live (coffee & commitments show 暂无记录, not 0!)
+        // Close sheet and confirm ReviewScreen numbers AND daily cards updated live (coffee & commitments show 暂无记录, not 0!)
         app.buttons["review.sources.close"].tap()
         XCTAssertTrue(spendCard.waitForExistence(timeout: 8))
         XCTAssertTrue(spendCard.label.contains("¥79.00"))
         XCTAssertTrue(coffeeCard.label.contains("暂无记录"))
         XCTAssertTrue(commitCard.label.contains("暂无记录"))
         XCTAssertTrue(daysCard.label.contains("1 天"))
+
+        // Verify ReviewScreen daily cards refreshed live without exiting ReviewScreen (moved-to-undated lunch no longer shown under 2026-12-26)
+        XCTAssertFalse(
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "午饭我付了 286")).firstMatch.exists,
+            "Daily card text on ReviewScreen must refresh live after closing source sheet"
+        )
 
         // Reopen lunch entry from Timeline (undated section) and tap 撤销修正 -> verify ReviewScreen restores!
         navigateBack(in: app)
@@ -411,6 +418,27 @@ final class StageReviewUITests: XCTestCase {
         XCTAssertTrue(commitCard.label.contains("1 项"))
         XCTAssertTrue(daysCard.label.contains("2 天"))
         saveScreenshotIfRequested("ac4_05_weekly_review_restored")
+
+        // Verify monthly preset + prevPeriod / nextPeriod shifting through real UI
+        let monthlyPreset = app.buttons["review.stage.preset.monthly"]
+        scrollToElement(monthlyPreset, in: app, direction: .down, maxSwipes: 4)
+        XCTAssertTrue(monthlyPreset.waitForExistence(timeout: 8))
+        monthlyPreset.tap()
+        XCTAssertEqual(app.staticTexts["review.stage.rangeTitle"].label, "2026年12月")
+        XCTAssertTrue(app.staticTexts["review.stage.halfOpenRange"].label.contains("[2026-12-01, 2027-01-01)"))
+        XCTAssertTrue(spendCard.label.contains("¥365.00"))
+
+        let prevPeriod = app.buttons["review.stage.prevPeriod"]
+        XCTAssertTrue(prevPeriod.waitForExistence(timeout: 5))
+        prevPeriod.tap()
+        XCTAssertEqual(app.staticTexts["review.stage.rangeTitle"].label, "2026年11月")
+        XCTAssertTrue(spendCard.label.contains("暂无支出记录"))
+
+        let nextPeriod = app.buttons["review.stage.nextPeriod"]
+        XCTAssertTrue(nextPeriod.waitForExistence(timeout: 5))
+        nextPeriod.tap()
+        XCTAssertEqual(app.staticTexts["review.stage.rangeTitle"].label, "2026年12月")
+        XCTAssertTrue(spendCard.label.contains("¥365.00"))
     }
 
     // MARK: - AC3: Custom half-open stage [2026-12-24, 2026-12-26) + hidden/privateOnly excluded in shareable mode + cold restart
@@ -458,12 +486,26 @@ final class StageReviewUITests: XCTestCase {
         addAndConfirmLocalResults(expenseYuan: "42", coffeeCups: 1, promiseText: nil, in: app)
         navigateBack(in: app)
 
-        // 5. Open ReviewScreen -> switch to custom stage [2026-12-24, 2026-12-26)
+        // 5. Open ReviewScreen -> verify invalid custom range error clears on Cancel, then apply [2026-12-24, 2026-12-26)
         // Initial weekly activeRange is [2026-12-21, 2026-12-28):
-        // start +3 days => 2026-12-24; end -2 days => 2026-12-26
         openReview(in: app)
         let customPreset = app.buttons["review.stage.preset.custom"]
         XCTAssertTrue(customPreset.waitForExistence(timeout: 8))
+        customPreset.tap()
+        XCTAssertTrue(app.staticTexts["review.customRange.startDayValue"].waitForExistence(timeout: 8))
+
+        // Make endDay == startDay (2026-12-21), tap Apply -> error inside sheet -> Cancel -> no stale error on ReviewScreen
+        let endPrevInvalid = app.buttons["review.customRange.endPrevDay"]
+        scrollToElement(endPrevInvalid, in: app, direction: .up, maxSwipes: 4)
+        for _ in 0..<7 { endPrevInvalid.tap() }
+        XCTAssertEqual(app.staticTexts["review.customRange.endDayValue"].label, "2026-12-21")
+        app.buttons["review.customRange.apply"].tap()
+        XCTAssertTrue(app.staticTexts["review.customRange.error"].waitForExistence(timeout: 5))
+        app.buttons["review.customRange.cancel"].tap()
+        XCTAssertTrue(app.staticTexts["review.stage.rangeTitle"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["review.stage.error"].exists, "Cancelling custom range sheet must clear stale error")
+
+        // Re-open custom range sheet and apply [2026-12-24, 2026-12-26) (start +3 => 12-24, end -2 => 12-26)
         customPreset.tap()
         XCTAssertTrue(app.staticTexts["review.customRange.startDayValue"].waitForExistence(timeout: 8))
 

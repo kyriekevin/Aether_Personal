@@ -596,7 +596,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         switch scope {
         case .importedSourcesAndCaches:
             try appendImportedAndCacheItems(includeSpendDetach: true, includeParseCache: true, photoCacheOnlyAuto: true)
-            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、收藏、受保护截图附件、地点记录与照片回顾个人设置。"
+            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、收藏、受保护截图附件、地点记录、照片回顾个人设置及回顾可见性与精选标记。"
         case .ownPersonalData:
             try appendOwnItems()
             preservedSummary = "将保留已导入的外来只读 Persona 空间副本与搜索索引。"

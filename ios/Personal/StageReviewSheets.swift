@@ -8,6 +8,7 @@ struct StageMetricSourcesSheet: View {
     let timelineViewModel: TimelineViewModel?
     let noteParseViewModel: NoteParseViewModel?
     let matterViewModel: MatterViewModel?
+    var onEntriesMutated: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var selectedEntryId: UUID?
 
@@ -61,6 +62,7 @@ struct StageMetricSourcesSheet: View {
                     _ = timelineViewModel?.loadEntries()
                     _ = matterViewModel?.loadMatters()
                     _ = stageReviewViewModel.reload()
+                    onEntriesMutated?()
                 }
             }
         }
@@ -128,7 +130,7 @@ struct StageMetricSourcesSheet: View {
 
     @ViewBuilder
     private var sourcesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("来源记录（\(metric.sourceRecords.count) 条）")
                 .font(.headline)
                 .foregroundStyle(.secondary)
@@ -151,7 +153,7 @@ struct StageMetricSourcesSheet: View {
                 )
                 .accessibilityIdentifier("review.sources.empty")
             } else {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(metric.sourceRecords.enumerated()), id: \.element.id) { index, record in
                         sourceRow(record, index: index)
                     }
@@ -399,7 +401,7 @@ struct CustomStageRangeSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("review.customRange.previewDetail")
             } else {
-                Label("结束日期必须晚于开始日期（左闭右开区间）", systemImage: "exclamationmark.triangle.fill")
+                Label(StageReviewRange.invalidRangeMessage, systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline)
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)

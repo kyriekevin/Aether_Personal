@@ -619,8 +619,12 @@ struct EntryDetailScreen: View {
                     .foregroundStyle(.secondary)
                 WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                     ForEach(EntryReviewVisibility.allCases) { option in
-                        let isSelected = entryVisibility == option
-                        Button {
+                        SelectablePillButton(
+                            title: option.displayTitle,
+                            systemImage: option.systemImage,
+                            isSelected: entryVisibility == option,
+                            accessibilityIdentifier: "detail.reviewSettings.visibility.\(option.rawValue)"
+                        ) {
                             if stageReviewViewModel.setEntryMetadata(
                                 entryId: entryId,
                                 visibility: option,
@@ -629,20 +633,7 @@ struct EntryDetailScreen: View {
                                 entryVisibility = option
                                 UIAccessibility.post(notification: .announcement, argument: "已设为\(option.displayTitle)")
                             }
-                        } label: {
-                            Label(option.displayTitle, systemImage: option.systemImage)
-                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? Color.white : Color.primary)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 44)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(isSelected ? Color.indigo : Color(.tertiarySystemGroupedBackground))
-                                )
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("detail.reviewSettings.visibility.\(option.rawValue)")
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
             }
@@ -653,8 +644,12 @@ struct EntryDetailScreen: View {
                     .foregroundStyle(.secondary)
                 WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                     ForEach(EntryReviewCuration.allCases) { option in
-                        let isSelected = entryCuration == option
-                        Button {
+                        SelectablePillButton(
+                            title: option.displayTitle,
+                            systemImage: option.systemImage,
+                            isSelected: entryCuration == option,
+                            accessibilityIdentifier: "detail.reviewSettings.curation.\(option.rawValue)"
+                        ) {
                             if stageReviewViewModel.setEntryMetadata(
                                 entryId: entryId,
                                 visibility: entryVisibility,
@@ -663,20 +658,7 @@ struct EntryDetailScreen: View {
                                 entryCuration = option
                                 UIAccessibility.post(notification: .announcement, argument: "已设为\(option.displayTitle)")
                             }
-                        } label: {
-                            Label(option.displayTitle, systemImage: option.systemImage)
-                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? Color.white : Color.primary)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 44)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(isSelected ? Color.indigo : Color(.tertiarySystemGroupedBackground))
-                                )
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("detail.reviewSettings.curation.\(option.rawValue)")
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
             }
