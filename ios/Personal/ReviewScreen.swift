@@ -332,7 +332,7 @@ private struct ReviewDayCardView: View {
     }
 }
 
-private struct ReviewReplaceSheet: View {
+struct ReviewReplaceSheet: View {
     @Bindable var viewModel: PhotoReviewViewModel
     let day: EventCalendarDay
     let currentLocalIdentifier: String

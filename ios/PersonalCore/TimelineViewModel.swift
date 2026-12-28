@@ -15,6 +15,7 @@ public final class TimelineViewModel {
     public var draftOccurrence: EventOccurrence?
 
     public private(set) var selectedDay: EventCalendarDay
+    public private(set) var previousSelectedDay: EventCalendarDay?
     public private(set) var visibleMonth: EventMonth
     public private(set) var selectedFilter: TimelineFilter = .all
     public private(set) var isCalendarExpanded: Bool = false
@@ -91,6 +92,14 @@ public final class TimelineViewModel {
 
     public func count(for day: EventCalendarDay) -> Int {
         dayCounts[day] ?? 0
+    }
+
+    public func entries(for day: EventCalendarDay) -> [TimelineEntry] {
+        entriesByDay[day] ?? []
+    }
+
+    public func recordMarkedDays(in month: EventMonth) -> Set<EventCalendarDay> {
+        Set(month.days.filter { (dayCounts[$0] ?? 0) > 0 })
     }
 
     public func entry(id: UUID) -> TimelineEntry? {
@@ -186,6 +195,9 @@ public final class TimelineViewModel {
     }
 
     public func selectDay(_ day: EventCalendarDay) {
+        if day != selectedDay {
+            previousSelectedDay = selectedDay
+        }
         selectedDay = day
         visibleMonth = EventMonth(containing: day)
     }
@@ -200,6 +212,27 @@ public final class TimelineViewModel {
 
     public func shiftVisibleMonth(by delta: Int) {
         visibleMonth = visibleMonth.addingMonths(delta)
+    }
+
+    public func shiftVisibleYear(by delta: Int) {
+        visibleMonth = visibleMonth.addingMonths(delta * 12)
+    }
+
+    public func jumpToMonth(year: Int, month: Int) {
+        guard (1...12).contains(month), (1900...2200).contains(year) else { return }
+        visibleMonth = EventMonth(year: year, month: month)
+    }
+
+    public func returnToSelectedDayMonth() {
+        visibleMonth = EventMonth(containing: selectedDay)
+    }
+
+    public func returnFromEmptyDay() {
+        if let previous = previousSelectedDay, previous != selectedDay {
+            selectDay(previous)
+        } else {
+            goToToday()
+        }
     }
 
     public func goToToday() {
