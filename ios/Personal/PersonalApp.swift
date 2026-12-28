@@ -18,6 +18,7 @@ struct PersonalApp: App {
     @State private var spacesViewModel: SpacesViewModel
     @State private var savedLinksViewModel: SavedLinksViewModel
     @State private var photoReviewViewModel: PhotoReviewViewModel
+    @State private var stageReviewViewModel: StageReviewViewModel
     @State private var quickCoffeeViewModel: QuickCoffeeViewModel
     @State private var noteParseViewModel: NoteParseViewModel
     @State private var matterViewModel: MatterViewModel
@@ -101,6 +102,12 @@ struct PersonalApp: App {
         // while the app was closed; authorized launches do not read the photo library here.
         photoReviewVM.recheckAuthorization()
 
+        let stageReviewVM = StageReviewViewModel(
+            storeFactory: makeStore,
+            clock: clock
+        )
+        stageReviewVM.reload()
+
         let quickCoffeeVM = QuickCoffeeViewModel(
             storeFactory: makeStore,
             clock: clock
@@ -153,6 +160,7 @@ struct PersonalApp: App {
                     spacesVM.performSearch()
                     _ = savedLinksVM.loadLinks()
                     photoReviewVM.resetAfterPrivacyWipe()
+                    stageReviewVM.resetAfterPrivacyWipe()
                     _ = quickCoffeeVM.loadLogs()
                     _ = matterVM.loadMatters()
                     _ = spendVM.reload()
@@ -165,6 +173,7 @@ struct PersonalApp: App {
                     _ = spacesVM.loadSources()
                     _ = savedLinksVM.loadLinks()
                     photoReviewVM.resetAfterPrivacyWipe()
+                    stageReviewVM.resetAfterPrivacyWipe()
                     _ = quickCoffeeVM.loadLogs()
                     _ = matterVM.loadMatters()
                     _ = spendVM.reload()
@@ -180,6 +189,7 @@ struct PersonalApp: App {
         _spacesViewModel = State(initialValue: spacesVM)
         _savedLinksViewModel = State(initialValue: savedLinksVM)
         _photoReviewViewModel = State(initialValue: photoReviewVM)
+        _stageReviewViewModel = State(initialValue: stageReviewVM)
         _quickCoffeeViewModel = State(initialValue: quickCoffeeVM)
         _noteParseViewModel = State(initialValue: noteParseVM)
         _matterViewModel = State(initialValue: matterVM)
@@ -204,6 +214,7 @@ struct PersonalApp: App {
                 // Lightweight photo authorization recheck: revoking downgrades to text cards and
                 // clears cache; a full review load happens only while the review page is open.
                 photoReviewViewModel.recheckAuthorization()
+                stageReviewViewModel.reload()
                 // Republish the quick coffee card's local day on foreground.
                 quickCoffeeViewModel.refreshToday()
                 // Re-evaluate due/actionable local matters against the current clock on foreground.
@@ -235,6 +246,7 @@ struct PersonalApp: App {
             spacesViewModel: spacesViewModel,
             savedLinksViewModel: savedLinksViewModel,
             photoReviewViewModel: photoReviewViewModel,
+            stageReviewViewModel: stageReviewViewModel,
             quickCoffeeViewModel: quickCoffeeViewModel,
             noteParseViewModel: noteParseViewModel,
             matterViewModel: matterViewModel,
@@ -251,6 +263,7 @@ struct PersonalApp: App {
             spacesViewModel: spacesViewModel,
             savedLinksViewModel: savedLinksViewModel,
             photoReviewViewModel: photoReviewViewModel,
+            stageReviewViewModel: stageReviewViewModel,
             quickCoffeeViewModel: quickCoffeeViewModel,
             noteParseViewModel: noteParseViewModel,
             matterViewModel: matterViewModel,
