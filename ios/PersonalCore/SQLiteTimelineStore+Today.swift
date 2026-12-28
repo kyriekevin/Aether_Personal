@@ -215,6 +215,8 @@ extension SQLiteTimelineStore: TodayStore {
                 today: today,
                 dismissedIds: dismissedIds
             )
+            let refMs = Self.toEpochMs(referenceDate)
+            let waitingAndSnoozedCount = try fetchWaitingAndSnoozedCountLocked(refMs: refMs)
             let pinnedCards = try fetchTodayPinnedCardsLocked()
             let onThisDaySettings = try fetchOnThisDaySettingsLocked()
             let onThisDayEntries: [TodayOnThisDayEntry]
@@ -223,18 +225,48 @@ extension SQLiteTimelineStore: TodayStore {
             } else {
                 onThisDayEntries = []
             }
+            let currentWeekRange = StageReviewRange.week(containing: today)
+            let currentWeekSummary = try buildStageReviewSummaryLocked(
+                preset: .weekly,
+                range: currentWeekRange,
+                mode: .personal
+            )
             return TodaySnapshot(
                 today: today,
                 evaluationDate: referenceDate,
                 allDueMatters: dueItems,
+                waitingAndSnoozedCount: waitingAndSnoozedCount,
                 pinnedCards: pinnedCards,
                 onThisDaySettings: onThisDaySettings,
-                onThisDayEntries: onThisDayEntries
+                onThisDayEntries: onThisDayEntries,
+                currentWeekSummary: currentWeekSummary
             )
         }
     }
 
     // MARK: - Internal Locked Helpers
+
+    /// Counts active waiting/snoozed matters whose trigger is still in the future (or nil),
+    /// strictly disjoint from `allDueMatters` so due-today `.pending` matters are never double-counted.
+    private func fetchWaitingAndSnoozedCountLocked(refMs: Int64) throws -> Int {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        let sql = """
+            SELECT COUNT(*)
+            FROM matters
+            WHERE state IN ('waiting_for_reply', 'snoozed')
+              AND (trigger_at_ms IS NULL OR trigger_at_ms > ?);
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, refMs)
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        return Int(sqlite3_column_int64(stmt, 0))
+    }
 
     private static func normalizePinnedCards(_ cards: [TodayPinnedCardConfig]) -> [TodayPinnedCardConfig] {
         var seen: Set<TodayPinnedCardKind> = []
@@ -422,39 +454,11 @@ extension SQLiteTimelineStore: TodayStore {
         while true {
             let step = sqlite3_step(stmt)
             if step == SQLITE_ROW {
-                guard let idStr = columnText(stmt, 0), let id = UUID(uuidString: idStr),
-                      let srcResStr = columnText(stmt, 1), let srcResId = UUID(uuidString: srcResStr),
-                      let srcEntStr = columnText(stmt, 2), let srcEntId = UUID(uuidString: srcEntStr),
-                      let title = columnText(stmt, 4),
-                      let nextStep = columnText(stmt, 5),
-                      let stateRaw = columnText(stmt, 6), let state = MatterState(rawValue: stateRaw),
-                      let tzId = columnText(stmt, 8) else {
-                    throw TimelineStoreError.storageUnavailable("Corrupt matter row")
-                }
-                if dismissedIds.contains(id) {
+                let matter = try decodeMatterRowLocked(stmt)
+                if dismissedIds.contains(matter.id) {
                     continue
                 }
-                let triggerAt: Date? = sqlite3_column_type(stmt, 7) == SQLITE_NULL
-                    ? nil
-                    : Self.fromEpochMs(sqlite3_column_int64(stmt, 7))
-                let tz = EventTimeZone(identifier: tzId, utcOffsetSeconds: Int(sqlite3_column_int64(stmt, 9)))
-                let matter = Matter(
-                    id: id,
-                    sourceLocalResultId: srcResId,
-                    sourceEntryId: srcEntId,
-                    sourceVersionNumber: Int(sqlite3_column_int64(stmt, 3)),
-                    title: title,
-                    nextStep: nextStep,
-                    state: state,
-                    triggerAt: triggerAt,
-                    timeZone: tz,
-                    waitingOn: columnText(stmt, 10),
-                    terminalReason: columnText(stmt, 11),
-                    pausedReason: columnText(stmt, 12),
-                    revision: Int(sqlite3_column_int64(stmt, 13)),
-                    createdAt: Self.fromEpochMs(sqlite3_column_int64(stmt, 14)),
-                    updatedAt: Self.fromEpochMs(sqlite3_column_int64(stmt, 15))
-                )
+                let triggerAt = matter.triggerAt
 
                 let urgency: TodayDueUrgency
                 if matter.isActionable(at: referenceDate) {

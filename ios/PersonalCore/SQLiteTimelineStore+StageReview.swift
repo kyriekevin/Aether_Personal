@@ -123,7 +123,16 @@ extension SQLiteTimelineStore: StageReviewStore {
         mode: StageReviewMode
     ) throws -> StageReviewSummary {
         try lock.withLock {
-            guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+            try buildStageReviewSummaryLocked(preset: preset, range: range, mode: mode)
+        }
+    }
+
+    func buildStageReviewSummaryLocked(
+        preset: StageReviewPreset,
+        range: StageReviewRange,
+        mode: StageReviewMode
+    ) throws -> StageReviewSummary {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
 
             let startISO = range.startDay.isoString
             let endISO = range.endDay.isoString
@@ -549,7 +558,6 @@ extension SQLiteTimelineStore: StageReviewStore {
                 excludedPrivateCount: excludedPrivateCount,
                 includedEntryIdsByDay: includedEntryIdsByDay
             )
-        }
     }
 
     /// Computes a ±16-hour UTC millisecond envelope around `[startDay, endDay)` so any valid IANA

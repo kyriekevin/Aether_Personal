@@ -10,6 +10,7 @@ struct QuickCoffeeCardView: View {
     let snapshot: QuickCoffeeSnapshot
     let todayTotalCups: Int
     let idPrefix: String
+    let showsCardChrome: Bool
     let onTap: () -> Void
     let onUndo: () -> Void
 
@@ -21,6 +22,7 @@ struct QuickCoffeeCardView: View {
         snapshot: QuickCoffeeSnapshot,
         todayTotalCups: Int,
         idPrefix: String = "timeline.quickCoffee",
+        showsCardChrome: Bool = true,
         onTap: @escaping () -> Void,
         onUndo: @escaping () -> Void
     ) {
@@ -28,6 +30,7 @@ struct QuickCoffeeCardView: View {
         self.snapshot = snapshot
         self.todayTotalCups = todayTotalCups
         self.idPrefix = idPrefix
+        self.showsCardChrome = showsCardChrome
         self.onTap = onTap
         self.onUndo = onUndo
     }
@@ -41,7 +44,7 @@ struct QuickCoffeeCardView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let content = VStack(alignment: .leading, spacing: 6) {
             headerRow
             actionRow
 
@@ -78,13 +81,22 @@ struct QuickCoffeeCardView: View {
                 detailSection
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+
+        Group {
+            if showsCardChrome {
+                content
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Color(.secondarySystemGroupedBackground))
+                    )
+            } else {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("\(idPrefix).card")
     }

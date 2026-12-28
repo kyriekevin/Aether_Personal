@@ -47,7 +47,7 @@ struct TodayCardManagementSheet: View {
 
     private var pinnedCardsSection: some View {
         let cards = viewModel.snapshot.pinnedCards
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("固定卡片排序与显示")
                     .font(.headline)
@@ -88,12 +88,7 @@ struct TodayCardManagementSheet: View {
 
             controlButtons(config: config, index: index, total: total)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .todayCardContainer()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("today.manage.row.\(config.kind.rawValue)")
     }
@@ -247,18 +242,19 @@ struct TodayCardManagementSheet: View {
                     }
                 }
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
+            .todayCardContainer()
         }
     }
 }
 
 /// Sheet to configure an inclusive muted date range for the low-frequency 「那年今日」 card (AC6).
 struct TodayOnThisDayMuteSheet: View {
+    private enum MutePreset: Equatable {
+        case sevenDays
+        case thirtyDays
+        case yearEnd
+    }
+
     let today: EventCalendarDay
     let timeZone: TimeZone
     let onConfirm: (EventCalendarDay, EventCalendarDay, String?) -> String?
@@ -267,7 +263,7 @@ struct TodayOnThisDayMuteSheet: View {
     @State private var startDate: Date
     @State private var endDate: Date
     @State private var labelText = ""
-    @State private var selectedPreset: String? = "7d"
+    @State private var selectedPreset: MutePreset? = .sevenDays
     @State private var validationError: String?
 
     init(
@@ -316,10 +312,10 @@ struct TodayOnThisDayMuteSheet: View {
             MatterPresetOptionRow(
                 title: "屏蔽今天起 7 天",
                 formattedDate: "\(today.isoString) 至 \(sevenDayEnd.isoString)",
-                isSelected: selectedPreset == "7d",
+                isSelected: selectedPreset == .sevenDays,
                 identifier: "today.mute.preset.7d"
             ) {
-                selectedPreset = "7d"
+                selectedPreset = .sevenDays
                 startDate = today.pickerDate(in: timeZone) ?? startDate
                 endDate = sevenDayEnd.pickerDate(in: timeZone) ?? endDate
             }
@@ -328,10 +324,10 @@ struct TodayOnThisDayMuteSheet: View {
             MatterPresetOptionRow(
                 title: "屏蔽今天起 30 天",
                 formattedDate: "\(today.isoString) 至 \(thirtyDayEnd.isoString)",
-                isSelected: selectedPreset == "30d",
+                isSelected: selectedPreset == .thirtyDays,
                 identifier: "today.mute.preset.30d"
             ) {
-                selectedPreset = "30d"
+                selectedPreset = .thirtyDays
                 startDate = today.pickerDate(in: timeZone) ?? startDate
                 endDate = thirtyDayEnd.pickerDate(in: timeZone) ?? endDate
             }
@@ -340,10 +336,10 @@ struct TodayOnThisDayMuteSheet: View {
             MatterPresetOptionRow(
                 title: "屏蔽至本年底",
                 formattedDate: "\(today.isoString) 至 \(yearEnd.isoString)",
-                isSelected: selectedPreset == "yearEnd",
+                isSelected: selectedPreset == .yearEnd,
                 identifier: "today.mute.preset.yearEnd"
             ) {
-                selectedPreset = "yearEnd"
+                selectedPreset = .yearEnd
                 startDate = today.pickerDate(in: timeZone) ?? startDate
                 endDate = yearEnd.pickerDate(in: timeZone) ?? endDate
             }
@@ -418,12 +414,7 @@ struct TodayAllDueMattersSheet: View {
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .fill(Color(.secondarySystemGroupedBackground))
-                        )
+                        .todayCardContainer()
                         .accessibilityIdentifier("today.allDue.empty")
                     } else {
                         ForEach(todayViewModel.snapshot.allDueMatters) { item in

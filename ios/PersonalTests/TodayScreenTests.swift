@@ -417,7 +417,12 @@ final class TodayScreenTests: XCTestCase {
         XCTAssertEqual(exported.todayPreferences.onThisDayEnabled, false)
         XCTAssertEqual(exported.todayPreferences.onThisDayMuteRanges.count, 1)
 
-        // Clearing importedSourcesAndCaches preserves Today preferences!
+        // Clearing importedSourcesAndCaches preserves Today preferences & discloses it in preview!
+        let importedPreview = try store.previewDeletion(scope: .importedSourcesAndCaches)
+        XCTAssertTrue(
+            importedPreview.preservedSummary.contains("今日页布局与那年今日偏好"),
+            "PA-21 importedSourcesAndCaches preview must disclose preserving Today preferences"
+        )
         _ = try store.confirmDeletion(scope: .importedSourcesAndCaches)
         XCTAssertEqual(try store.fetchOnThisDaySettings().isEnabled, false)
         XCTAssertEqual(try store.fetchOnThisDaySettings().mutedRanges.count, 1)
@@ -427,5 +432,226 @@ final class TodayScreenTests: XCTestCase {
         XCTAssertEqual(try store.fetchTodayPinnedCards(), TodayPinnedCardConfig.defaults())
         XCTAssertTrue(try store.fetchDismissedMatterIds(on: EventCalendarDay(year: 2026, month: 12, day: 26)).isEmpty)
         XCTAssertEqual(try store.fetchOnThisDaySettings(), TodayOnThisDaySettings(isEnabled: true, mutedRanges: []))
+    }
+
+    // MARK: - Review Fix #4: Matters Summary Does Not Double-Count Due-Today Pending as Waiting/Snoozed
+
+    @MainActor
+    func testReviewFix4_MattersSummaryDoesNotDoubleCountDueTodayPendingAsWaitingOrSnoozed() throws {
+        let store = try makeStore(fileName: "review-fix-4-matters.sqlite")
+        let clock = TodayFixedClock(date: fixedDate, timeZone: shanghaiTZ)
+
+        // 3 overdue pending + 2 due-later-today pending, 0 waiting/snoozed
+        _ = try createDueMatter(in: store, title: "已到期一", triggerAt: fixedDate.addingTimeInterval(-7200), requestPrefix: "rf4-o1")
+        _ = try createDueMatter(in: store, title: "已到期二", triggerAt: fixedDate.addingTimeInterval(-3600), requestPrefix: "rf4-o2")
+        _ = try createDueMatter(in: store, title: "已到期三", triggerAt: fixedDate.addingTimeInterval(-1800), requestPrefix: "rf4-o3")
+        _ = try createDueMatter(in: store, title: "今午到期一", triggerAt: fixedDate.addingTimeInterval(3600 * 3), requestPrefix: "rf4-d1")
+        _ = try createDueMatter(in: store, title: "今晚到期二", triggerAt: fixedDate.addingTimeInterval(3600 * 7), requestPrefix: "rf4-d2")
+
+        let todayVM = TodayViewModel(store: store, clock: clock)
+        XCTAssertTrue(todayVM.reload())
+        XCTAssertEqual(todayVM.snapshot.allDueMatters.count, 5)
+        XCTAssertEqual(
+            todayVM.snapshot.waitingAndSnoozedCount,
+            0,
+            "Due-later-today pending matters must NEVER be double-counted as waiting/snoozed"
+        )
+
+        // Add 1 future waiting, 1 future snoozed, and 1 already-overdue waiting -> only the 2 future ones count!
+        let mWaitingFuture = try createDueMatter(in: store, title: "等回复未来", triggerAt: fixedDate.addingTimeInterval(-600), requestPrefix: "rf4-wf")
+        _ = try store.setMatterWaiting(MatterGuard(mWaitingFuture), waitingOn: "小王", triggerAt: fixedDate.addingTimeInterval(86_400))
+
+        let mSnoozedFuture = try createDueMatter(in: store, title: "稍后处理", triggerAt: fixedDate.addingTimeInterval(-600), requestPrefix: "rf4-sf")
+        _ = try store.snoozeMatter(MatterGuard(mSnoozedFuture), until: fixedDate.addingTimeInterval(7200))
+
+        let mWaitingOverdue = try createDueMatter(in: store, title: "等回复已超期", triggerAt: fixedDate.addingTimeInterval(-7200), requestPrefix: "rf4-wo")
+        let pastStore = try SQLiteTimelineStore(
+            storageURL: tempDir.appendingPathComponent("review-fix-4-matters.sqlite"),
+            clock: TodayFixedClock(date: fixedDate.addingTimeInterval(-7200), timeZone: shanghaiTZ)
+        )
+        _ = try pastStore.setMatterWaiting(
+            MatterGuard(mWaitingOverdue),
+            waitingOn: "客服",
+            triggerAt: fixedDate.addingTimeInterval(-3600)
+        )
+
+        XCTAssertTrue(todayVM.reload())
+        XCTAssertEqual(todayVM.snapshot.allDueMatters.count, 6, "5 pending due + 1 overdue waiting")
+        XCTAssertEqual(todayVM.snapshot.waitingAndSnoozedCount, 2, "Only the 1 future waiting + 1 future snoozed should count")
+    }
+
+    // MARK: - Review Fix #5: Weekly Review Pinned Card Isolated from Mutable ReviewScreen Period/Mode
+
+    @MainActor
+    func testReviewFix5_WeeklyReviewPinnedCardSummaryIsolatedFromMutableReviewScreenPeriodAndMode() throws {
+        let store = try makeStore(fileName: "review-fix-5-weekly.sqlite")
+        let clock = TodayFixedClock(date: fixedDate, timeZone: shanghaiTZ)
+
+        // Seed 2 days inside current week (2026-12-21..2026-12-27):
+        // - 2026-12-24 (private only)
+        // - 2026-12-26 (shareable) + 1 quick coffee
+        // Plus 1 entry earlier in December (2026-12-05, outside current week!)
+        let thisWeekPrivateDay = try makeDate(year: 2026, month: 12, day: 24, hour: 11, minute: 0, tz: shanghaiTZ)
+        let earlierMonthDay = try makeDate(year: 2026, month: 12, day: 5, hour: 14, minute: 0, tz: shanghaiTZ)
+
+        _ = try store.saveCapture(rawText: "本周私密记录", requestId: "rf5-w1", occurrence: .instant(thisWeekPrivateDay))
+        let shareableEntry = try store.saveCapture(rawText: "本周可分享记录", requestId: "rf5-w2", occurrence: .instant(fixedDate)).entry
+        _ = try store.setEntryReviewMetadata(entryId: shareableEntry.id, visibility: .shareable, curation: .normal)
+        _ = try store.recordQuickCoffee(requestId: "rf5-coffee-1", caffeineMg: nil)
+        _ = try store.saveCapture(rawText: "本月初的旧记录", requestId: "rf5-m1", occurrence: .instant(earlierMonthDay))
+
+        // Switch StageReviewViewModel to monthly + shareable (simulating user browsing ReviewScreen).
+        let stageVM = StageReviewViewModel(store: store, clock: clock)
+        stageVM.selectPreset(.monthly)
+        stageVM.selectMode(.shareable)
+        XCTAssertEqual(stageVM.preset, .monthly)
+        XCTAssertEqual(stageVM.mode, .shareable)
+        XCTAssertEqual(stageVM.summary?.metric(for: .recordedDays).countValue, 1, "Shareable monthly only sees the 1 shareable entry")
+        XCTAssertNil(stageVM.summary?.metric(for: .coffeeCups).countValue, "Shareable mode excludes private quick coffee")
+
+        // TodaySnapshot MUST compute its own immutable current-week .personal StageReviewSummary!
+        let todayVM = TodayViewModel(store: store, clock: clock)
+        XCTAssertTrue(todayVM.reload())
+        let weekly = try XCTUnwrap(todayVM.snapshot.currentWeekSummary, "TodaySnapshot must provide dedicated current-week summary")
+        XCTAssertEqual(weekly.preset, .weekly)
+        XCTAssertEqual(weekly.mode, .personal)
+        XCTAssertEqual(weekly.range, StageReviewRange.week(containing: EventCalendarDay(year: 2026, month: 12, day: 26)))
+        XCTAssertEqual(weekly.metric(for: .recordedDays).countValue, 2, "Current week personal has 2 days (Dec 24 & Dec 26), NOT Dec 5 and NOT shareable-only 1 day")
+        XCTAssertEqual(weekly.metric(for: .coffeeCups).countValue, 1, "Current week personal includes quick coffee")
+    }
+
+    // MARK: - Review Fix #2: Today Quick-Capture Stable Client requestId Retry Idempotency
+
+    @MainActor
+    func testReviewFix2_DirectNoteRetryWithStableRequestIdIsIdempotentAndFreshIdCreatesNewEntry() throws {
+        let faultInjector = WriteFaultInjector(remainingFailures: 1)
+        let clock = TodayFixedClock(date: fixedDate, timeZone: shanghaiTZ)
+        let store = try SQLiteTimelineStore(
+            storageURL: tempDir.appendingPathComponent("review-fix-2-idempotency.sqlite"),
+            clock: clock,
+            faultInjector: faultInjector
+        )
+        let timelineVM = TimelineViewModel(store: store, clock: clock)
+        timelineVM.draftText = "时光页未提交草稿"
+
+        let stableRequestId = "today-quick-\(UUID().uuidString)"
+
+        // 1. First attempt hits injected disk write failure -> returns nil, leaves Timeline draft intact.
+        XCTAssertNil(timelineVM.submitDirectNote("地铁口买了一杯美式", requestId: stableRequestId))
+        XCTAssertNotNil(timelineVM.saveErrorMessage)
+        XCTAssertEqual(timelineVM.entries.count, 0)
+        XCTAssertEqual(timelineVM.draftText, "时光页未提交草稿")
+
+        // 2. Retry with the SAME stable client requestId -> succeeds cleanly with 1 entry.
+        let firstSuccess = try XCTUnwrap(timelineVM.submitDirectNote("地铁口买了一杯美式", requestId: stableRequestId))
+        XCTAssertFalse(firstSuccess.wasDeduplicated)
+        XCTAssertNil(timelineVM.saveErrorMessage)
+        XCTAssertEqual(timelineVM.entries.count, 1)
+
+        // 3. Replaying the SAME requestId again -> deduplicated, never duplicates!
+        let replayed = try XCTUnwrap(timelineVM.submitDirectNote("地铁口买了一杯美式", requestId: stableRequestId))
+        XCTAssertTrue(replayed.wasDeduplicated)
+        XCTAssertEqual(replayed.entry.id, firstSuccess.entry.id)
+        XCTAssertEqual(timelineVM.entries.count, 1)
+
+        // 4. Rotated fresh requestId after success -> deliberate second note creates a distinct entry!
+        let nextRequestId = "today-quick-\(UUID().uuidString)"
+        let secondNote = try XCTUnwrap(timelineVM.submitDirectNote("地铁口买了一杯美式", requestId: nextRequestId))
+        XCTAssertFalse(secondNote.wasDeduplicated)
+        XCTAssertNotEqual(secondNote.entry.id, firstSuccess.entry.id)
+        XCTAssertEqual(timelineVM.entries.count, 2)
+    }
+
+    // MARK: - Review Fix #7: Spend Summary Pinned Card Multi-Currency & Collection Timestamp
+
+    func testReviewFix7_SpendSummaryCardRendersAllCurrenciesAndObservedAtTimestamp() {
+        let provenance = SpaceProvenance(
+            sourceInstance: "spaces-mcp/0.8.0/synth",
+            spaceId: "finance",
+            scopeId: "expense",
+            categoryKey: "expense",
+            entryId: "exp-1",
+            fingerprint: "abc1234567890",
+            observedAt: "2026-12-26T04:34:00Z"
+        )
+        let rowCNY = SpendAuditRow(
+            provenance: provenance,
+            spaceName: "财务",
+            title: "午饭",
+            category: "餐饮",
+            date: EventCalendarDay(year: 2026, month: 12, day: 26),
+            currency: "CNY",
+            rawAmountCents: 28600,
+            effectiveAmountCents: 28600,
+            classification: .includedActual,
+            reasonText: "已核"
+        )
+        let rowUSD = SpendAuditRow(
+            provenance: SpaceProvenance(
+                sourceInstance: "spaces-mcp/0.8.0/synth",
+                spaceId: "finance",
+                scopeId: "expense",
+                categoryKey: "expense",
+                entryId: "exp-2",
+                fingerprint: "def1234567890",
+                observedAt: "2026-12-26T05:10:00Z"
+            ),
+            spaceName: "财务",
+            title: "云服务",
+            category: "工具",
+            date: EventCalendarDay(year: 2026, month: 12, day: 26),
+            currency: "USD",
+            rawAmountCents: 1250,
+            effectiveAmountCents: 1250,
+            classification: .includedActual,
+            reasonText: "已核"
+        )
+        let cnySummary = SpendCurrencySummary(
+            currency: "CNY",
+            effectiveActualCents: 28600,
+            includedRowCount: 1,
+            linkedRowCount: 0,
+            excludedRowCount: 0,
+            anomalyRowCount: 0,
+            unlinkedCandidateCents: 0,
+            unlinkedCandidateCount: 0,
+            rows: [rowCNY]
+        )
+        let usdSummary = SpendCurrencySummary(
+            currency: "USD",
+            effectiveActualCents: 1250,
+            includedRowCount: 1,
+            linkedRowCount: 0,
+            excludedRowCount: 0,
+            anomalyRowCount: 0,
+            unlinkedCandidateCents: 0,
+            unlinkedCandidateCount: 0,
+            rows: [rowUSD]
+        )
+        let snapshot = SpendReconciliationSnapshot(
+            coverage: SpendCoverageWindow(
+                startDay: EventCalendarDay(year: 2026, month: 12, day: 26),
+                endDay: EventCalendarDay(year: 2026, month: 12, day: 26),
+                distinctDayCount: 1,
+                undatedRowCount: 0,
+                hasEntriesBeforeBoundary: false
+            ),
+            currencySummaries: [cnySummary, usdSummary],
+            allRows: [rowCNY, rowUSD],
+            availableCurrencies: ["CNY", "USD"],
+            availableCategories: ["餐饮", "工具"],
+            unlinkedCandidates: [],
+            linkedCandidates: [],
+            anomalies: [],
+            budgetRollups: [],
+            totalSourceExpenseCount: 2
+        )
+
+        let copy = TodayPinnedCardCopy.spendSummary(snapshot: snapshot, timeZone: shanghaiTZ)
+        XCTAssertTrue(copy.mainValue.contains("¥286.00"), "Must display CNY total: \(copy.mainValue)")
+        XCTAssertTrue(copy.mainValue.contains("$12.50"), "Must display USD total without truncating: \(copy.mainValue)")
+        XCTAssertTrue(copy.sourceNote.contains("已导入范围 2 条"), "Must disclose imported scope: \(copy.sourceNote)")
+        XCTAssertTrue(copy.sourceNote.contains("采集时间"), "Must display collection timestamp label: \(copy.sourceNote)")
+        XCTAssertTrue(copy.sourceNote.contains("2026-12-26 13:10"), "Must format latest observedAt in local TZ: \(copy.sourceNote)")
     }
 }

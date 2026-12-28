@@ -65,16 +65,30 @@ final class TodayUITests: XCTestCase {
     private func scrollAboveQuickCaptureBar(
         _ element: XCUIElement,
         in app: XCUIApplication,
-        maxSwipes: Int = 16
+        maxSwipes: Int = 20
     ) {
         let bar = app.otherElements["today.composer.bar"]
+        let scrollView = app.scrollViews.firstMatch
+        let windowFrame = app.windows.firstMatch.frame
         for _ in 0..<maxSwipes {
-            if element.exists && element.isHittable {
-                if !bar.exists || element.frame.maxY < bar.frame.minY - 8 {
+            let navMaxY = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame.maxY : 88
+            let bottomLimit = bar.exists ? (bar.frame.minY - 8) : (windowFrame.maxY - 24)
+            if element.exists {
+                let frame = element.frame
+                if element.isHittable && frame.minY >= navMaxY && frame.maxY <= bottomLimit {
                     return
                 }
+                if frame.height > 0 && frame.minY < navMaxY {
+                    let start = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+                    let end = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
+                    start.press(forDuration: 0.05, thenDragTo: end)
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                    continue
+                }
             }
-            app.swipeUp()
+            let start = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
+            let end = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            start.press(forDuration: 0.05, thenDragTo: end)
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         }
     }
@@ -134,9 +148,10 @@ final class TodayUITests: XCTestCase {
         app.launch()
         openToday(in: app)
 
-        // Quiet empty state: no filler digest, no notification prompt, 0 due matters.
-        XCTAssertTrue(app.staticTexts["today.matters.empty"].waitForExistence(timeout: 5))
-        XCTAssertEqual(staticTextLabel("today.matters.countBadge", in: app), "暂无到期")
+        // Quiet empty state (PRODUCT.md): collapse entire priority matters section when empty; no filler card, no push prompt.
+        XCTAssertFalse(app.staticTexts["today.matters.sectionTitle"].exists, "Priority matters header must collapse when empty")
+        XCTAssertFalse(app.staticTexts["today.matters.empty"].exists, "No filler empty card when there are no due matters")
+        XCTAssertEqual(app.staticTexts.matching(identifier: "today.matter.title").count, 0)
         XCTAssertFalse(app.otherElements["today.onThisDay.card"].exists)
         saveScreenshot("ac4_01_first_run_quiet_empty")
 
@@ -167,6 +182,8 @@ final class TodayUITests: XCTestCase {
         saveButton.tap()
 
         XCTAssertTrue(app.staticTexts["today.composer.receipt"].waitForExistence(timeout: 5))
+        let viewSavedLink = app.buttons["today.composer.viewSavedLink"]
+        assertTouchTarget(viewSavedLink, named: "today.composer.viewSavedLink")
         saveScreenshot("ac4_03_direct_capture_receipt")
         app.terminate()
 
@@ -202,7 +219,7 @@ final class TodayUITests: XCTestCase {
         XCTAssertEqual(titles.element(boundBy: 2).label, "寄回借来的摄影书")
         saveScreenshot("ac4_04_five_matters_top3")
 
-        // Expand all 5 due matters
+        // Expand all 5 due matters and snooze item #5 directly from TodayAllDueMattersSheet (verifies sheet handoff + recalculation!)
         let viewAllButton = app.buttons["today.matters.viewAllButton"]
         scrollToElement(viewAllButton, in: app)
         assertTouchTarget(viewAllButton, named: "today.matters.viewAllButton")
@@ -210,8 +227,23 @@ final class TodayUITests: XCTestCase {
         viewAllButton.tap()
         XCTAssertTrue(app.navigationBars["全部到期事项（共 5 项）"].waitForExistence(timeout: 5))
         saveScreenshot("ac4_05_all_five_due_sheet")
-        app.buttons["today.allDue.closeButton"].tap()
-        XCTAssertTrue(app.navigationBars["今日"].waitForExistence(timeout: 5))
+
+        let allDueSnoozeButtons = app.buttons.matching(identifier: "today.allDue.matter.snoozeButton")
+        let fifthSnoozeButton = allDueSnoozeButtons.element(boundBy: 4)
+        scrollToElement(fifthSnoozeButton, in: app)
+        assertTouchTarget(fifthSnoozeButton, named: "today.allDue.matter.snoozeButton[4]")
+        fifthSnoozeButton.tap()
+
+        // Verify sibling MatterSnoozeSheet presents reliably after TodayAllDueMattersSheet dismisses!
+        XCTAssertTrue(app.navigationBars["稍后处理"].waitForExistence(timeout: 6), "MatterSnoozeSheet must present after dismissing TodayAllDueMattersSheet")
+        let snooze2h = app.buttons["matter.snooze.preset.2h"]
+        XCTAssertTrue(snooze2h.waitForExistence(timeout: 5))
+        snooze2h.tap()
+        let confirmSnooze = app.buttons["matter.snooze.confirmButton"]
+        scrollToElement(confirmSnooze, in: app)
+        confirmSnooze.tap()
+        XCTAssertTrue(app.navigationBars["今日"].waitForExistence(timeout: 6))
+        XCTAssertEqual(staticTextLabel("today.matters.countBadge", in: app), "显示 3 / 共 4 项")
 
         // Tap "为什么出现" -> navigates to MatterDetailScreen -> source commitment excerpt & source entry!
         let firstReason = app.buttons.matching(identifier: "today.matter.reasonButton").firstMatch
@@ -233,19 +265,24 @@ final class TodayUITests: XCTestCase {
         assertTouchTarget(completeButtons.firstMatch, named: "today.matter.completeButton")
         completeButtons.firstMatch.tap()
 
-        XCTAssertEqual(staticTextLabel("today.matters.countBadge", in: app), "显示 3 / 共 4 项")
+        XCTAssertEqual(staticTextLabel("today.matters.countBadge", in: app), "显示 3 / 共 3 项")
         let promotedTitles = app.staticTexts.matching(identifier: "today.matter.title")
         XCTAssertEqual(promotedTitles.count, 3)
         XCTAssertEqual(promotedTitles.element(boundBy: 2).label, "确认周末聚餐餐厅")
         saveScreenshot("ac4_07_after_complete_fourth_promoted")
 
-        // Inline dismiss ("今天先不看") item #1 -> item #5 promotes into Top-3 (does NOT complete matter)!
+        // Inline dismiss ("今天先不看") item #1 -> recalculates to 2 items without completing underlying matter!
         let dismissButton = app.buttons.matching(identifier: "today.matter.dismissButton").firstMatch
         scrollToElement(dismissButton, in: app, direction: .down)
         assertTouchTarget(dismissButton, named: "today.matter.dismissButton")
         dismissButton.tap()
-        XCTAssertEqual(staticTextLabel("today.matters.countBadge", in: app), "显示 3 / 共 3 项")
+        XCTAssertEqual(staticTextLabel("today.matters.countBadge", in: app), "显示 2 / 共 2 项")
         XCTAssertFalse(app.buttons["today.matters.viewAllButton"].exists)
+
+        // Verify matters_summary pinned card reflects exact due (2) & snoozed (1) with zero double-counting!
+        let mattersSummaryValue = app.staticTexts["today.card.matters_summary.value"]
+        scrollAboveQuickCaptureBar(mattersSummaryValue, in: app)
+        XCTAssertEqual(mattersSummaryValue.label, "今日到期 2 项 · 等待与稍后 1 项")
 
         // AC2: Hide a pinned card (places_summary) -> disappears without losing data
         let hidePlaces = app.buttons["today.card.places_summary.hideButton"]
@@ -370,19 +407,24 @@ final class TodayUITests: XCTestCase {
         XCTAssertLessThanOrEqual(saveButton.frame.maxX, windowFrame.maxX + 1)
 
         // Verify single-column fallback on action buttons inside priority matter card (stacked vertically at AX5).
+        let bar = app.otherElements["today.composer.bar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "Quick-capture bar must exist at AX5")
+
         let completeBtn = app.buttons.matching(identifier: "today.matter.completeButton").firstMatch
         let snoozeBtn = app.buttons.matching(identifier: "today.matter.snoozeButton").firstMatch
-        scrollToElement(completeBtn, in: app, maxSwipes: 16)
+        scrollAboveQuickCaptureBar(completeBtn, in: app, maxSwipes: 16)
         assertTouchTarget(completeBtn, named: "today.matter.completeButton")
-        scrollToElement(snoozeBtn, in: app, maxSwipes: 10)
+        scrollAboveQuickCaptureBar(snoozeBtn, in: app, maxSwipes: 16)
         assertTouchTarget(snoozeBtn, named: "today.matter.snoozeButton")
         XCTAssertGreaterThan(snoozeBtn.frame.minY, completeBtn.frame.minY, "At AX5, matter inline actions must stack in single column")
 
-        // Verify quick-capture bar does not overlap the visible hittable action button.
-        let bar = app.otherElements["today.composer.bar"]
-        if bar.exists && snoozeBtn.isHittable {
-            XCTAssertLessThanOrEqual(snoozeBtn.frame.maxY, bar.frame.minY + 4)
-        }
+        // Unconditional non-overlap check: quick-capture bar must NOT overlap the hittable matter action button.
+        XCTAssertTrue(snoozeBtn.isHittable, "Snooze button must be hittable above quick-capture bar at AX5")
+        XCTAssertLessThanOrEqual(
+            snoozeBtn.frame.maxY,
+            bar.frame.minY + 4,
+            "Quick-capture bar must not overlap priority matter action button at AX5"
+        )
 
         // Verify non-color urgency text exists
         let urgency = app.staticTexts.matching(identifier: "today.matter.urgency").firstMatch
@@ -399,10 +441,11 @@ final class TodayUITests: XCTestCase {
         }
         saveScreenshot("\(screenshotPrefix)_01_today_ax5")
 
-        // Verify quick-capture still works cleanly at AX5
+        // Verify quick-capture still works cleanly at AX5 and receipt link meets 44pt touch target
         enterText("大字模式今日随手记", into: input, in: app)
         saveButton.tap()
         XCTAssertTrue(app.staticTexts["today.composer.receipt"].waitForExistence(timeout: 5))
+        assertTouchTarget(app.buttons["today.composer.viewSavedLink"], named: "today.composer.viewSavedLink")
         saveScreenshot("\(screenshotPrefix)_02_today_ax5_captured")
     }
 }

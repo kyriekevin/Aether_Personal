@@ -242,25 +242,31 @@ public struct TodaySnapshot: Sendable, Equatable {
     public let evaluationDate: Date
     public let allDueMatters: [TodayDueMatterItem]
     public let topThreeMatters: [TodayDueMatterItem]
+    public let waitingAndSnoozedCount: Int
     public let pinnedCards: [TodayPinnedCardConfig]
     public let onThisDaySettings: TodayOnThisDaySettings
     public let onThisDayEntries: [TodayOnThisDayEntry]
+    public let currentWeekSummary: StageReviewSummary?
 
     public init(
         today: EventCalendarDay,
         evaluationDate: Date,
         allDueMatters: [TodayDueMatterItem],
+        waitingAndSnoozedCount: Int = 0,
         pinnedCards: [TodayPinnedCardConfig],
         onThisDaySettings: TodayOnThisDaySettings,
-        onThisDayEntries: [TodayOnThisDayEntry]
+        onThisDayEntries: [TodayOnThisDayEntry],
+        currentWeekSummary: StageReviewSummary? = nil
     ) {
         self.today = today
         self.evaluationDate = evaluationDate
         self.allDueMatters = allDueMatters
         self.topThreeMatters = Array(allDueMatters.prefix(Self.maxPriorityItems))
+        self.waitingAndSnoozedCount = waitingAndSnoozedCount
         self.pinnedCards = pinnedCards
         self.onThisDaySettings = onThisDaySettings
         self.onThisDayEntries = onThisDayEntries
+        self.currentWeekSummary = currentWeekSummary
     }
 
     public var visiblePinnedCards: [TodayPinnedCardConfig] {
@@ -294,6 +300,50 @@ public struct TodaySnapshot: Sendable, Equatable {
             onThisDaySettings: TodayOnThisDaySettings(),
             onThisDayEntries: []
         )
+    }
+}
+
+/// Deterministic formatting helpers shared by Today's pinned summary cards and unit tests.
+public enum TodayPinnedCardCopy {
+    /// Builds multi-currency main value and imported source note (including friendly collection
+    /// `observedAt` timestamp) for the `spendSummary` pinned card without ever mixing currencies.
+    public static func spendSummary(
+        snapshot: SpendReconciliationSnapshot?,
+        timeZone: TimeZone
+    ) -> (mainValue: String, sourceNote: String) {
+        let mainValue: String = {
+            guard let snapshot else { return "暂无支出记录" }
+            if !snapshot.currencySummaries.isEmpty {
+                let totals = snapshot.currencySummaries
+                    .map(\.formattedEffectiveActual)
+                    .joined(separator: " / ")
+                let unlinked = snapshot.unlinkedCandidates.count
+                return unlinked > 0
+                    ? "已核对 \(totals) · 待关联 \(unlinked) 笔"
+                    : "已核对 \(totals)"
+            }
+            if !snapshot.unlinkedCandidates.isEmpty {
+                return "待关联支出候选 \(snapshot.unlinkedCandidates.count) 笔"
+            }
+            return "暂无支出记录"
+        }()
+
+        let sourceNote: String = {
+            guard let snapshot, snapshot.totalSourceExpenseCount > 0 else {
+                return TodayPinnedCardKind.spendSummary.sourceDescription
+            }
+            var parts: [String] = [
+                TodayPinnedCardKind.spendSummary.sourceDescription,
+                "已导入范围 \(snapshot.totalSourceExpenseCount) 条"
+            ]
+            if let observedAt = snapshot.latestObservedAt {
+                let formatted = SpaceDateFormatter.format(observedAt, timeZone: timeZone)
+                parts.append("采集时间 \(formatted)")
+            }
+            return parts.joined(separator: " · ")
+        }()
+
+        return (mainValue, sourceNote)
     }
 }
 

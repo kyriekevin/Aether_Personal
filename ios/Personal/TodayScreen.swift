@@ -18,8 +18,10 @@ struct TodayScreen: View {
     @State private var isManagementSheetPresented = false
     @State private var isAllDueSheetPresented = false
     @State private var isOnThisDayMuteSheetPresented = false
+    @State private var pendingSnoozeItem: TodayDueMatterItem?
     @State private var snoozeTargetItem: TodayDueMatterItem?
     @State private var quickCaptureDraft: String = ""
+    @State private var quickCaptureRequestId: String = UUID().uuidString
     @State private var lastDirectCapturedEntry: TimelineEntry?
     @State private var directCaptureError: String?
 
@@ -70,7 +72,9 @@ struct TodayScreen: View {
                     )
                 }
 
-                priorityMattersSection
+                if !viewModel.snapshot.topThreeMatters.isEmpty {
+                    priorityMattersSection
+                }
                 pinnedCardsSection
 
                 if viewModel.snapshot.isOnThisDayVisible {
@@ -107,7 +111,15 @@ struct TodayScreen: View {
         .sheet(isPresented: $isManagementSheetPresented) {
             TodayCardManagementSheet(viewModel: viewModel)
         }
-        .sheet(isPresented: $isAllDueSheetPresented) {
+        .sheet(
+            isPresented: $isAllDueSheetPresented,
+            onDismiss: {
+                if let item = pendingSnoozeItem {
+                    pendingSnoozeItem = nil
+                    snoozeTargetItem = item
+                }
+            }
+        ) {
             TodayAllDueMattersSheet(
                 todayViewModel: viewModel,
                 matterViewModel: matterViewModel,
@@ -115,8 +127,8 @@ struct TodayScreen: View {
                 noteParseViewModel: noteParseViewModel,
                 onComplete: { handleInlineComplete($0) },
                 onSnooze: { item in
+                    pendingSnoozeItem = item
                     isAllDueSheetPresented = false
-                    snoozeTargetItem = item
                 },
                 onDismissToday: { handleInlineDismiss($0) }
             )
@@ -149,13 +161,19 @@ struct TodayScreen: View {
         }
     }
 
-    /// Loads the deterministic Today projection at the injected clock's current time.
+    /// Loads the deterministic Today projection at the injected clock's current time and refreshes
+    /// sibling ViewModels surfaced by Today's pinned cards.
     /// Invoked both by `.onAppear` and by the PA-09 AC5 Release performance benchmark.
     @MainActor
     @discardableResult
     func performOpenToday() -> Bool {
         let ok = viewModel.reload()
+        _ = quickCoffeeViewModel?.loadLogs()
         quickCoffeeViewModel?.refreshToday()
+        _ = matterViewModel?.loadMatters()
+        _ = spendViewModel?.reload()
+        _ = placesViewModel?.loadPlaces()
+        _ = savedLinksViewModel?.loadLinks()
         return ok
     }
 
@@ -189,12 +207,7 @@ struct TodayScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("today.header.subtitle")
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .todayCardContainer()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("today.dateHeader")
     }
@@ -218,67 +231,47 @@ struct TodayScreen: View {
     private var priorityMattersSection: some View {
         let topItems = viewModel.snapshot.topThreeMatters
         let totalDue = viewModel.snapshot.allDueMatters.count
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
                 Text("优先三件事")
                     .font(.headline)
                     .accessibilityIdentifier("today.matters.sectionTitle")
             } trailing: {
-                Text(totalDue == 0 ? "暂无到期" : "显示 \(topItems.count) / 共 \(totalDue) 项")
+                Text("显示 \(topItems.count) / 共 \(totalDue) 项")
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("today.matters.countBadge")
             }
             .padding(.top, 2)
 
-            if topItems.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label("今天没有到期事项", systemImage: "checkmark.circle")
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                    Text("没有自动生成的日报或推送打扰；随时可以在下方记一条，或使用你的固定卡片。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(Color(.secondarySystemGroupedBackground))
+            ForEach(topItems) { item in
+                TodayDueMatterRowCard(
+                    item: item,
+                    matterViewModel: matterViewModel,
+                    timelineViewModel: timelineViewModel,
+                    noteParseViewModel: noteParseViewModel,
+                    idPrefix: "today.matter",
+                    onComplete: { handleInlineComplete(item) },
+                    onSnooze: { snoozeTargetItem = item },
+                    onDismissToday: { handleInlineDismiss(item) }
                 )
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("today.matters.empty")
-            } else {
-                ForEach(topItems) { item in
-                    TodayDueMatterRowCard(
-                        item: item,
-                        matterViewModel: matterViewModel,
-                        timelineViewModel: timelineViewModel,
-                        noteParseViewModel: noteParseViewModel,
-                        idPrefix: "today.matter",
-                        onComplete: { handleInlineComplete(item) },
-                        onSnooze: { snoozeTargetItem = item },
-                        onDismissToday: { handleInlineDismiss(item) }
-                    )
-                }
+            }
 
-                if viewModel.snapshot.hasOverflowDueMatters {
-                    Button {
-                        isAllDueSheetPresented = true
-                    } label: {
-                        Label(
-                            "查看全部到期（共 \(totalDue) 项）",
-                            systemImage: "list.bullet.rectangle"
-                        )
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .padding(.horizontal, 12)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.indigo)
-                    .accessibilityIdentifier("today.matters.viewAllButton")
+            if viewModel.snapshot.hasOverflowDueMatters {
+                Button {
+                    isAllDueSheetPresented = true
+                } label: {
+                    Label(
+                        "查看全部到期（共 \(totalDue) 项）",
+                        systemImage: "list.bullet.rectangle"
+                    )
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .padding(.horizontal, 12)
                 }
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+                .accessibilityIdentifier("today.matters.viewAllButton")
             }
         }
     }
@@ -288,7 +281,7 @@ struct TodayScreen: View {
     private var pinnedCardsSection: some View {
         let visibleCards = viewModel.snapshot.visiblePinnedCards
         let hiddenCount = viewModel.snapshot.hiddenPinnedCards.count
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
                 Text("我固定的卡片")
                     .font(.headline)
@@ -332,12 +325,7 @@ struct TodayScreen: View {
                     .tint(.indigo)
                     .accessibilityIdentifier("today.pinned.restoreAllPromptButton")
                 }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(Color(.secondarySystemGroupedBackground))
-                )
+                .todayCardContainer()
                 .accessibilityIdentifier("today.pinned.allHidden")
             } else {
                 ForEach(visibleCards) { config in
@@ -384,15 +372,18 @@ struct TodayScreen: View {
                     snapshot: snapshot,
                     todayTotalCups: snapshot.totalCups,
                     idPrefix: "today.quickCoffee",
+                    showsCardChrome: false,
                     onTap: {
                         let receipt = quickCoffeeViewModel.recordTap()
                         if receipt != nil {
+                            _ = viewModel.reload()
                             _ = stageReviewViewModel?.reload()
                             UIAccessibility.post(notification: .announcement, argument: "已记 1 杯咖啡")
                         }
                     },
                     onUndo: {
                         if quickCoffeeViewModel.undoLastTap() != nil {
+                            _ = viewModel.reload()
                             _ = stageReviewViewModel?.reload()
                             UIAccessibility.post(notification: .announcement, argument: "已撤回这一杯")
                         }
@@ -407,22 +398,17 @@ struct TodayScreen: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .todayCardContainer()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("today.card.\(config.kind.rawValue)")
     }
 
     private func mattersSummaryPinnedCard(_ config: TodayPinnedCardConfig) -> some View {
         let dueCount = viewModel.snapshot.allDueMatters.count
-        let upcomingCount = matterViewModel?.upcomingMatters.count ?? 0
-        let mainValue = (dueCount == 0 && upcomingCount == 0)
+        let waitingAndSnoozedCount = viewModel.snapshot.waitingAndSnoozedCount
+        let mainValue = (dueCount == 0 && waitingAndSnoozedCount == 0)
             ? "暂无待跟进事项"
-            : "今日到期 \(dueCount) 项 · 等待与稍后 \(upcomingCount) 项"
+            : "今日到期 \(dueCount) 项 · 等待与稍后 \(waitingAndSnoozedCount) 项"
 
         return structuredPinnedCard(
             config: config,
@@ -447,32 +433,15 @@ struct TodayScreen: View {
     }
 
     private func spendSummaryPinnedCard(_ config: TodayPinnedCardConfig) -> some View {
-        let snapshot = spendViewModel?.snapshot
-        let mainValue: String = {
-            guard let snapshot else { return "暂无支出记录" }
-            if let primary = snapshot.currencySummaries.first {
-                let unlinked = snapshot.unlinkedCandidates.count
-                return unlinked > 0
-                    ? "已核对 \(primary.formattedEffectiveActual) · 待关联 \(unlinked) 笔"
-                    : "已核对 \(primary.formattedEffectiveActual)"
-            }
-            if !snapshot.unlinkedCandidates.isEmpty {
-                return "待关联支出候选 \(snapshot.unlinkedCandidates.count) 笔"
-            }
-            return "暂无支出记录"
-        }()
-
-        let sourceNote: String = {
-            if let count = snapshot?.totalSourceExpenseCount, count > 0 {
-                return "\(config.kind.sourceDescription) · 已导入范围 \(count) 条"
-            }
-            return config.kind.sourceDescription
-        }()
+        let copy = TodayPinnedCardCopy.spendSummary(
+            snapshot: spendViewModel?.snapshot,
+            timeZone: viewModel.timeZone
+        )
 
         return structuredPinnedCard(
             config: config,
-            mainValue: mainValue,
-            sourceText: sourceNote
+            mainValue: copy.mainValue,
+            sourceText: copy.sourceNote
         ) {
             if let spendViewModel {
                 NavigationLink {
@@ -539,7 +508,7 @@ struct TodayScreen: View {
     }
 
     private func weeklyReviewSummaryPinnedCard(_ config: TodayPinnedCardConfig) -> some View {
-        let summary = stageReviewViewModel?.summary
+        let summary = viewModel.snapshot.currentWeekSummary
         let mainValue: String = {
             guard let summary else { return "本周暂无记录" }
             let daysMetric = summary.metric(for: .recordedDays)
@@ -600,12 +569,7 @@ struct TodayScreen: View {
 
             nextStep()
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .todayCardContainer()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("today.card.\(config.kind.rawValue)")
     }
@@ -685,12 +649,7 @@ struct TodayScreen: View {
 
             onThisDayActionRow
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .todayCardContainer()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("today.onThisDay.card")
     }
@@ -783,7 +742,7 @@ struct TodayScreen: View {
                         } label: {
                             Text("查看")
                                 .font(.footnote.weight(.semibold))
-                                .frame(minWidth: 44, minHeight: 36)
+                                .frame(minWidth: 44, minHeight: 44)
                         }
                         .accessibilityIdentifier("today.composer.viewSavedLink")
                     }
@@ -856,10 +815,12 @@ struct TodayScreen: View {
 
     private func handleDirectCaptureSave() {
         guard let timelineViewModel else { return }
-        if let receipt = timelineViewModel.submitDirectNote(quickCaptureDraft) {
+        if let receipt = timelineViewModel.submitDirectNote(quickCaptureDraft, requestId: quickCaptureRequestId) {
             lastDirectCapturedEntry = receipt.entry
             directCaptureError = nil
             quickCaptureDraft = ""
+            quickCaptureRequestId = UUID().uuidString
+            _ = viewModel.reload()
             _ = stageReviewViewModel?.reload()
             UIAccessibility.post(notification: .announcement, argument: "已存本机")
         } else {
@@ -932,12 +893,7 @@ struct TodayDueMatterRowCard: View {
 
             inlineActionRow
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .todayCardContainer()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("\(idPrefix).card")
     }
@@ -1007,5 +963,24 @@ struct TodayDueMatterRowCard: View {
                 dismissButton
             }
         }
+    }
+}
+
+/// Shared 18 pt card container matching `PRODUCT.md` spacing & surface hierarchy across Today screens.
+private struct TodayCardContainerModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+    }
+}
+
+extension View {
+    func todayCardContainer() -> some View {
+        modifier(TodayCardContainerModifier())
     }
 }
