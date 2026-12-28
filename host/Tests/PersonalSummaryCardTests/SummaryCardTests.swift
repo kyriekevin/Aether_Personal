@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 import XCTest
 import PersonalSummaryCard
 
@@ -50,6 +51,82 @@ final class SummaryCardTests: XCTestCase {
             return nil
         }
         return path
+    }
+
+    private func realUserHomeDirectory() -> String {
+        if let pw = getpwuid(getuid()), let homeCStr = pw.pointee.pw_dir {
+            let path = String(cString: homeCStr)
+            if !path.isEmpty {
+                return path
+            }
+        }
+        return NSHomeDirectory()
+    }
+
+    private func parseStrictSemVer(_ name: String) -> (Int, Int, Int)? {
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { return nil }
+        var nums: [Int] = []
+        for part in parts {
+            guard !part.isEmpty else { return nil }
+            if part.count > 1 && part.first == "0" { return nil }
+            for scalar in part.unicodeScalars {
+                guard scalar.value >= 0x30 && scalar.value <= 0x39 else { return nil }
+            }
+            guard let n = Int(part) else { return nil }
+            nums.append(n)
+        }
+        return (nums[0], nums[1], nums[2])
+    }
+
+    private func resolveSpacesBinaryPath() -> String? {
+        let env = ProcessInfo.processInfo.environment
+        for key in ["PA_SPACES_BIN", "PERSONA_SPACES_BIN"] {
+            if let explicit = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: explicit, isDirectory: &isDir),
+                   !isDir.boolValue,
+                   FileManager.default.isExecutableFile(atPath: explicit) {
+                    return explicit
+                }
+                XCTFail("Spaces binary from \(key) is not executable at \(explicit)")
+                return nil
+            }
+        }
+        let installedRoot = URL(fileURLWithPath: realUserHomeDirectory())
+            .appendingPathComponent(".persona/extensions/installed/spaces", isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: installedRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            XCTFail("Installed Spaces directory not found at \(installedRoot.path)")
+            return nil
+        }
+        var best: ((Int, Int, Int), String)?
+        for entry in entries {
+            var entryIsDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: entry.path, isDirectory: &entryIsDir),
+                  entryIsDir.boolValue,
+                  let ver = parseStrictSemVer(entry.lastPathComponent) else {
+                continue
+            }
+            let candidate = entry.appendingPathComponent("bin/spaces-darwin-arm64").path
+            var binIsDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: candidate, isDirectory: &binIsDir),
+                  !binIsDir.boolValue,
+                  FileManager.default.isExecutableFile(atPath: candidate) else {
+                continue
+            }
+            if best == nil || ver > best!.0 {
+                best = (ver, candidate)
+            }
+        }
+        guard let best else {
+            XCTFail("No executable installed Spaces binary found under \(installedRoot.path)")
+            return nil
+        }
+        return best.1
     }
 
     private func friendlyTimeMatch(in text: String) -> String? {
@@ -290,11 +367,7 @@ final class SummaryCardTests: XCTestCase {
             env: "PA_BRIDGE_BIN",
             fallback: root.appendingPathComponent("bridge/.build/release/pa-bridge").path,
             label: "pa-bridge binary"
-        ), let spacesSource = binaryPath(
-            env: "PA_SPACES_BIN",
-            fallback: NSHomeDirectory() + "/.persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64",
-            label: "Spaces binary"
-        ) else { return }
+        ), let spacesSource = resolveSpacesBinaryPath() else { return }
 
         let ws = try makeTempWorkspace(prefix: "pa23-bridge")
         let wsRoot = ws.root
@@ -379,11 +452,7 @@ final class SummaryCardTests: XCTestCase {
             env: "PA_BRIDGE_BIN",
             fallback: root.appendingPathComponent("bridge/.build/release/pa-bridge").path,
             label: "pa-bridge binary"
-        ), let spacesSource = binaryPath(
-            env: "PA_SPACES_BIN",
-            fallback: NSHomeDirectory() + "/.persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64",
-            label: "Spaces binary"
-        ) else { return }
+        ), let spacesSource = resolveSpacesBinaryPath() else { return }
 
         let ws = try makeTempWorkspace(prefix: "pa23-proto")
         let wsRoot = ws.root

@@ -6,15 +6,9 @@ public enum OutputFormat: String {
 }
 
 public struct BridgeCLI {
-    public static let defaultSpacesBinaryPath: String = {
-        if let envBin = ProcessInfo.processInfo.environment["PERSONA_SPACES_BIN"],
-           !envBin.isEmpty {
-            return envBin
-        }
-        return URL(fileURLWithPath: SpacesMCPClient.realUserHomeDirectory())
-            .appendingPathComponent(".persona/extensions/installed/spaces/0.8.0/bin/spaces-darwin-arm64")
-            .path
-    }()
+    public static var defaultSpacesBinaryPath: String {
+        (try? SpacesMCPClient.resolveDefaultSpacesBinaryPath()) ?? ""
+    }
 
     public static func run(arguments: [String]) -> Int32 {
         var format: OutputFormat = .text
@@ -51,7 +45,7 @@ public struct BridgeCLI {
         }
 
         var dataDir: String?
-        var spacesBin: String = defaultSpacesBinaryPath
+        var explicitSpacesBin: String?
         var spaceId: String?
         var categoryKey: String?
         var entityId: String?
@@ -86,7 +80,7 @@ public struct BridgeCLI {
             case "--data":
                 dataDir = try nextValue(arg)
             case "--spaces-bin":
-                spacesBin = try nextValue(arg)
+                explicitSpacesBin = try nextValue(arg)
             case "--space":
                 spaceId = try nextValue(arg)
             case "--category":
@@ -186,6 +180,13 @@ public struct BridgeCLI {
             )
         } else {
             writeConfirmProposalPath = ""
+        }
+
+        let spacesBin: String
+        if let explicitSpacesBin {
+            spacesBin = explicitSpacesBin
+        } else {
+            spacesBin = try SpacesMCPClient.resolveDefaultSpacesBinaryPath()
         }
 
         let observedAt = try ReaderService.makeObservedAt(overrideClock: clockOverride)
@@ -532,7 +533,7 @@ public struct BridgeCLI {
           pa-bridge write-compensate --data <dir> --receipt <receipt.json> --allow <space>:<category> [--out <proposal.json>] [--format text|json]
 
         可选参数：
-          --spaces-bin <path>   指定 Spaces 二进制路径（默认本机 0.8.0 安装包）
+          --spaces-bin <path>   指定 Spaces 二进制路径（默认优先 PERSONA_SPACES_BIN，其次自动发现本机最新已安装版本）
           --audit-log <path>    输出只读 MCP 调用审计日志（JSONL）
           --clock <iso8601>     指定固定观测时刻（用于可复现测试）
         """

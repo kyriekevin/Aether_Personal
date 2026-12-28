@@ -18,8 +18,9 @@ import subprocess
 import tempfile
 import time
 
-from demo_replay import DEFAULT_SPACES_BIN, sha256_file
+from demo_replay import sha256_file
 from demo_writeback import writeback_fixture
+from spaces_discovery import resolve_spaces_bin
 
 
 def run_single_preview(bridge_bin: str, spaces_bin: str, data_dir: pathlib.Path, home_dir: pathlib.Path, timeout_sec: float = 30.0):
@@ -80,19 +81,22 @@ def run_single_preview(bridge_bin: str, spaces_bin: str, data_dir: pathlib.Path,
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bridge-bin", required=True)
-    parser.add_argument("--spaces-bin", default=DEFAULT_SPACES_BIN)
+    parser.add_argument("--spaces-bin", default=None)
     parser.add_argument("--warmups", type=int, default=5)
     parser.add_argument("--runs", type=int, default=30)
     parser.add_argument("--budget-ms", type=float, default=1000.0)
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
     args.bridge_bin = os.path.abspath(args.bridge_bin)
-    args.spaces_bin = os.path.abspath(args.spaces_bin)
+    try:
+        args.spaces_bin = resolve_spaces_bin(args.spaces_bin)
+    except FileNotFoundError as exc:
+        raise SystemExit(str(exc))
 
     if not os.path.isfile(args.bridge_bin):
         raise SystemExit("Release bridge binary not found: " + args.bridge_bin)
-    if not os.path.isfile(args.spaces_bin):
-        raise SystemExit("Spaces binary not found: " + args.spaces_bin)
+    if not (os.path.isfile(args.spaces_bin) and os.access(args.spaces_bin, os.X_OK)):
+        raise SystemExit("Spaces binary not found or not executable: " + args.spaces_bin)
 
     fixture = writeback_fixture()
 
