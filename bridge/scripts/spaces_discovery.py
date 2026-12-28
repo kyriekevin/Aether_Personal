@@ -1,18 +1,20 @@
-"""Shared strict-SemVer Spaces binary discovery for isolated bridge scripts.
+"""Shared strict-SemVer Spaces binary discovery for isolated bridge, host, and probe scripts.
 
 Precedence:
-  1) Explicit CLI `--spaces-bin`
+  1) Explicit CLI `--spaces-bin` (empty string fails explicitly; never falls back)
   2) `PERSONA_SPACES_BIN` environment variable (when non-empty)
   3) Highest strict SemVer (`major.minor.patch`) directory under
      `<realUserHome>/.persona/extensions/installed/spaces/<ver>/bin/spaces-darwin-arm64`
-     containing an executable regular file.
+     containing an executable regular file (`S_ISREG` + `X_OK`).
 
+Leading `~` is always expanded against `real_user_home()` (from `pwd.getpwuid`), not `$HOME`.
 Never falls back to reading raw `spaces.json` or `~/.persona/extensions/data`.
 """
 import os
 import pathlib
 import pwd
-from typing import Mapping, Optional, Tuple
+import stat
+from typing import Optional, Tuple
 
 
 def real_user_home() -> pathlib.Path:
@@ -23,6 +25,22 @@ def real_user_home() -> pathlib.Path:
     except KeyError:
         pass
     return pathlib.Path.home()
+
+
+def _expand_tilde_against_real_home(raw: str) -> pathlib.Path:
+    if raw == "~":
+        return real_user_home()
+    if raw.startswith("~/"):
+        return real_user_home() / raw[2:]
+    return pathlib.Path(raw)
+
+
+def _is_executable_regular_file(path: pathlib.Path) -> bool:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and os.access(path, os.X_OK)
 
 
 def parse_semver(name: str) -> Optional[Tuple[int, int, int]]:
@@ -39,46 +57,53 @@ def parse_semver(name: str) -> Optional[Tuple[int, int, int]]:
     return (nums[0], nums[1], nums[2])
 
 
-def discover_installed_spaces_bin(installed_root: Optional[pathlib.Path] = None) -> Optional[str]:
-    root = installed_root if installed_root is not None else (
-        real_user_home() / ".persona" / "extensions" / "installed" / "spaces"
-    )
-    if not root.is_dir():
-        return None
+def resolve_spaces_bin(explicit: Optional[str] = None) -> str:
+    if explicit is not None:
+        trimmed = str(explicit).strip()
+        if not trimmed:
+            raise FileNotFoundError("Explicit --spaces-bin path is empty")
+        candidate = _expand_tilde_against_real_home(trimmed)
+        if not _is_executable_regular_file(candidate):
+            raise FileNotFoundError(
+                f"Explicit Spaces binary is not an executable regular file: {candidate}"
+            )
+        return str(candidate.resolve())
+
+    env_bin = os.environ.get("PERSONA_SPACES_BIN", "").strip()
+    if env_bin:
+        candidate = _expand_tilde_against_real_home(env_bin)
+        if not _is_executable_regular_file(candidate):
+            raise FileNotFoundError(
+                f"PERSONA_SPACES_BIN is not an executable regular file: {candidate}"
+            )
+        return str(candidate.resolve())
+
+    root = real_user_home() / ".persona" / "extensions" / "installed" / "spaces"
+    try:
+        entries = list(root.iterdir())
+    except OSError as exc:
+        raise FileNotFoundError(
+            f"Installed Spaces directory is missing or unreadable ({root}); "
+            "install the Spaces extension or pass --spaces-bin / PERSONA_SPACES_BIN"
+        ) from exc
+
     best_ver: Optional[Tuple[int, int, int]] = None
-    best_path: Optional[str] = None
-    for entry in root.iterdir():
+    best_path: Optional[pathlib.Path] = None
+    for entry in entries:
         if not entry.is_dir():
             continue
         ver = parse_semver(entry.name)
         if ver is None:
             continue
         candidate = entry / "bin" / "spaces-darwin-arm64"
-        if candidate.is_file() and os.access(candidate, os.X_OK):
+        if _is_executable_regular_file(candidate):
             if best_ver is None or ver > best_ver:
                 best_ver = ver
-                best_path = str(candidate)
-    return best_path
+                best_path = candidate
 
-
-def resolve_spaces_bin(
-    explicit: Optional[str] = None,
-    env: Optional[Mapping[str, str]] = None,
-    installed_root: Optional[pathlib.Path] = None,
-) -> str:
-    if explicit is not None and explicit.strip():
-        return os.path.abspath(os.path.expanduser(explicit.strip()))
-    source_env = os.environ if env is None else env
-    env_bin = (source_env.get("PERSONA_SPACES_BIN") or "").strip()
-    if env_bin:
-        return os.path.abspath(os.path.expanduser(env_bin))
-    discovered = discover_installed_spaces_bin(installed_root=installed_root)
-    if discovered:
-        return discovered
-    root = installed_root if installed_root is not None else (
-        real_user_home() / ".persona" / "extensions" / "installed" / "spaces"
-    )
-    raise FileNotFoundError(
-        f"No executable installed Spaces binary found under {root}; "
-        "install the Spaces extension or pass --spaces-bin / PERSONA_SPACES_BIN"
-    )
+    if best_path is None:
+        raise FileNotFoundError(
+            f"No executable installed Spaces binary found under {root}; "
+            "install the Spaces extension or pass --spaces-bin / PERSONA_SPACES_BIN"
+        )
+    return str(best_path.resolve())

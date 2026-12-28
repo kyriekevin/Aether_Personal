@@ -63,7 +63,35 @@ final class SummaryCardTests: XCTestCase {
         return NSHomeDirectory()
     }
 
-    private func parseStrictSemVer(_ name: String) -> (Int, Int, Int)? {
+    private struct SemVer: Comparable {
+        let major: Int
+        let minor: Int
+        let patch: Int
+
+        static func < (lhs: SemVer, rhs: SemVer) -> Bool {
+            (lhs.major, lhs.minor, lhs.patch) < (rhs.major, rhs.minor, rhs.patch)
+        }
+    }
+
+    private func expandTildeAgainstRealHome(_ rawPath: String) -> String {
+        let home = realUserHomeDirectory()
+        if rawPath == "~" { return home }
+        if rawPath.hasPrefix("~/") {
+            let trimmed = home.hasSuffix("/") ? String(home.dropLast()) : home
+            return trimmed + String(rawPath.dropFirst(1))
+        }
+        return rawPath
+    }
+
+    private func isExecutableRegularFile(atPath path: String) -> Bool {
+        var st = stat()
+        guard stat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            return false
+        }
+        return FileManager.default.isExecutableFile(atPath: path)
+    }
+
+    private func parseStrictSemVer(_ name: String) -> SemVer? {
         let parts = name.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3 else { return nil }
         var nums: [Int] = []
@@ -76,20 +104,18 @@ final class SummaryCardTests: XCTestCase {
             guard let n = Int(part) else { return nil }
             nums.append(n)
         }
-        return (nums[0], nums[1], nums[2])
+        return SemVer(major: nums[0], minor: nums[1], patch: nums[2])
     }
 
     private func resolveSpacesBinaryPath() -> String? {
         let env = ProcessInfo.processInfo.environment
         for key in ["PA_SPACES_BIN", "PERSONA_SPACES_BIN"] {
-            if let explicit = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
-                var isDir: ObjCBool = false
-                if FileManager.default.fileExists(atPath: explicit, isDirectory: &isDir),
-                   !isDir.boolValue,
-                   FileManager.default.isExecutableFile(atPath: explicit) {
+            if let raw = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                let explicit = expandTildeAgainstRealHome(raw)
+                if isExecutableRegularFile(atPath: explicit) {
                     return explicit
                 }
-                XCTFail("Spaces binary from \(key) is not executable at \(explicit)")
+                XCTFail("Spaces binary from \(key) is not an executable regular file at \(explicit)")
                 return nil
             }
         }
@@ -103,7 +129,7 @@ final class SummaryCardTests: XCTestCase {
             XCTFail("Installed Spaces directory not found at \(installedRoot.path)")
             return nil
         }
-        var best: ((Int, Int, Int), String)?
+        var best: (version: SemVer, path: String)?
         for entry in entries {
             var entryIsDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: entry.path, isDirectory: &entryIsDir),
@@ -112,13 +138,10 @@ final class SummaryCardTests: XCTestCase {
                 continue
             }
             let candidate = entry.appendingPathComponent("bin/spaces-darwin-arm64").path
-            var binIsDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: candidate, isDirectory: &binIsDir),
-                  !binIsDir.boolValue,
-                  FileManager.default.isExecutableFile(atPath: candidate) else {
+            guard isExecutableRegularFile(atPath: candidate) else {
                 continue
             }
-            if best == nil || ver > best!.0 {
+            if best == nil || ver > best!.version {
                 best = (ver, candidate)
             }
         }
@@ -126,7 +149,7 @@ final class SummaryCardTests: XCTestCase {
             XCTFail("No executable installed Spaces binary found under \(installedRoot.path)")
             return nil
         }
-        return best.1
+        return best.path
     }
 
     private func friendlyTimeMatch(in text: String) -> String? {

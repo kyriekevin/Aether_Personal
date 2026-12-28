@@ -4,7 +4,7 @@ import PersonalSpacesBridge
 import XCTest
 
 final class WritebackTests: XCTestCase {
-    private static let spacesBinary = BridgeCLI.defaultSpacesBinaryPath
+    private static let spacesBinary: String = (try? SpacesMCPClient.resolveDefaultSpacesBinaryPath()) ?? ""
 
     private struct CLIResult {
         let exitCode: Int32
@@ -222,7 +222,7 @@ final class WritebackTests: XCTestCase {
                 res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "spaces", "version": "0.8.0"}}
             elif method == "tools/list":
                 res = {"tools": [
-                    {"name": "schema", "annotations": {"readOnlyHint": True}},
+                    {"name": "schema", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}}}},
                     {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}},
                     {"name": "entity_write", "annotations": {"readOnlyHint": False, "destructiveHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "id": {}, "type": {}, "title": {}, "status": {}, "values": {}, "entities": {}}}}
                 ]}

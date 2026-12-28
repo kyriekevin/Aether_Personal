@@ -1,79 +1,6 @@
 import Foundation
 import Darwin
 
-public struct SemanticVersion: Comparable, Equatable, Sendable, CustomStringConvertible {
-    public let major: Int
-    public let minor: Int
-    public let patch: Int
-
-    public init(major: Int, minor: Int, patch: Int) {
-        self.major = major
-        self.minor = minor
-        self.patch = patch
-    }
-
-    public var description: String {
-        "\(major).\(minor).\(patch)"
-    }
-
-    public static func < (lhs: SemanticVersion, rhs: SemanticVersion) -> Bool {
-        if lhs.major != rhs.major { return lhs.major < rhs.major }
-        if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
-        return lhs.patch < rhs.patch
-    }
-
-    private static func isValidIdentifierList(_ raw: Substring) -> Bool {
-        guard !raw.isEmpty else { return false }
-        for part in raw.split(separator: ".", omittingEmptySubsequences: false) {
-            guard !part.isEmpty else { return false }
-            for scalar in part.unicodeScalars {
-                let v = scalar.value
-                let ok = (v >= 0x30 && v <= 0x39)
-                    || (v >= 0x41 && v <= 0x5A)
-                    || (v >= 0x61 && v <= 0x7A)
-                    || v == 0x2D
-                if !ok { return false }
-            }
-        }
-        return true
-    }
-
-    private static func parseNumericComponent(_ part: Substring) -> Int? {
-        guard !part.isEmpty else { return nil }
-        if part.count > 1 && part.first == "0" { return nil }
-        for scalar in part.unicodeScalars {
-            guard scalar.value >= 0x30 && scalar.value <= 0x39 else { return nil }
-        }
-        return Int(part)
-    }
-
-    /// Parses strict SemVer `major.minor.patch` (with optional `-prerelease`/`+build` when `allowSuffix` is true).
-    public static func parse(_ raw: String, allowSuffix: Bool = false) -> SemanticVersion? {
-        guard !raw.isEmpty else { return nil }
-        var core: Substring = raw[...]
-        if allowSuffix {
-            if let plusIdx = core.firstIndex(of: "+") {
-                let build = core[core.index(after: plusIdx)...]
-                guard isValidIdentifierList(build) else { return nil }
-                core = core[..<plusIdx]
-            }
-            if let dashIdx = core.firstIndex(of: "-") {
-                let prerelease = core[core.index(after: dashIdx)...]
-                guard isValidIdentifierList(prerelease) else { return nil }
-                core = core[..<dashIdx]
-            }
-        }
-        let parts = core.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 3,
-              let major = parseNumericComponent(parts[0]),
-              let minor = parseNumericComponent(parts[1]),
-              let patch = parseNumericComponent(parts[2]) else {
-            return nil
-        }
-        return SemanticVersion(major: major, minor: minor, patch: patch)
-    }
-}
-
 public struct MCPServerInfo: Sendable {
     public let name: String
     public let version: String
@@ -146,11 +73,13 @@ private final class StderrBuffer: @unchecked Sendable {
 /// "entity_write" for the PA-27 single-field isolated writeback flow. Never reads spaces.json directly.
 public final class SpacesMCPClient {
     public static let readOnlyAllowedTools: Set<String> = ["schema", "query"]
+    public static let requiredSchemaParameters: Set<String> = ["space"]
     public static let requiredQueryParameters: Set<String> = ["space", "type", "id", "limit", "offset", "sort"]
+    public static let requiredEntityWriteParameters: Set<String> = ["space", "id", "values"]
     public static let minimumSupportedMinorVersion: Int = 8
 
     public static func isSupportedServerVersion(_ raw: String) -> Bool {
-        guard let parsed = SemanticVersion.parse(raw, allowSuffix: true) else {
+        guard let parsed = SemanticVersion.parse(raw) else {
             return false
         }
         return parsed.major == 0 && parsed.minor >= minimumSupportedMinorVersion
@@ -172,103 +101,6 @@ public final class SpacesMCPClient {
     public private(set) var writeCapability: WriteCapability = .unavailable
     public private(set) var auditLog: [AuditEntry] = []
     public let sourceInstanceId: String
-
-    /// Returns the real OS user home directory via `getpwuid(getuid())`, independent of `$HOME`.
-    public static func realUserHomeDirectory() -> String {
-        if let pw = getpwuid(getuid()), let homeCStr = pw.pointee.pw_dir {
-            let path = String(cString: homeCStr)
-            if !path.isEmpty {
-                return path
-            }
-        }
-        return NSHomeDirectory()
-    }
-
-    public static var defaultInstalledSpacesRootURL: URL {
-        URL(fileURLWithPath: realUserHomeDirectory())
-            .appendingPathComponent(".persona/extensions/installed/spaces", isDirectory: true)
-    }
-
-    private static func isExecutableRegularFile(atPath path: String) -> Bool {
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir),
-              !isDir.boolValue else {
-            return false
-        }
-        return FileManager.default.isExecutableFile(atPath: path)
-    }
-
-    /// Discovers the highest strict-SemVer (`major.minor.patch`) installed Spaces binary under `root`.
-    /// Never falls back to raw `spaces.json` or `~/.persona/extensions/data`.
-    public static func resolveDefaultSpacesBinaryPath(inInstalledSpacesRoot root: URL) throws -> String {
-        let fm = FileManager.default
-        var rootIsDir: ObjCBool = false
-        guard fm.fileExists(atPath: root.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
-            throw BridgeError(
-                code: .backendError,
-                message: "未找到已安装的 Spaces 目录，请安装 Spaces 扩展或通过 --spaces-bin / PERSONA_SPACES_BIN 指定路径",
-                detail: Self.redactPaths(root.path)
-            )
-        }
-
-        let entries: [URL]
-        do {
-            entries = try fm.contentsOfDirectory(
-                at: root,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            )
-        } catch {
-            throw BridgeError(
-                code: .backendError,
-                message: "无法读取已安装的 Spaces 目录，请通过 --spaces-bin / PERSONA_SPACES_BIN 指定路径",
-                detail: Self.redactPaths(root.path)
-            )
-        }
-
-        var best: (version: SemanticVersion, path: String)?
-        for entry in entries {
-            var entryIsDir: ObjCBool = false
-            guard fm.fileExists(atPath: entry.path, isDirectory: &entryIsDir), entryIsDir.boolValue else {
-                continue
-            }
-            guard let version = SemanticVersion.parse(entry.lastPathComponent, allowSuffix: false) else {
-                continue
-            }
-            let candidate = entry
-                .appendingPathComponent("bin", isDirectory: true)
-                .appendingPathComponent("spaces-darwin-arm64")
-                .path
-            guard isExecutableRegularFile(atPath: candidate) else {
-                continue
-            }
-            if best == nil || version > best!.version {
-                best = (version, candidate)
-            }
-        }
-
-        guard let best else {
-            throw BridgeError(
-                code: .backendError,
-                message: "未在已安装目录中找到可执行的 Spaces 程序，请安装 Spaces 扩展或通过 --spaces-bin / PERSONA_SPACES_BIN 指定路径",
-                detail: Self.redactPaths(root.path)
-            )
-        }
-        return best.path
-    }
-
-    /// Resolves the default Spaces binary path with precedence:
-    /// 1) `PERSONA_SPACES_BIN` environment variable (when non-empty)
-    /// 2) Highest SemVer executable under `<realUserHome>/.persona/extensions/installed/spaces/<ver>/bin/spaces-darwin-arm64`
-    public static func resolveDefaultSpacesBinaryPath(
-        environment: [String: String] = ProcessInfo.processInfo.environment
-    ) throws -> String {
-        if let envBin = environment["PERSONA_SPACES_BIN"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !envBin.isEmpty {
-            return envBin
-        }
-        return try resolveDefaultSpacesBinaryPath(inInstalledSpacesRoot: defaultInstalledSpacesRootURL)
-    }
 
     private static func checkNotForbiddenPersonaPath(_ path: String) throws {
         let realHome = URL(fileURLWithPath: realUserHomeDirectory()).resolvingSymlinksInPath().path
@@ -420,11 +252,12 @@ public final class SpacesMCPClient {
             : try Self.validateIsolatedDataDirectory(dataDirectory)
         self.allowsWrites = allowingWrites
 
-        guard Self.isExecutableRegularFile(atPath: binaryPath) else {
+        let resolvedBinaryPath = Self.expandTildeAgainstRealHome(binaryPath)
+        guard Self.isExecutableRegularFile(atPath: resolvedBinaryPath) else {
             throw BridgeError(
                 code: .backendError,
                 message: "找不到可执行的 Spaces 程序",
-                detail: Self.redactPaths(binaryPath)
+                detail: Self.redactPaths(resolvedBinaryPath)
             )
         }
 
@@ -438,7 +271,7 @@ public final class SpacesMCPClient {
         self.sourceInstanceId = "isolated-" + String(sha256Hex(dataURL.resolvingSymlinksInPath().path).prefix(12))
 
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: binaryPath)
+        proc.executableURL = URL(fileURLWithPath: resolvedBinaryPath)
         proc.arguments = ["mcp", "--data", dataURL.path]
         proc.currentDirectoryURL = isolatedHome
         proc.environment = [
@@ -573,6 +406,7 @@ public final class SpacesMCPClient {
 
         var discovered: Set<String> = []
         var readOnlyStatus: [String: Bool] = [:]
+        var schemaParamKeys: Set<String> = []
         var queryParamKeys: Set<String> = []
         var entityWriteParamKeys: Set<String> = []
         for item in toolsArray {
@@ -582,15 +416,15 @@ public final class SpacesMCPClient {
                    let ro = ann["readOnlyHint"]?.boolValue {
                     readOnlyStatus[name] = ro
                 }
-                if name == "query",
-                   let inputSchema = obj["inputSchema"]?.objectValue,
+                if let inputSchema = obj["inputSchema"]?.objectValue,
                    let props = inputSchema["properties"]?.objectValue {
-                    queryParamKeys = Set(props.keys)
-                }
-                if name == "entity_write",
-                   let inputSchema = obj["inputSchema"]?.objectValue,
-                   let props = inputSchema["properties"]?.objectValue {
-                    entityWriteParamKeys = Set(props.keys)
+                    let keys = Set(props.keys)
+                    switch name {
+                    case "schema": schemaParamKeys = keys
+                    case "query": queryParamKeys = keys
+                    case "entity_write": entityWriteParamKeys = keys
+                    default: break
+                    }
                 }
             }
         }
@@ -622,6 +456,13 @@ public final class SpacesMCPClient {
                 message: "Spaces MCP 的 schema/query 工具未声明只读属性，拒绝继续"
             )
         }
+        let missingSchemaParams = Self.requiredSchemaParameters.subtracting(schemaParamKeys).sorted()
+        if !missingSchemaParams.isEmpty {
+            throw BridgeError(
+                code: .incompatibleVersion,
+                message: "Spaces MCP 的 schema 工具缺少必需参数（\(missingSchemaParams.joined(separator: ", "))），不兼容当前读桥"
+            )
+        }
         let missingQueryParams = Self.requiredQueryParameters.subtracting(queryParamKeys).sorted()
         if !missingQueryParams.isEmpty {
             throw BridgeError(
@@ -640,6 +481,13 @@ public final class SpacesMCPClient {
                 throw BridgeError(
                     code: .incompatibleVersion,
                     message: "Spaces MCP 的 entity_write 异常声明为只读工具，拒绝继续"
+                )
+            }
+            let missingWriteParams = Self.requiredEntityWriteParameters.subtracting(entityWriteParamKeys).sorted()
+            if !missingWriteParams.isEmpty {
+                throw BridgeError(
+                    code: .incompatibleVersion,
+                    message: "Spaces MCP 的 entity_write 工具缺少必需参数（\(missingWriteParams.joined(separator: ", "))），不兼容当前写回流程"
                 )
             }
         }

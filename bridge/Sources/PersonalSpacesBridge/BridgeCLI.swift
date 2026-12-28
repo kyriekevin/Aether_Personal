@@ -6,10 +6,6 @@ public enum OutputFormat: String {
 }
 
 public struct BridgeCLI {
-    public static var defaultSpacesBinaryPath: String {
-        (try? SpacesMCPClient.resolveDefaultSpacesBinaryPath()) ?? ""
-    }
-
     public static func run(arguments: [String]) -> Int32 {
         var format: OutputFormat = .text
 
@@ -184,7 +180,7 @@ public struct BridgeCLI {
 
         let spacesBin: String
         if let explicitSpacesBin {
-            spacesBin = explicitSpacesBin
+            spacesBin = SpacesMCPClient.expandTildeAgainstRealHome(explicitSpacesBin)
         } else {
             spacesBin = try SpacesMCPClient.resolveDefaultSpacesBinaryPath()
         }

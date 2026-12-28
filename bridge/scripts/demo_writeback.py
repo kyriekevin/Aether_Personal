@@ -204,8 +204,6 @@ def main() -> int:
 
     if not os.path.isfile(args.bridge_bin):
         raise SystemExit("Bridge binary not found: " + args.bridge_bin)
-    if not (os.path.isfile(args.spaces_bin) and os.access(args.spaces_bin, os.X_OK)):
-        raise SystemExit("Spaces binary not found or not executable: " + args.spaces_bin)
 
     evidence_dir = pathlib.Path(args.evidence_dir) if args.evidence_dir else None
     if evidence_dir:

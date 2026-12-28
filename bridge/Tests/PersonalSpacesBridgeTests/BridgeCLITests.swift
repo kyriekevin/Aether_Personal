@@ -4,7 +4,7 @@ import PersonalSpacesBridge
 import XCTest
 
 final class BridgeCLITests: XCTestCase {
-    private static let defaultSpacesBinary = BridgeCLI.defaultSpacesBinaryPath
+    private static let defaultSpacesBinary: String = (try? SpacesMCPClient.resolveDefaultSpacesBinaryPath()) ?? ""
 
     private struct MissingBridgeBinaryError: Error, CustomStringConvertible {
         let path: String
@@ -327,7 +327,7 @@ final class BridgeCLITests: XCTestCase {
                 res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "spaces", "version": "0.8.0"}}
             elif method == "tools/list":
                 res = {"tools": [
-                    {"name": "schema", "annotations": {"readOnlyHint": True}},
+                    {"name": "schema", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}}}},
                     {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}},
                 ]}
             elif method == "tools/call":
@@ -418,7 +418,7 @@ final class BridgeCLITests: XCTestCase {
                 res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "spaces", "version": "0.8.0"}}
             elif method == "tools/list":
                 res = {"tools": [
-                    {"name": "schema", "annotations": {"readOnlyHint": True}},
+                    {"name": "schema", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}}}},
                     {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}},
                 ]}
             elif method == "tools/call":
@@ -538,7 +538,7 @@ final class BridgeCLITests: XCTestCase {
                 res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "spaces", "version": "0.8.0"}}
             elif method == "tools/list":
                 res = {"tools": [
-                    {"name": "schema", "annotations": {"readOnlyHint": True}},
+                    {"name": "schema", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}}}},
                     {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}},
                 ]}
             elif method == "tools/call":
@@ -1100,7 +1100,7 @@ final class BridgeCLITests: XCTestCase {
                 res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "spaces", "version": "0.8.0"}}
             elif method == "tools/list":
                 res = {"tools": [
-                    {"name": "schema", "annotations": {"readOnlyHint": True}},
+                    {"name": "schema", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}}}},
                     {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}},
                 ]}
             elif method == "tools/call":
@@ -1155,6 +1155,7 @@ final class BridgeCLITests: XCTestCase {
             name: String,
             version: String,
             queryProps: String,
+            schemaProps: String = #"{"space": {}}"#,
             serverName: String = "\"spaces\"",
             extraTools: String = ""
         ) throws -> URL {
@@ -1172,7 +1173,7 @@ final class BridgeCLITests: XCTestCase {
                     res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": \(serverName), "version": \(version)}}
                 elif method == "tools/list":
                     res = {"tools": [
-                        {"name": "schema", "annotations": {"readOnlyHint": True}},
+                        {"name": "schema", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": \(schemaProps)}},
                         {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": \(queryProps)}}\(extraToolSuffix)
                     ]}
                 elif method == "tools/call":
@@ -1207,7 +1208,7 @@ final class BridgeCLITests: XCTestCase {
             XCTAssertEqual(res.exitCode, 0, "Compatible Spaces version \(validVersion) must succeed, got \(res.exitCode): \(res.stdout)")
         }
 
-        // 4b. Empty, malformed, pre-0.8, and breaking major versions must be rejected (exit 15)
+        // 4b. Empty, malformed, prerelease, pre-0.8, and breaking major versions must be rejected (exit 15)
         let rejectedVersions: [(label: String, literal: String)] = [
             ("empty", "\"\""),
             ("alpha", "\"abc\""),
@@ -1215,6 +1216,8 @@ final class BridgeCLITests: XCTestCase {
             ("four-part", "\"0.13.0.1\""),
             ("v-prefix", "\"v0.13.0\""),
             ("trailing-dash", "\"0.13.0-\""),
+            ("prerelease-08", "\"0.8.0-alpha.1\""),
+            ("prerelease-013", "\"0.13.0-01\""),
             ("pre-08-zero", "\"0.7.0\""),
             ("pre-08-nine", "\"0.7.9\""),
             ("major-1", "\"1.0.0\""),
@@ -1247,7 +1250,21 @@ final class BridgeCLITests: XCTestCase {
         XCTAssertTrue(resMissingProps.stdout.contains("offset"))
         XCTAssertTrue(resMissingProps.stdout.contains("sort"))
 
-        // 4d. 0.13.0 with wrong serverInfo.name must be rejected (exit 15)
+        // 4d. 0.13.0 schema tool missing required space property must be rejected (exit 15)
+        let missingSchemaSpaceStub = try makeHandshakeStub(
+            name: "stub-missing-schema-space-013",
+            version: "\"0.13.0\"",
+            queryProps: fullProps,
+            schemaProps: #"{}"#
+        )
+        let resMissingSchemaSpace = try runBridge(
+            args: ["categories", "--data", dataDir.path, "--spaces-bin", missingSchemaSpaceStub.path, "--allow", "s1:expense", "--format", "json"],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(resMissingSchemaSpace.exitCode, 15, "0.13.0 schema tool missing space param must fail with incompatible_version (15), got \(resMissingSchemaSpace.exitCode): \(resMissingSchemaSpace.stdout)")
+        XCTAssertTrue(resMissingSchemaSpace.stdout.contains("space"))
+
+        // 4e. 0.13.0 with wrong serverInfo.name must be rejected (exit 15)
         let wrongNameStub = try makeHandshakeStub(
             name: "stub-wrong-name",
             version: "\"0.13.0\"",
@@ -1260,7 +1277,7 @@ final class BridgeCLITests: XCTestCase {
         )
         XCTAssertEqual(resWrongName.exitCode, 15, "Wrong serverInfo.name must fail with incompatible_version (15)")
 
-        // 4e. 0.13.0 write-confirm when entity_write is declared readOnlyHint=True must be rejected (exit 15)
+        // 4f. 0.13.0 write-confirm when entity_write is declared readOnlyHint=True must be rejected (exit 15)
         let writeDataDir = try makeTempDir(prefix: "fix4-write-data")
         _ = try writeFixture(["format": 1, "seq": 1, "spaces": []], to: writeDataDir)
         let dummyProposal = homeDir.appendingPathComponent("dummy-proposal.json")
@@ -1285,6 +1302,36 @@ final class BridgeCLITests: XCTestCase {
             isolatedHome: homeDir
         )
         XCTAssertEqual(resROWrite.exitCode, 15, "0.13.0 entity_write with readOnlyHint=true must fail with incompatible_version (15), got \(resROWrite.exitCode): \(resROWrite.stdout)")
+
+        // 4g. 0.13.0 write-confirm when entity_write is missing any of space/id/values must be rejected (exit 15)
+        let incompleteWriteCases: [(label: String, missingKey: String, props: String)] = [
+            ("missing-space", "space", #"{"id": {}, "values": {}}"#),
+            ("missing-id", "id", #"{"space": {}, "values": {}}"#),
+            ("missing-values", "values", #"{"space": {}, "id": {}}"#),
+        ]
+        for item in incompleteWriteCases {
+            let stub = try makeHandshakeStub(
+                name: "stub-write-\(item.label)",
+                version: "\"0.13.0\"",
+                queryProps: fullProps,
+                extraTools: "{\"name\": \"entity_write\", \"annotations\": {\"readOnlyHint\": False}, \"inputSchema\": {\"type\": \"object\", \"properties\": \(item.props)}}"
+            )
+            let res = try runBridge(
+                args: [
+                    "write-confirm",
+                    "--data", writeDataDir.path,
+                    "--spaces-bin", stub.path,
+                    "--proposal", dummyProposal.path,
+                    "--allow", "s1:expense",
+                    "--confirm",
+                    "--exclusive-test-copy",
+                    "--format", "json"
+                ],
+                isolatedHome: homeDir
+            )
+            XCTAssertEqual(res.exitCode, 15, "entity_write \(item.label) must fail with incompatible_version (15), got \(res.exitCode): \(res.stdout)")
+            XCTAssertTrue(res.stdout.contains(item.missingKey), "Error output should mention missing entity_write param \(item.missingKey)")
+        }
     }
 
     func testFix5_errorClassification_fetchEntityByIdCases_andHeavyStderrDrain() throws {
@@ -1310,7 +1357,7 @@ final class BridgeCLITests: XCTestCase {
                 res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "spaces", "version": "0.8.0"}}
             elif method == "tools/list":
                 res = {"tools": [
-                    {"name": "schema", "annotations": {"readOnlyHint": True}},
+                    {"name": "schema", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}}}},
                     {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}},
                 ]}
             elif method == "tools/call":
@@ -1480,6 +1527,41 @@ final class BridgeCLITests: XCTestCase {
         XCTAssertTrue(badClock.stdout.contains("invalid_arguments"))
     }
 
+    private func makeCategoryStub(
+        in dir: URL,
+        name: String,
+        version: String = "0.13.0",
+        spaceName: String,
+        categoryName: String,
+        count: Int
+    ) throws -> URL {
+        let script = """
+        #!/usr/bin/python3
+        import json, sys
+        for line in sys.stdin:
+            line = line.strip()
+            if not line: continue
+            msg = json.loads(line)
+            if "id" not in msg: continue
+            mid, method = msg["id"], msg["method"]
+            if method == "initialize":
+                res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "spaces", "version": "\(version)"}}
+            elif method == "tools/list":
+                res = {"tools": [
+                    {"name": "schema", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}}}},
+                    {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}}
+                ]}
+            elif method == "tools/call":
+                sc = {"id": "s1", "name": "\(spaceName)", "types": [{"key": "expense", "name": "\(categoryName)", "count": \(count), "props": [], "flow": [{"name": "a", "phase": "todo"}, {"name": "b", "phase": "done"}]}]}
+                res = {"isError": False, "content": [{"type": "text", "text": json.dumps(sc)}], "structuredContent": sc}
+            else:
+                res = {}
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
+            sys.stdout.flush()
+        """
+        return try makeExecutableScript(in: dir, name: name, body: script)
+    }
+
     // MARK: - Spaces 0.13.0 Auto-Discovery & Precedence Tests
 
     func testCompat013_cliAutoDiscoversInstalledSpacesAndHonorsPrecedence() throws {
@@ -1530,30 +1612,13 @@ final class BridgeCLITests: XCTestCase {
         XCTAssertEqual(sha256Hex(try Data(contentsOf: fileURL)), beforeHash)
 
         // 2. PERSONA_SPACES_BIN overrides auto-discovery
-        let envStub = try makeExecutableScript(in: binDir, name: "env-stub", body: """
-        #!/usr/bin/python3
-        import json, sys
-        for line in sys.stdin:
-            line = line.strip()
-            if not line: continue
-            msg = json.loads(line)
-            if "id" not in msg: continue
-            mid, method = msg["id"], msg["method"]
-            if method == "initialize":
-                res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "spaces", "version": "0.13.0"}}
-            elif method == "tools/list":
-                res = {"tools": [
-                    {"name": "schema", "annotations": {"readOnlyHint": True}},
-                    {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}}
-                ]}
-            elif method == "tools/call":
-                sc = {"id": "s1", "name": "FromEnvBin", "types": [{"key": "expense", "name": "环境指定分类", "count": 7, "props": [], "flow": [{"name": "a", "phase": "todo"}, {"name": "b", "phase": "done"}]}]}
-                res = {"isError": False, "content": [{"type": "text", "text": json.dumps(sc)}], "structuredContent": sc}
-            else:
-                res = {}
-            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
-            sys.stdout.flush()
-        """)
+        let envStub = try makeCategoryStub(
+            in: binDir,
+            name: "env-stub",
+            spaceName: "FromEnvBin",
+            categoryName: "环境指定分类",
+            count: 7
+        )
         let envRes = try runBridge(
             args: [
                 "categories",
@@ -1568,30 +1633,13 @@ final class BridgeCLITests: XCTestCase {
         XCTAssertTrue(envRes.stdout.contains("环境指定分类"), "Expected PERSONA_SPACES_BIN stub output")
 
         // 3. Explicit --spaces-bin overrides PERSONA_SPACES_BIN
-        let cliStub = try makeExecutableScript(in: binDir, name: "cli-stub", body: """
-        #!/usr/bin/python3
-        import json, sys
-        for line in sys.stdin:
-            line = line.strip()
-            if not line: continue
-            msg = json.loads(line)
-            if "id" not in msg: continue
-            mid, method = msg["id"], msg["method"]
-            if method == "initialize":
-                res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "spaces", "version": "0.13.0"}}
-            elif method == "tools/list":
-                res = {"tools": [
-                    {"name": "schema", "annotations": {"readOnlyHint": True}},
-                    {"name": "query", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"space": {}, "type": {}, "id": {}, "limit": {}, "offset": {}, "sort": {}}}}
-                ]}
-            elif method == "tools/call":
-                sc = {"id": "s1", "name": "FromCliBin", "types": [{"key": "expense", "name": "命令行指定分类", "count": 9, "props": [], "flow": [{"name": "a", "phase": "todo"}, {"name": "b", "phase": "done"}]}]}
-                res = {"isError": False, "content": [{"type": "text", "text": json.dumps(sc)}], "structuredContent": sc}
-            else:
-                res = {}
-            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
-            sys.stdout.flush()
-        """)
+        let cliStub = try makeCategoryStub(
+            in: binDir,
+            name: "cli-stub",
+            spaceName: "FromCliBin",
+            categoryName: "命令行指定分类",
+            count: 9
+        )
         let cliRes = try runBridge(
             args: [
                 "categories",
@@ -1605,6 +1653,31 @@ final class BridgeCLITests: XCTestCase {
         )
         XCTAssertEqual(cliRes.exitCode, 0, "Explicit --spaces-bin override failed: \(cliRes.stdout)")
         XCTAssertTrue(cliRes.stdout.contains("命令行指定分类"), "Expected --spaces-bin to override PERSONA_SPACES_BIN")
+
+        // 4. Leading `~` in --spaces-bin expands against realUserHomeDirectory(), NOT isolated $HOME
+        let homeBin = homeDir.appendingPathComponent("tilde-isolated-only-stub")
+        _ = try makeCategoryStub(
+            in: homeDir,
+            name: "tilde-isolated-only-stub",
+            spaceName: "ShouldNotBeUsed",
+            categoryName: "不应命中隔离HOME",
+            count: 1
+        )
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: homeBin.path))
+        let tildeRes = try runBridge(
+            args: [
+                "categories",
+                "--data", dataDir.path,
+                "--spaces-bin", "~/tilde-isolated-only-stub",
+                "--allow", "s1:expense",
+                "--format", "json"
+            ],
+            isolatedHome: homeDir
+        )
+        XCTAssertEqual(tildeRes.exitCode, 17, "Leading ~ must resolve against real OS home (where file does not exist), not isolated $HOME; got \(tildeRes.exitCode): \(tildeRes.stdout)")
+        let tildeJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(tildeRes.stdout.utf8)) as? [String: Any])
+        let tildeDetail = try XCTUnwrap((tildeJSON["error"] as? [String: Any])?["detail"] as? String)
+        XCTAssertEqual(tildeDetail, "<HOME>/tilde-isolated-only-stub", "Expected redacted real-home path in error detail: \(tildeRes.stdout)")
     }
 
     func testCompat013_autoDiscoverySelectsHighestSemVerAndIgnoresInvalidOrEmpty() throws {
@@ -1646,9 +1719,13 @@ final class BridgeCLITests: XCTestCase {
         _ = try createCandidate(dirName: "0.8.0", executable: true)
         _ = try createCandidate(dirName: "0.10.0", executable: true)
         let expected013 = try createCandidate(dirName: "0.13.0", executable: true)
-        // Higher-looking invalid/non-executable entries must all be ignored:
+        // Higher-looking invalid/non-executable/non-regular entries must all be ignored:
         _ = try createCandidate(dirName: "0.14.0", executable: false)
         _ = try createCandidate(dirName: "0.15.0", binaryAsDirectory: true)
+        let fifoBinDir = root.appendingPathComponent("0.16.0/bin", isDirectory: true)
+        try fm.createDirectory(at: fifoBinDir, withIntermediateDirectories: true)
+        let fifoPath = fifoBinDir.appendingPathComponent("spaces-darwin-arm64").path
+        XCTAssertEqual(mkfifo(fifoPath, 0o755), 0, "mkfifo should succeed for non-regular file test")
         _ = try createCandidate(dirName: "latest", executable: true)
         _ = try createCandidate(dirName: "v9.9.9", executable: true)
         _ = try createCandidate(dirName: "0.99", executable: true)
@@ -1661,13 +1738,21 @@ final class BridgeCLITests: XCTestCase {
         XCTAssertEqual(
             URL(fileURLWithPath: resolved).resolvingSymlinksInPath().path,
             expected013.resolvingSymlinksInPath().path,
-            "Auto-discovery must select highest valid executable SemVer 0.13.0"
+            "Auto-discovery must select highest valid executable regular SemVer 0.13.0 (ignoring FIFO 0.16.0)"
         )
 
-        // Precedence with environment dictionary: PERSONA_SPACES_BIN wins over auto-discovery
+        // Precedence with environment dictionary: PERSONA_SPACES_BIN wins and expands ~ against realUserHomeDirectory
         let fromEnv = try SpacesMCPClient.resolveDefaultSpacesBinaryPath(environment: [
             "PERSONA_SPACES_BIN": "/custom/spaces-bin"
         ])
         XCTAssertEqual(fromEnv, "/custom/spaces-bin")
+
+        let fromTildeEnv = try SpacesMCPClient.resolveDefaultSpacesBinaryPath(environment: [
+            "HOME": root.path,
+            "PERSONA_SPACES_BIN": "~/custom/spaces-bin"
+        ])
+        let realHome = SpacesMCPClient.realUserHomeDirectory()
+        let expectedTildePath = (realHome.hasSuffix("/") ? String(realHome.dropLast()) : realHome) + "/custom/spaces-bin"
+        XCTAssertEqual(fromTildeEnv, expectedTildePath)
     }
 }

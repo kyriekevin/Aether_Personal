@@ -17,7 +17,6 @@ import hashlib
 import json
 import os
 import pathlib
-import pwd
 import re
 import secrets
 import shutil
@@ -30,59 +29,12 @@ import urllib.error
 import urllib.request
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR.parent.parent / "bridge" / "scripts"))
+from spaces_discovery import real_user_home, resolve_spaces_bin
 
 
 def sha256_file(path: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def real_user_home() -> pathlib.Path:
-    try:
-        pw_dir = pwd.getpwuid(os.getuid()).pw_dir
-        if pw_dir:
-            return pathlib.Path(pw_dir)
-    except KeyError:
-        pass
-    return pathlib.Path.home()
-
-
-def parse_semver(name: str):
-    parts = name.split(".")
-    if len(parts) != 3:
-        return None
-    nums = []
-    for part in parts:
-        if not part or not part.isascii() or not part.isdigit():
-            return None
-        if len(part) > 1 and part[0] == "0":
-            return None
-        nums.append(int(part))
-    return (nums[0], nums[1], nums[2])
-
-
-def resolve_spaces_bin(explicit=None) -> str:
-    if explicit is not None and str(explicit).strip():
-        return str(pathlib.Path(str(explicit).strip()).expanduser().resolve())
-    env_bin = os.environ.get("PERSONA_SPACES_BIN", "").strip()
-    if env_bin:
-        return str(pathlib.Path(env_bin).expanduser().resolve())
-    root = real_user_home() / ".persona" / "extensions" / "installed" / "spaces"
-    if not root.is_dir():
-        raise FileNotFoundError(f"Installed Spaces directory not found: {root}")
-    best = None
-    for entry in root.iterdir():
-        if not entry.is_dir():
-            continue
-        ver = parse_semver(entry.name)
-        if ver is None:
-            continue
-        candidate = entry / "bin" / "spaces-darwin-arm64"
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            if best is None or ver > best[0]:
-                best = (ver, str(candidate.resolve()))
-    if best is None:
-        raise FileNotFoundError(f"No executable installed Spaces binary found under {root}")
-    return best[1]
 
 
 def free_port() -> int:
@@ -1042,9 +994,7 @@ def main():
         args.spaces_bin = resolve_spaces_bin(args.spaces_bin)
     except FileNotFoundError as exc:
         raise SystemExit(str(exc))
-    if not (os.path.isfile(args.spaces_bin) and os.access(args.spaces_bin, os.X_OK)):
-        raise SystemExit(f"Spaces binary not found or not executable: {args.spaces_bin}")
-    for field in ("extension_dir", "bridge_bin", "spaces_bin", "personad_bin", "chrome_bin",
+    for field in ("extension_dir", "bridge_bin", "personad_bin", "chrome_bin",
                   "pg_bin", "node_bin", "evidence_dir"):
         value = getattr(args, field, None)
         if value:

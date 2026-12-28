@@ -109,8 +109,6 @@ def main() -> int:
 
     if not os.path.isfile(args.bridge_bin):
         raise SystemExit(f"Release bridge binary not found: {args.bridge_bin}")
-    if not (os.path.isfile(args.spaces_bin) and os.access(args.spaces_bin, os.X_OK)):
-        raise SystemExit(f"Spaces binary not found or not executable: {args.spaces_bin}")
 
     fixture = {
         "format": 1,

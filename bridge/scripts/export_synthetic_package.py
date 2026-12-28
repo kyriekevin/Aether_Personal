@@ -358,8 +358,6 @@ def main() -> int:
         raise SystemExit(str(exc))
     if not os.path.isfile(args.bridge_bin):
         raise SystemExit(f"Bridge binary not found: {args.bridge_bin}")
-    if not (os.path.isfile(args.spaces_bin) and os.access(args.spaces_bin, os.X_OK)):
-        raise SystemExit(f"Spaces binary not found or not executable: {args.spaces_bin}")
 
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
