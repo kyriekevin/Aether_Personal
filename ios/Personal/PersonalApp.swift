@@ -23,6 +23,7 @@ struct PersonalApp: App {
     @State private var noteParseViewModel: NoteParseViewModel
     @State private var matterViewModel: MatterViewModel
     @State private var spendViewModel: SpendViewModel
+    @State private var experimentViewModel: ExperimentViewModel
     @State private var screenshotViewModel: ScreenshotViewModel
     @State private var placesViewModel: PlacesViewModel
     @State private var privacyViewModel: PrivacyViewModel
@@ -83,6 +84,9 @@ struct PersonalApp: App {
         if args.contains("--personal-seed-today-demo"), let store = try? makeStore() {
             Self.seedTodayDemoArchive(store: store, now: clock.now(), timeZone: clock.currentTimeZone())
         }
+        if args.contains("--personal-seed-experiment-demo"), let store = try? makeStore() {
+            Self.seedExperimentDemoArchive(store: store, timeZone: clock.currentTimeZone())
+        }
         #endif
         let vm = TimelineViewModel(storeFactory: makeStore, clock: clock)
         vm.loadEntries()
@@ -135,6 +139,12 @@ struct PersonalApp: App {
         let spendVM = SpendViewModel(storeFactory: makeStore)
         spendVM.reload()
 
+        let experimentVM = ExperimentViewModel(
+            storeFactory: makeStore,
+            clock: clock
+        )
+        experimentVM.reload()
+
         let screenshotVM = ScreenshotViewModel(
             timelineViewModel: vm,
             storeFactory: makeStore
@@ -164,6 +174,7 @@ struct PersonalApp: App {
                     _ = spacesVM.loadSources()
                     photoReviewVM.resetAfterPrivacyWipe()
                     _ = spendVM.reload()
+                    experimentVM.resetAfterPrivacyWipe()
                     _ = todayVM.reload()
                 case .ownPersonalData:
                     noteParseVM.clearAllInMemoryState()
@@ -175,6 +186,7 @@ struct PersonalApp: App {
                     _ = quickCoffeeVM.loadLogs()
                     _ = matterVM.loadMatters()
                     _ = spendVM.reload()
+                    experimentVM.resetAfterPrivacyWipe()
                     screenshotVM.resetSession()
                     _ = screenshotVM.loadExtractions()
                     _ = placesVM.loadPlaces()
@@ -189,6 +201,7 @@ struct PersonalApp: App {
                     _ = quickCoffeeVM.loadLogs()
                     _ = matterVM.loadMatters()
                     _ = spendVM.reload()
+                    experimentVM.resetAfterPrivacyWipe()
                     screenshotVM.resetSession()
                     _ = screenshotVM.loadExtractions()
                     _ = placesVM.loadPlaces()
@@ -207,6 +220,7 @@ struct PersonalApp: App {
         _noteParseViewModel = State(initialValue: noteParseVM)
         _matterViewModel = State(initialValue: matterVM)
         _spendViewModel = State(initialValue: spendVM)
+        _experimentViewModel = State(initialValue: experimentVM)
         _screenshotViewModel = State(initialValue: screenshotVM)
         _placesViewModel = State(initialValue: placesVM)
         _privacyViewModel = State(initialValue: privacyVM)
@@ -235,6 +249,8 @@ struct PersonalApp: App {
                 matterViewModel.loadMatters()
                 // Refresh read-only spend reconciliation view on foreground.
                 spendViewModel.reload()
+                // Refresh late-coffee vs next-day sleep experiment comparison on foreground.
+                experimentViewModel.reload()
                 // Refresh persisted local screenshot extractions on foreground.
                 screenshotViewModel.loadExtractions()
                 // Refresh persisted local places & visit statistics on foreground.
@@ -267,6 +283,7 @@ struct PersonalApp: App {
             noteParseViewModel: noteParseViewModel,
             matterViewModel: matterViewModel,
             spendViewModel: spendViewModel,
+            experimentViewModel: experimentViewModel,
             screenshotViewModel: screenshotViewModel,
             placesViewModel: placesViewModel,
             privacyViewModel: privacyViewModel,
@@ -285,6 +302,7 @@ struct PersonalApp: App {
             noteParseViewModel: noteParseViewModel,
             matterViewModel: matterViewModel,
             spendViewModel: spendViewModel,
+            experimentViewModel: experimentViewModel,
             screenshotViewModel: screenshotViewModel,
             placesViewModel: placesViewModel,
             privacyViewModel: privacyViewModel,
@@ -444,6 +462,68 @@ struct PersonalApp: App {
         ).entry {
             _ = try? store.setEntryReviewMetadata(entryId: hidden.id, visibility: .privateOnly, curation: .hidden)
         }
+    }
+
+    /// Deterministic synthetic seed strictly for DEBUG PA-17 UI automation & AC4 simulator demos.
+    /// Uses ONLY public `SQLiteTimelineStore` APIs to create 6 paired days (6/7/8 h vs 7/8/9 h ->
+    /// means 7.0 h vs 8.0 h, diff -1.0 h), a deduplicated same-cup pair, and excluded days
+    /// (cancelled, estimated, missing time, unknown TZ, missing next-day sleep, early coffee).
+    private static func seedExperimentDemoArchive(store: SQLiteTimelineStore, timeZone: TimeZone) {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        func localTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int) -> Date {
+            var comps = DateComponents()
+            comps.calendar = cal
+            comps.timeZone = timeZone
+            comps.year = year
+            comps.month = month
+            comps.day = day
+            comps.hour = hour
+            comps.minute = minute
+            return comps.date ?? Date()
+        }
+
+        // Dec 17 15:00 local PA-05 coffee note (1 cup) -> wake Dec 18 = 6.0 h
+        if let cap17 = try? store.saveCapture(
+            rawText: "下午三点开会前喝了一杯冰美式",
+            requestId: "pa17-demo-note-17",
+            occurrence: .instant(localTime(2026, 12, 17, 15, 0))
+        ),
+           let added17 = try? store.addLocalResults(
+            entryId: cap17.entry.id,
+            drafts: [LocalResultDraft(kind: .coffee(cups: 1))],
+            requestId: "pa17-demo-res-17"
+           ),
+           let first17 = added17.results.first {
+            _ = try? store.confirmLocalResults(
+                entryId: cap17.entry.id,
+                items: [LocalResultGuard(first17)],
+                requestId: "pa17-demo-cfm-17"
+            )
+        }
+
+        // Dec 14 local date-only coffee note (missing specific time -> excluded)
+        if let cap14 = try? store.saveCapture(
+            rawText: "那天喝了一杯拿铁但没记几点",
+            requestId: "pa17-demo-note-14",
+            occurrence: .dateOnly(EventCalendarDay(year: 2026, month: 12, day: 14))
+        ),
+           let added14 = try? store.addLocalResults(
+            entryId: cap14.entry.id,
+            drafts: [LocalResultDraft(kind: .coffee(cups: 1))],
+            requestId: "pa17-demo-res-14"
+           ),
+           let first14 = added14.results.first {
+            _ = try? store.confirmLocalResults(
+                entryId: cap14.entry.id,
+                items: [LocalResultGuard(first14)],
+                requestId: "pa17-demo-cfm-14"
+            )
+        }
+
+        // Explicit local coffee-free days: Dec 20 (7h) & Dec 22 (9h); Dec 21 (8h) comes from imported diet!
+        _ = try? store.setExperimentCaffeineFreeDay(EventCalendarDay(year: 2026, month: 12, day: 20), note: "全天温水无咖啡")
+        _ = try? store.setExperimentCaffeineFreeDay(EventCalendarDay(year: 2026, month: 12, day: 22), note: "休息日明确无咖啡")
     }
     #endif
 }

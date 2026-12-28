@@ -26,6 +26,8 @@ struct TimelineScreen: View {
     let matterViewModel: MatterViewModel?
     // Optional only so pre-PA-10 harnesses/tests can mount the timeline without spend reconciliation.
     let spendViewModel: SpendViewModel?
+    // Optional only so pre-PA-17 harnesses/tests can mount the timeline without late-coffee vs sleep comparison.
+    let experimentViewModel: ExperimentViewModel?
     // Optional only so pre-PA-13 harnesses/tests can mount the timeline without screenshot extraction.
     let screenshotViewModel: ScreenshotViewModel?
     // Optional only so pre-PA-14 harnesses/tests can mount the timeline without places list.
@@ -55,6 +57,7 @@ struct TimelineScreen: View {
         noteParseViewModel: NoteParseViewModel? = nil,
         matterViewModel: MatterViewModel? = nil,
         spendViewModel: SpendViewModel? = nil,
+        experimentViewModel: ExperimentViewModel? = nil,
         screenshotViewModel: ScreenshotViewModel? = nil,
         placesViewModel: PlacesViewModel? = nil,
         privacyViewModel: PrivacyViewModel? = nil,
@@ -71,6 +74,7 @@ struct TimelineScreen: View {
         self.noteParseViewModel = noteParseViewModel
         self.matterViewModel = matterViewModel
         self.spendViewModel = spendViewModel
+        self.experimentViewModel = experimentViewModel
         self.screenshotViewModel = screenshotViewModel
         self.placesViewModel = placesViewModel
         self.privacyViewModel = privacyViewModel
@@ -89,6 +93,7 @@ struct TimelineScreen: View {
         noteParseViewModel: NoteParseViewModel? = nil,
         matterViewModel: MatterViewModel? = nil,
         spendViewModel: SpendViewModel? = nil,
+        experimentViewModel: ExperimentViewModel? = nil,
         screenshotViewModel: ScreenshotViewModel? = nil,
         placesViewModel: PlacesViewModel? = nil,
         privacyViewModel: PrivacyViewModel? = nil,
@@ -103,6 +108,7 @@ struct TimelineScreen: View {
         self.noteParseViewModel = noteParseViewModel
         self.matterViewModel = matterViewModel
         self.spendViewModel = spendViewModel
+        self.experimentViewModel = experimentViewModel
         self.screenshotViewModel = screenshotViewModel
         self.placesViewModel = placesViewModel
         self.privacyViewModel = privacyViewModel
@@ -223,8 +229,10 @@ struct TimelineScreen: View {
                                 viewModel: spacesViewModel,
                                 matterViewModel: matterViewModel,
                                 spendViewModel: spendViewModel,
+                                experimentViewModel: experimentViewModel,
                                 timelineViewModel: viewModel,
-                                noteParseViewModel: noteParseViewModel
+                                noteParseViewModel: noteParseViewModel,
+                                stageReviewViewModel: stageReviewViewModel
                             )
                         } label: {
                             Label("空间", systemImage: "square.stack.3d.up")

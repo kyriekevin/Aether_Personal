@@ -362,7 +362,7 @@ extension SQLiteTimelineStore: SpendStore {
 
     /// Fast, zero-throw JSON object decoder for `[String: PackageValue]`, avoiding `JSONDecoder`'s
     /// repeated `try?` single-value-container probes when loading thousands of expense rows.
-    private static func fastDecodePackageValues(_ data: Data) -> [String: PackageValue]? {
+    static func fastDecodePackageValues(_ data: Data) -> [String: PackageValue]? {
         guard let raw = try? JSONSerialization.jsonObject(with: data, options: []),
               let dict = raw as? [String: Any] else {
             return nil

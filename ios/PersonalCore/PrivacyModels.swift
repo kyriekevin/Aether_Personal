@@ -843,6 +843,68 @@ public struct ExportedTodayPreferences: Codable, Sendable, Equatable {
     }
 }
 
+public struct ExportedExperimentCaffeineFreeDay: Codable, Sendable, Equatable {
+    public let day: String
+    public let note: String
+    public let createdAtMs: Int64
+    public let updatedAtMs: Int64
+
+    public init(day: String, note: String, createdAtMs: Int64, updatedAtMs: Int64) {
+        self.day = day
+        self.note = note
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+public struct ExportedExperimentCoffeeLinkMetadata: Codable, Sendable, Equatable {
+    public let id: String
+    public let localKind: String
+    public let localId: String
+    public let sourceId: String?
+    public let sourceEntryId: String?
+    public let state: String
+    public let revision: Int
+    public let updatedAtMs: Int64
+
+    public init(
+        id: String,
+        localKind: String,
+        localId: String,
+        sourceId: String?,
+        sourceEntryId: String?,
+        state: String,
+        revision: Int,
+        updatedAtMs: Int64
+    ) {
+        self.id = id
+        self.localKind = localKind
+        self.localId = localId
+        self.sourceId = sourceId
+        self.sourceEntryId = sourceEntryId
+        self.state = state
+        self.revision = revision
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+public struct ExportedExperimentPreferences: Codable, Sendable, Equatable {
+    public let caffeineFreeDays: [ExportedExperimentCaffeineFreeDay]
+    public let coffeeEvidenceLinks: [ExportedExperimentCoffeeLinkMetadata]
+
+    public init(
+        caffeineFreeDays: [ExportedExperimentCaffeineFreeDay] = [],
+        coffeeEvidenceLinks: [ExportedExperimentCoffeeLinkMetadata] = []
+    ) {
+        self.caffeineFreeDays = caffeineFreeDays
+        self.coffeeEvidenceLinks = coffeeEvidenceLinks
+    }
+
+    public var recordCount: Int {
+        caffeineFreeDays.count + coffeeEvidenceLinks.count
+    }
+}
+
 public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
 
@@ -863,6 +925,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public let photoReviewOverrides: ExportedPhotoReviewOverrides
     public let entryReviewMetadata: [ExportedEntryReviewMetadata]
     public let todayPreferences: ExportedTodayPreferences
+    public let experimentPreferences: ExportedExperimentPreferences
 
     public init(
         schemaVersion: Int = PersonalArchiveExport.currentSchemaVersion,
@@ -885,7 +948,8 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         places: [ExportedPlace],
         photoReviewOverrides: ExportedPhotoReviewOverrides,
         entryReviewMetadata: [ExportedEntryReviewMetadata] = [],
-        todayPreferences: ExportedTodayPreferences = ExportedTodayPreferences()
+        todayPreferences: ExportedTodayPreferences = ExportedTodayPreferences(),
+        experimentPreferences: ExportedExperimentPreferences = ExportedExperimentPreferences()
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
@@ -904,6 +968,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         self.photoReviewOverrides = photoReviewOverrides
         self.entryReviewMetadata = entryReviewMetadata
         self.todayPreferences = todayPreferences
+        self.experimentPreferences = experimentPreferences
     }
 
     public var totalOwnRecordCount: Int {
@@ -919,6 +984,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
             + photoReviewOverrides.userReplacedRecommendations.count
             + entryReviewMetadata.count
             + todayPreferences.recordCount
+            + experimentPreferences.recordCount
     }
 }
 

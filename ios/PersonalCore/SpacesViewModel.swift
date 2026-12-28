@@ -197,6 +197,16 @@ public final class SpacesViewModel {
         navigationTarget = SpaceNavigationTarget(id: id)
     }
 
+    /// Read-only audit lookup used by drill-down sheets without mutating `SpacesScreen`'s navigation stack.
+    public func sourceAuditDetails(sourceId: String) -> (source: ImportedSpaceSource, entries: [StoredSpaceEntry])? {
+        guard let activeStore = ensureStore() else { return nil }
+        guard let source = sources.first(where: { $0.id == sourceId }) ?? (try? activeStore.fetchSource(id: sourceId)) else {
+            return nil
+        }
+        let entries = (try? activeStore.fetchEntries(sourceId: sourceId)) ?? []
+        return (source, entries)
+    }
+
     public func revokeSource(id: String) {
         guard let activeStore = ensureStore() else { return }
         do {
