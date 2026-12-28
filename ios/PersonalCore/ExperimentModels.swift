@@ -415,21 +415,15 @@ public struct ExperimentGroupSummary: Sendable, Equatable {
     public let group: ExperimentGroupKind
     public let pairedDays: [ExperimentPairedDay]
     public let meanSleepHours: Double?
-    public let minSleepHours: Double?
-    public let maxSleepHours: Double?
 
     public init(
         group: ExperimentGroupKind,
         pairedDays: [ExperimentPairedDay],
-        meanSleepHours: Double?,
-        minSleepHours: Double?,
-        maxSleepHours: Double?
+        meanSleepHours: Double?
     ) {
         self.group = group
         self.pairedDays = pairedDays
         self.meanSleepHours = meanSleepHours
-        self.minSleepHours = minSleepHours
-        self.maxSleepHours = maxSleepHours
     }
 
     public var dayCount: Int { pairedDays.count }
@@ -534,16 +528,12 @@ public struct ExperimentComparisonSnapshot: Sendable, Equatable {
             lateCoffeeGroup: ExperimentGroupSummary(
                 group: .lateCoffee,
                 pairedDays: [],
-                meanSleepHours: nil,
-                minSleepHours: nil,
-                maxSleepHours: nil
+                meanSleepHours: nil
             ),
             explicitNoCoffeeGroup: ExperimentGroupSummary(
                 group: .explicitNoCoffee,
                 pairedDays: [],
-                meanSleepHours: nil,
-                minSleepHours: nil,
-                maxSleepHours: nil
+                meanSleepHours: nil
             ),
             sleepDifferenceHours: nil,
             excludedDays: [],
@@ -588,5 +578,4 @@ public protocol ExperimentStore: TimelineStore, SpaceStore, QuickCoffeeStore {
         sourceId: String,
         sourceEntryId: String
     ) throws -> ExperimentCoffeeEvidenceLink
-    func detachExperimentCoffeeEvidence(id: UUID) throws -> ExperimentCoffeeEvidenceLink
 }

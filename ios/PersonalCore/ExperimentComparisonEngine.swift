@@ -8,7 +8,8 @@ import Foundation
 /// - Missing next-day sleep is NEVER treated as 0 hours; excluded explicitly.
 /// - Days with no coffee record are unknown, NEVER treated as explicit no-coffee control group.
 /// - Local coffee (PA-05 confirmed local results + PA-06 confirmed quick coffee) and authorized
-///   imported diet records deduplicate via explicit evidence links; un-deduplicatable conflicts are excluded.
+///   imported diet records (including `doing` confirmation + `done` writeback) deduplicate via
+///   explicit evidence references/links; un-deduplicatable conflicts are excluded.
 /// - Status filtering: `doing` and `done` eligible; `cancelled` (`取消`) and `estimated` (`估算`) excluded.
 /// - Units (`杯`, `mg`, `小时`) are strictly preserved and never converted/mixed.
 /// - Sample size guard: `>= 3` valid paired days in EACH group before showing mean difference.
@@ -16,12 +17,14 @@ public enum ExperimentComparisonEngine {
     public static let minimumDaysPerGroup = 3
     public static let lateCoffeeHourBoundary = 14
 
-    private static let sleepCategoryKeys: Set<String> = [
+    public static let sleepCategoryKeys: Set<String> = [
         "sleep", "sleep_log", "body_metric", "health_sleep"
     ]
-    private static let dietCategoryKeys: Set<String> = [
+    public static let dietCategoryKeys: Set<String> = [
         "meal_drink", "diet", "caffeine", "coffee", "drink"
     ]
+    public static let relevantCategoryKeys: Set<String> = sleepCategoryKeys.union(dietCategoryKeys)
+
     private static let coffeeKeywords: [String] = [
         "咖啡", "美式", "拿铁", "浓缩", "冷萃", "澳白", "摩卡", "卡布奇诺", "手冲",
         "espresso", "latte", "americano", "coffee", "caffeine", "cappuccino", "mocha", "cold brew", "flat white"
@@ -42,6 +45,83 @@ public enum ExperimentComparisonEngine {
         source.categories.contains { isSleepCategoryKey($0.categoryKey) }
     }
 
+    // MARK: - Internal Pipeline Types
+
+    private struct SourceEntryKey: Hashable {
+        let sourceId: String
+        let entryId: String
+    }
+
+    private struct DayExclusionNote {
+        let reason: ExperimentExclusionReason
+        let detail: String
+        let summary: String
+    }
+
+    private struct SleepIndex {
+        var validByWakeDay: [EventCalendarDay: ExperimentSleepRecord] = [:]
+        var invalidByWakeDay: [EventCalendarDay: DayExclusionNote] = [:]
+    }
+
+    private struct LocalCoffeeCandidate {
+        let localKind: ExperimentLocalCoffeeKind
+        let localId: UUID
+        let requestId: String
+        let day: EventCalendarDay
+        let localHour: Int
+        let localMinute: Int
+        let timeZoneId: String
+        let title: String
+        let cups: Int
+        let caffeineMg: Int?
+        let origin: ExperimentCoffeeSourceOrigin
+
+        var localTimeText: String {
+            String(format: "%02d:%02d", localHour, localMinute)
+        }
+    }
+
+    private struct LocalCoffeeCollection {
+        var byDay: [EventCalendarDay: [LocalCoffeeCandidate]] = [:]
+        var dayExclusions: [EventCalendarDay: [DayExclusionNote]] = [:]
+        var undatedExclusions: [ExperimentExcludedDay] = []
+    }
+
+    private struct ImportedCoffeeCandidate {
+        let record: ExperimentSourceEntryRecord
+        let day: EventCalendarDay
+        let localHour: Int
+        let localMinute: Int
+        let timeZoneId: String
+        let cups: Int?
+        let caffeineMg: Int?
+        let explicitEvidenceRefs: Set<String>
+
+        var localTimeText: String {
+            String(format: "%02d:%02d", localHour, localMinute)
+        }
+    }
+
+    private struct ImportedDietCollection {
+        var coffeeByDay: [EventCalendarDay: [ImportedCoffeeCandidate]] = [:]
+        var noCoffeeOriginsByDay: [EventCalendarDay: [ExperimentNoCoffeeOrigin]] = [:]
+        var dayExclusions: [EventCalendarDay: [DayExclusionNote]] = [:]
+        var undatedExclusions: [ExperimentExcludedDay] = []
+    }
+
+    private enum DayCoffeeReconciliation {
+        case resolved([ExperimentCoffeeEvent])
+        case ambiguous(ExperimentExcludedDay)
+    }
+
+    private enum DayPairingOutcome {
+        case paired(ExperimentPairedDay)
+        case excluded(ExperimentExcludedDay)
+        case none
+    }
+
+    // MARK: - Public Entry Point
+
     public static func evaluate(
         authorizedHealthSources: [ImportedSpaceSource],
         sourceEntries: [ExperimentSourceEntryRecord],
@@ -58,559 +138,86 @@ public enum ExperimentComparisonEngine {
         }
 
         let authorizedHealthSourceIds = Set(authorizedHealthSources.map(\.id))
+        let sleepIndex = indexSleepRecords(
+            from: sourceEntries,
+            authorizedHealthSourceIds: authorizedHealthSourceIds,
+            defaultTimeZone: defaultTimeZone
+        )
+        let localCollection = collectLocalCoffeeCandidates(
+            localEntries: localEntries,
+            localResults: localResults,
+            quickCoffeeLogs: quickCoffeeLogs
+        )
+        let importedCollection = collectImportedDietCandidates(
+            from: sourceEntries,
+            caffeineFreeDays: caffeineFreeDays,
+            defaultTimeZone: defaultTimeZone
+        )
+        let persistedLinkBySourceKey = buildPersistedLinkIndex(from: evidenceLinks)
 
-        // 1. Index sleep records by wake-up day (d + 1)
-        var validSleepByWakeDay: [EventCalendarDay: ExperimentSleepRecord] = [:]
-        var invalidSleepByWakeDay: [EventCalendarDay: (reason: ExperimentExclusionReason, detail: String, summary: String)] = [:]
-
-        for record in sourceEntries {
-            guard isSleepCategoryKey(record.entry.categoryKey),
-                  authorizedHealthSourceIds.contains(record.entry.sourceId),
-                  isSleepRelevantRecord(record) else {
-                continue
-            }
-            let entry = record.entry
-            guard let wakeDay = extractSleepWakeDay(from: entry.values) else {
-                continue
-            }
-
-            if isCancelled(entry) {
-                if invalidSleepByWakeDay[wakeDay] == nil {
-                    invalidSleepByWakeDay[wakeDay] = (
-                        .cancelled,
-                        "次日（\(wakeDay.isoString)）睡眠记录已取消",
-                        "\(record.spaceName) · \(entry.title)"
-                    )
-                }
-                continue
-            }
-            if isEstimated(entry) {
-                if invalidSleepByWakeDay[wakeDay] == nil {
-                    invalidSleepByWakeDay[wakeDay] = (
-                        .estimated,
-                        "次日（\(wakeDay.isoString)）睡眠记录为估算值",
-                        "\(record.spaceName) · \(entry.title)"
-                    )
-                }
-                continue
-            }
-            guard isEligiblePhase(entry.phase) else {
-                continue
-            }
-
-            let tzResolution = resolveTimeZone(
-                values: entry.values,
-                declaredFields: record.declaredCategoryFields,
-                isoTimestampHint: stringValue(entry.values["wake_time"]) ?? stringValue(entry.values["wake_date"]),
-                defaultTimeZone: defaultTimeZone
-            )
-            guard case .resolved(let tz) = tzResolution else {
-                invalidSleepByWakeDay[wakeDay] = (
-                    .unknownTimeZone,
-                    "次日（\(wakeDay.isoString)）睡眠记录时区未知",
-                    "\(record.spaceName) · \(entry.title)"
-                )
-                continue
-            }
-
-            guard let parsedDuration = parseSleepDuration(from: entry.values) else {
-                // Missing or zero/negative duration is NEVER treated as 0 hours!
-                continue
-            }
-
-            let sleepRecord = ExperimentSleepRecord(
-                id: "\(entry.sourceId)|\(entry.id)",
-                wakeDay: wakeDay,
-                durationHours: parsedDuration.hours,
-                rawDurationMinutes: parsedDuration.rawMinutes,
-                bedtimeText: stringValue(entry.values["bedtime"]),
-                timeZoneId: tz.identifier,
-                title: entry.title,
-                status: entry.status,
-                phase: entry.phase,
-                spaceName: record.spaceName,
-                provenance: entry.provenance
-            )
-            validSleepByWakeDay[wakeDay] = sleepRecord
+        var mergedDayExclusions = localCollection.dayExclusions
+        for (day, notes) in importedCollection.dayExclusions {
+            mergedDayExclusions[day, default: []].append(contentsOf: notes)
         }
 
-        // 2. Collect local coffee records (PA-05 confirmed local results + PA-06 confirmed quick coffee)
-        struct LocalCoffeeCandidate {
-            let localKind: ExperimentLocalCoffeeKind
-            let localId: UUID
-            let requestId: String
-            let day: EventCalendarDay
-            let localHour: Int
-            let localMinute: Int
-            let timeZoneId: String
-            let title: String
-            let cups: Int
-            let caffeineMg: Int?
-            let origin: ExperimentCoffeeSourceOrigin
-
-            var localTimeText: String {
-                String(format: "%02d:%02d", localHour, localMinute)
-            }
-        }
-
-        var localCoffeeByDay: [EventCalendarDay: [LocalCoffeeCandidate]] = [:]
-        var dayExclusions: [EventCalendarDay: [(reason: ExperimentExclusionReason, detail: String, summary: String)]] = [:]
-        var undatedExclusions: [ExperimentExcludedDay] = []
-
-        var entryById: [UUID: TimelineEntry] = [:]
-        entryById.reserveCapacity(localEntries.count)
-        for entry in localEntries {
-            entryById[entry.id] = entry
-        }
-
-        var cal = Calendar(identifier: .gregorian)
-
-        for result in localResults {
-            guard result.state == .confirmed,
-                  case .coffee(let cups) = result.kind,
-                  let entry = entryById[result.entryId] else {
-                continue
-            }
-            if isUnknownTimeZoneIdentifier(entry.originalTimeZone.identifier) {
-                if let day = entry.eventDay {
-                    dayExclusions[day, default: []].append((
-                        .unknownTimeZone,
-                        "本机咖啡记录「\(entry.summary)」时区未知",
-                        "本机记录 · \(entry.summary)"
-                    ))
-                } else {
-                    undatedExclusions.append(ExperimentExcludedDay(
-                        id: "undated-tz-\(result.id.uuidString)",
-                        day: nil,
-                        reason: .unknownTimeZone,
-                        detail: "本机咖啡记录「\(entry.summary)」时区未知",
-                        sourceSummaries: ["本机记录 · \(entry.summary)"]
-                    ))
-                }
-                continue
-            }
-            switch entry.occurrence {
-            case .instant(let instant):
-                let resolvedTZ = entry.resolvedTimeZone
-                cal.timeZone = resolvedTZ
-                let comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: instant)
-                let day = EventCalendarDay(
-                    year: comps.year ?? 1970,
-                    month: comps.month ?? 1,
-                    day: comps.day ?? 1
-                )
-                localCoffeeByDay[day, default: []].append(LocalCoffeeCandidate(
-                    localKind: .localResult,
-                    localId: result.id,
-                    requestId: entry.requestId,
-                    day: day,
-                    localHour: comps.hour ?? 0,
-                    localMinute: comps.minute ?? 0,
-                    timeZoneId: resolvedTZ.identifier,
-                    title: entry.summary,
-                    cups: cups,
-                    caffeineMg: nil, // PA-05 never estimates mg from cups
-                    origin: .localNoteResult(
-                        entryId: entry.id,
-                        localResultId: result.id,
-                        entrySummary: entry.summary,
-                        rawText: entry.rawText
-                    )
-                ))
-            case .dateOnly(let day):
-                dayExclusions[day, default: []].append((
-                    .missingTime,
-                    "本机咖啡记录「\(entry.summary)」仅含日期，缺少具体时间",
-                    "本机记录 · \(entry.summary)"
-                ))
-            case .undated:
-                undatedExclusions.append(ExperimentExcludedDay(
-                    id: "undated-time-\(result.id.uuidString)",
-                    day: nil,
-                    reason: .missingTime,
-                    detail: "本机咖啡记录「\(entry.summary)」缺少日期与具体时间",
-                    sourceSummaries: ["本机记录 · \(entry.summary)"]
-                ))
-            }
-        }
-
-        for log in quickCoffeeLogs where log.state == .confirmed {
-            if isUnknownTimeZoneIdentifier(log.originalTimeZone.identifier) {
-                dayExclusions[log.occurredDay, default: []].append((
-                    .unknownTimeZone,
-                    "本机一键咖啡记录时区未知",
-                    "本机一键咖啡 · \(log.occurredDay.isoString)"
-                ))
-                continue
-            }
-            let resolvedTZ = log.originalTimeZone.resolved
-            cal.timeZone = resolvedTZ
-            let comps = cal.dateComponents([.hour, .minute], from: log.occurredAt)
-            localCoffeeByDay[log.occurredDay, default: []].append(LocalCoffeeCandidate(
-                localKind: .quickCoffee,
-                localId: log.id,
-                requestId: log.requestId,
-                day: log.occurredDay,
-                localHour: comps.hour ?? 0,
-                localMinute: comps.minute ?? 0,
-                timeZoneId: resolvedTZ.identifier,
-                title: "一点记咖啡",
-                cups: 1,
-                caffeineMg: log.caffeineMg,
-                origin: .localQuickCoffee(logId: log.id, requestId: log.requestId)
-            ))
-        }
-
-        // 3. Collect imported diet records (coffee intake + explicit no-coffee + diet exclusions)
-        struct ImportedCoffeeCandidate {
-            let record: ExperimentSourceEntryRecord
-            let day: EventCalendarDay
-            let localHour: Int
-            let localMinute: Int
-            let timeZoneId: String
-            let cups: Int?
-            let caffeineMg: Int?
-            let explicitEvidenceRefs: Set<String>
-        }
-
-        var importedCoffeeByDay: [EventCalendarDay: [ImportedCoffeeCandidate]] = [:]
-        var noCoffeeOriginsByDay: [EventCalendarDay: [ExperimentNoCoffeeOrigin]] = [:]
-
-        for freeDay in caffeineFreeDays {
-            noCoffeeOriginsByDay[freeDay.day, default: []].append(.localDeclaration(freeDay))
-        }
-
-        for record in sourceEntries where isDietCategoryKey(record.entry.categoryKey) {
-            let entry = record.entry
-            let isExplicitFree = isExplicitNoCoffeeEntry(entry)
-            let isCoffee = !isExplicitFree && isCoffeeIntakeEntry(entry)
-            guard isExplicitFree || isCoffee else { continue }
-
-            guard let day = extractDietDay(from: entry.values, defaultTimeZone: defaultTimeZone) else {
-                undatedExclusions.append(ExperimentExcludedDay(
-                    id: "diet-undated-\(entry.sourceId)-\(entry.id)",
-                    day: nil,
-                    reason: .missingTime,
-                    detail: "外来饮食记录「\(entry.title)」缺少日期与具体时间",
-                    sourceSummaries: ["\(record.spaceName) · \(entry.title)"]
-                ))
-                continue
-            }
-
-            if isCancelled(entry) {
-                dayExclusions[day, default: []].append((
-                    .cancelled,
-                    "饮食记录「\(entry.title)」已取消",
-                    "\(record.spaceName) · \(entry.title)"
-                ))
-                continue
-            }
-            if isEstimated(entry) {
-                dayExclusions[day, default: []].append((
-                    .estimated,
-                    "饮食记录「\(entry.title)」为估算值",
-                    "\(record.spaceName) · \(entry.title)"
-                ))
-                continue
-            }
-            guard isEligiblePhase(entry.phase) else {
-                continue
-            }
-
-            let timeTextHint = stringValue(entry.values["occurred_at"]) ?? stringValue(entry.values["record_time"])
-            let tzResolution = resolveTimeZone(
-                values: entry.values,
-                declaredFields: record.declaredCategoryFields,
-                isoTimestampHint: timeTextHint,
-                defaultTimeZone: defaultTimeZone
-            )
-            guard case .resolved(let tz) = tzResolution else {
-                dayExclusions[day, default: []].append((
-                    .unknownTimeZone,
-                    "饮食记录「\(entry.title)」时区未知",
-                    "\(record.spaceName) · \(entry.title)"
-                ))
-                continue
-            }
-
-            if isExplicitFree {
-                noCoffeeOriginsByDay[day, default: []].append(.importedDietEntry(spaceName: record.spaceName, entry: entry))
-                continue
-            }
-
-            guard let parsedTime = parseLocalTime(from: entry.values, timeZone: tz) else {
-                dayExclusions[day, default: []].append((
-                    .missingTime,
-                    "饮食记录「\(entry.title)」缺少具体时间",
-                    "\(record.spaceName) · \(entry.title)"
-                ))
-                continue
-            }
-
-            let cups = parsePositiveInt(from: entry.values["cups"])
-            let caffeineMg = parsePositiveInt(from: entry.values["caffeine_mg"])
-            let refs = extractEvidenceRefs(from: entry.values)
-
-            importedCoffeeByDay[day, default: []].append(ImportedCoffeeCandidate(
-                record: record,
-                day: day,
-                localHour: parsedTime.hour,
-                localMinute: parsedTime.minute,
-                timeZoneId: tz.identifier,
-                cups: cups,
-                caffeineMg: caffeineMg,
-                explicitEvidenceRefs: refs
-            ))
-        }
-
-        // 4. Build active persisted evidence link index
-        var persistedLinkBySourceKey: [String: ExperimentCoffeeEvidenceLink] = [:]
-        for link in evidenceLinks where link.state == .linked {
-            if let sourceId = link.sourceId, let sourceEntryId = link.sourceEntryId {
-                persistedLinkBySourceKey["\(sourceId)|\(sourceEntryId)"] = link
-            }
-        }
-
-        // 5. Evaluate every candidate day
         var candidateDays = Set<EventCalendarDay>()
-        candidateDays.formUnion(localCoffeeByDay.keys)
-        candidateDays.formUnion(importedCoffeeByDay.keys)
-        candidateDays.formUnion(noCoffeeOriginsByDay.keys)
-        candidateDays.formUnion(dayExclusions.keys)
+        candidateDays.formUnion(localCollection.byDay.keys)
+        candidateDays.formUnion(importedCollection.coffeeByDay.keys)
+        candidateDays.formUnion(importedCollection.noCoffeeOriginsByDay.keys)
+        candidateDays.formUnion(mergedDayExclusions.keys)
 
         var lateDays: [ExperimentPairedDay] = []
         var noCoffeeDays: [ExperimentPairedDay] = []
-        var excludedDays: [ExperimentExcludedDay] = undatedExclusions
+        var excludedDays: [ExperimentExcludedDay] = localCollection.undatedExclusions + importedCollection.undatedExclusions
 
         for day in candidateDays.sorted(by: >) {
-            let locals = localCoffeeByDay[day] ?? []
-            let importeds = importedCoffeeByDay[day] ?? []
-            let freeOrigins = noCoffeeOriginsByDay[day] ?? []
-            let exclusions = dayExclusions[day] ?? []
-
-            // Step A: Match local coffee & imported coffee via explicit evidence links
-            var matchedLocalIndices = Set<Int>()
-            var matchedImportedIndices = Set<Int>()
-            var mergedEvents: [ExperimentCoffeeEvent] = []
-
-            for (impIdx, imp) in importeds.enumerated() {
-                let sourceKey = "\(imp.record.entry.sourceId)|\(imp.record.entry.id)"
-                var matchedIdx: Int?
-
-                // Priority 1: Persisted explicit user evidence link
-                if let persisted = persistedLinkBySourceKey[sourceKey] {
-                    matchedIdx = locals.indices.first { idx in
-                        !matchedLocalIndices.contains(idx)
-                            && locals[idx].localKind == persisted.localKind
-                            && locals[idx].localId == persisted.localId
-                    }
-                }
-                // Priority 2: Explicit evidence_ref / local_result_id / quick_coffee_id / local_request_id in imported values
-                if matchedIdx == nil, !imp.explicitEvidenceRefs.isEmpty {
-                    matchedIdx = locals.indices.first { idx in
-                        guard !matchedLocalIndices.contains(idx) else { return false }
-                        let local = locals[idx]
-                        let candidates = candidateKeys(for: local.localKind, localId: local.localId, requestId: local.requestId)
-                        return !candidates.isDisjoint(with: imp.explicitEvidenceRefs)
-                    }
-                }
-
-                if let lIdx = matchedIdx {
-                    matchedLocalIndices.insert(lIdx)
-                    matchedImportedIndices.insert(impIdx)
-                    let local = locals[lIdx]
-                    mergedEvents.append(ExperimentCoffeeEvent(
-                        id: "dedup|\(local.localId.uuidString)|\(imp.record.entry.id)",
-                        day: day,
-                        localHour: local.localHour,
-                        localMinute: local.localMinute,
-                        timeZoneId: local.timeZoneId,
-                        title: imp.record.entry.title.isEmpty ? local.title : imp.record.entry.title,
-                        cups: local.cups,
-                        caffeineMg: local.caffeineMg ?? imp.caffeineMg,
-                        origins: [
-                            local.origin,
-                            .importedDietEntry(spaceName: imp.record.spaceName, entry: imp.record.entry)
-                        ],
-                        isDeduplicatedAcrossSources: true,
-                        evidenceLinkNote: "已依证据关联去重（本机与外来饮食同杯仅计 1 次）"
-                    ))
-                }
-            }
-
-            let unmatchedLocals = locals.enumerated().filter { !matchedLocalIndices.contains($0.offset) }.map(\.element)
-            let unmatchedImporteds = importeds.enumerated().filter { !matchedImportedIndices.contains($0.offset) }.map(\.element)
-
-            // Ambiguous duplicate sources on the same day -> exclude rather than double-count!
-            if !unmatchedLocals.isEmpty && !unmatchedImporteds.isEmpty {
-                let summaries = unmatchedLocals.map { "本机：\($0.title) \($0.localTimeText)" }
-                    + unmatchedImporteds.map { "外来：\($0.record.entry.title) \(String(format: "%02d:%02d", $0.localHour, $0.localMinute))" }
-                excludedDays.append(ExperimentExcludedDay(
-                    id: "excl-\(day.isoString)-ambiguous",
-                    day: day,
-                    reason: .ambiguousDuplicateSource,
-                    detail: "同日同时存在未关联的本机咖啡与外来饮食记录，无法判重，已先剔除",
-                    sourceSummaries: summaries
-                ))
+            let reconciliation = reconcileDayCoffee(
+                day: day,
+                locals: localCollection.byDay[day] ?? [],
+                importeds: importedCollection.coffeeByDay[day] ?? [],
+                persistedLinkBySourceKey: persistedLinkBySourceKey
+            )
+            let mergedEvents: [ExperimentCoffeeEvent]
+            switch reconciliation {
+            case .ambiguous(let exclusion):
+                excludedDays.append(exclusion)
                 continue
+            case .resolved(let events):
+                mergedEvents = events
             }
 
-            // Add remaining unmatched clean events
-            for local in unmatchedLocals {
-                mergedEvents.append(ExperimentCoffeeEvent(
-                    id: "local|\(local.localId.uuidString)",
-                    day: day,
-                    localHour: local.localHour,
-                    localMinute: local.localMinute,
-                    timeZoneId: local.timeZoneId,
-                    title: local.title,
-                    cups: local.cups,
-                    caffeineMg: local.caffeineMg,
-                    origins: [local.origin]
-                ))
-            }
-            for imp in unmatchedImporteds {
-                mergedEvents.append(ExperimentCoffeeEvent(
-                    id: "imported|\(imp.record.entry.sourceId)|\(imp.record.entry.id)",
-                    day: day,
-                    localHour: imp.localHour,
-                    localMinute: imp.localMinute,
-                    timeZoneId: imp.timeZoneId,
-                    title: imp.record.entry.title,
-                    cups: imp.cups,
-                    caffeineMg: imp.caffeineMg,
-                    origins: [.importedDietEntry(spaceName: imp.record.spaceName, entry: imp.record.entry)]
-                ))
-            }
-
-            // Step B: Check day-level blocking exclusions
-            if let tzExcl = exclusions.first(where: { $0.reason == .unknownTimeZone }) {
-                excludedDays.append(ExperimentExcludedDay(
-                    id: "excl-\(day.isoString)-tz",
-                    day: day,
-                    reason: .unknownTimeZone,
-                    detail: tzExcl.detail,
-                    sourceSummaries: exclusions.map(\.summary)
-                ))
-                continue
-            }
-            if let timeExcl = exclusions.first(where: { $0.reason == .missingTime }) {
-                excludedDays.append(ExperimentExcludedDay(
-                    id: "excl-\(day.isoString)-time",
-                    day: day,
-                    reason: .missingTime,
-                    detail: timeExcl.detail,
-                    sourceSummaries: exclusions.map(\.summary)
-                ))
-                continue
-            }
-            if !mergedEvents.isEmpty && !freeOrigins.isEmpty {
-                excludedDays.append(ExperimentExcludedDay(
-                    id: "excl-\(day.isoString)-conflict",
-                    day: day,
-                    reason: .ambiguousDuplicateSource,
-                    detail: "同日同时存在咖啡摄入与明确无摄入记录，无法判重",
-                    sourceSummaries: mergedEvents.map(\.title) + freeOrigins.map(\.displayTitle)
-                ))
-                continue
-            }
-
-            if mergedEvents.isEmpty && freeOrigins.isEmpty {
-                // Only cancelled or estimated records existed on this day
-                if let firstExcl = exclusions.first {
-                    excludedDays.append(ExperimentExcludedDay(
-                        id: "excl-\(day.isoString)-\(firstExcl.reason.rawValue)",
-                        day: day,
-                        reason: firstExcl.reason,
-                        detail: firstExcl.detail,
-                        sourceSummaries: exclusions.map(\.summary)
-                    ))
-                }
-                continue
-            }
-
-            // Step C: Determine candidate group
-            let candidateGroup: ExperimentGroupKind
-            if !mergedEvents.isEmpty {
-                if mergedEvents.contains(where: \.isLateCoffee) {
-                    candidateGroup = .lateCoffee
-                } else {
-                    excludedDays.append(ExperimentExcludedDay(
-                        id: "excl-\(day.isoString)-early",
-                        day: day,
-                        reason: .earlyCoffeeOnly,
-                        detail: "仅 14:00 前摄入，未归入两组",
-                        sourceSummaries: mergedEvents.map { "\($0.localTimeText) \($0.title)" }
-                    ))
-                    continue
-                }
-            } else {
-                candidateGroup = .explicitNoCoffee
-            }
-
-            // Step D: Pair with next-day wake-up sleep (d + 1)
-            let wakeDay = day.addingDays(1)
-            if let sleep = validSleepByWakeDay[wakeDay] {
-                mergedEvents.sort { ($0.localHour, $0.localMinute, $0.id) < ($1.localHour, $1.localMinute, $1.id) }
-                let paired = ExperimentPairedDay(
-                    day: day,
-                    wakeDay: wakeDay,
-                    group: candidateGroup,
-                    coffeeEvents: mergedEvents,
-                    noCoffeeOrigins: freeOrigins,
-                    sleepRecord: sleep
-                )
-                switch candidateGroup {
+            let outcome = pairDay(
+                day: day,
+                coffeeEvents: mergedEvents,
+                freeOrigins: importedCollection.noCoffeeOriginsByDay[day] ?? [],
+                exclusions: mergedDayExclusions[day] ?? [],
+                sleepIndex: sleepIndex
+            )
+            switch outcome {
+            case .paired(let paired):
+                switch paired.group {
                 case .lateCoffee:
                     lateDays.append(paired)
                 case .explicitNoCoffee:
                     noCoffeeDays.append(paired)
                 }
-            } else if let sleepExcl = invalidSleepByWakeDay[wakeDay] {
-                excludedDays.append(ExperimentExcludedDay(
-                    id: "excl-\(day.isoString)-sleep-\(sleepExcl.reason.rawValue)",
-                    day: day,
-                    reason: sleepExcl.reason,
-                    detail: sleepExcl.detail,
-                    sourceSummaries: [sleepExcl.summary]
-                ))
-            } else {
-                excludedDays.append(ExperimentExcludedDay(
-                    id: "excl-\(day.isoString)-nosleep",
-                    day: day,
-                    reason: .missingNextDaySleep,
-                    detail: "缺少次日（\(wakeDay.isoString)）有效睡眠记录，不按 0 小时计算",
-                    sourceSummaries: candidateGroup == .lateCoffee
-                        ? mergedEvents.map { "\($0.localTimeText) \($0.title)" }
-                        : freeOrigins.map(\.displayTitle)
-                ))
+            case .excluded(let exclusion):
+                excludedDays.append(exclusion)
+            case .none:
+                break
             }
         }
 
         // Count days that have sleep on d+1 but NO diet/coffee/no-coffee record on d (kept unknown!)
-        var unknownDietDayCount = 0
-        for wakeDay in validSleepByWakeDay.keys {
-            let priorDay = wakeDay.addingDays(-1)
-            if !candidateDays.contains(priorDay) {
-                unknownDietDayCount += 1
+        let unknownDietDayCount = sleepIndex.validByWakeDay.keys.reduce(into: 0) { count, wakeDay in
+            if !candidateDays.contains(wakeDay.addingDays(-1)) {
+                count += 1
             }
         }
 
         lateDays.sort { $0.day > $1.day }
         noCoffeeDays.sort { $0.day > $1.day }
-        excludedDays.sort {
-            switch ($0.day, $1.day) {
-            case (.some(let lhs), .some(let rhs)):
-                if lhs != rhs { return lhs > rhs }
-                return $0.id < $1.id
-            case (.some, .none):
-                return true
-            case (.none, .some):
-                return false
-            case (.none, .none):
-                return $0.id < $1.id
-            }
-        }
+        excludedDays.sort(by: compareExcludedDays)
 
         let lateGroup = buildGroupSummary(group: .lateCoffee, days: lateDays)
         let noCoffeeGroup = buildGroupSummary(group: .explicitNoCoffee, days: noCoffeeDays)
@@ -637,7 +244,681 @@ public enum ExperimentComparisonEngine {
         )
     }
 
+    // MARK: - Stage 1: Index Sleep Records by Wake-Up Day (d + 1)
+
+    private static func indexSleepRecords(
+        from sourceEntries: [ExperimentSourceEntryRecord],
+        authorizedHealthSourceIds: Set<String>,
+        defaultTimeZone: TimeZone
+    ) -> SleepIndex {
+        var index = SleepIndex()
+
+        for record in sourceEntries {
+            guard isSleepCategoryKey(record.entry.categoryKey),
+                  authorizedHealthSourceIds.contains(record.entry.sourceId),
+                  isSleepRelevantRecord(record) else {
+                continue
+            }
+            let entry = record.entry
+            guard let wakeDay = extractSleepWakeDay(from: entry.values, defaultTimeZone: defaultTimeZone) else {
+                continue
+            }
+
+            if isCancelled(entry) {
+                if index.invalidByWakeDay[wakeDay] == nil {
+                    index.invalidByWakeDay[wakeDay] = DayExclusionNote(
+                        reason: .cancelled,
+                        detail: "次日（\(wakeDay.isoString)）睡眠记录已取消",
+                        summary: "\(record.spaceName) · \(entry.title)"
+                    )
+                }
+                continue
+            }
+            if isEstimated(entry) {
+                if index.invalidByWakeDay[wakeDay] == nil {
+                    index.invalidByWakeDay[wakeDay] = DayExclusionNote(
+                        reason: .estimated,
+                        detail: "次日（\(wakeDay.isoString)）睡眠记录为估算值",
+                        summary: "\(record.spaceName) · \(entry.title)"
+                    )
+                }
+                continue
+            }
+            guard isEligiblePhase(entry.phase) else {
+                continue
+            }
+
+            let tzResolution = resolveTimeZone(
+                values: entry.values,
+                declaredFields: record.declaredCategoryFields,
+                isoTimestampHint: stringValue(entry.values["wake_time"]) ?? stringValue(entry.values["wake_date"]),
+                defaultTimeZone: defaultTimeZone
+            )
+            guard case .resolved(let tz) = tzResolution else {
+                index.invalidByWakeDay[wakeDay] = DayExclusionNote(
+                    reason: .unknownTimeZone,
+                    detail: "次日（\(wakeDay.isoString)）睡眠记录时区未知",
+                    summary: "\(record.spaceName) · \(entry.title)"
+                )
+                continue
+            }
+
+            guard let parsedDuration = parseSleepDuration(from: entry.values) else {
+                // Missing or zero/negative duration is NEVER treated as 0 hours!
+                continue
+            }
+
+            index.validByWakeDay[wakeDay] = ExperimentSleepRecord(
+                id: "\(entry.sourceId)|\(entry.id)",
+                wakeDay: wakeDay,
+                durationHours: parsedDuration.hours,
+                rawDurationMinutes: parsedDuration.rawMinutes,
+                bedtimeText: stringValue(entry.values["bedtime"]),
+                timeZoneId: tz.identifier,
+                title: entry.title,
+                status: entry.status,
+                phase: entry.phase,
+                spaceName: record.spaceName,
+                provenance: entry.provenance
+            )
+        }
+
+        return index
+    }
+
+    // MARK: - Stage 2: Collect Local Coffee Candidates (PA-05 + PA-06)
+
+    private static func collectLocalCoffeeCandidates(
+        localEntries: [TimelineEntry],
+        localResults: [LocalResult],
+        quickCoffeeLogs: [QuickCoffeeLog]
+    ) -> LocalCoffeeCollection {
+        var collection = LocalCoffeeCollection()
+
+        var entryById: [UUID: TimelineEntry] = [:]
+        entryById.reserveCapacity(localEntries.count)
+        for entry in localEntries {
+            entryById[entry.id] = entry
+        }
+
+        var cal = Calendar(identifier: .gregorian)
+
+        for result in localResults {
+            guard result.state == .confirmed,
+                  case .coffee(let cups) = result.kind,
+                  let entry = entryById[result.entryId] else {
+                continue
+            }
+            if isUnknownTimeZoneIdentifier(entry.originalTimeZone.identifier) {
+                if let day = entry.eventDay {
+                    collection.dayExclusions[day, default: []].append(DayExclusionNote(
+                        reason: .unknownTimeZone,
+                        detail: "本机咖啡记录「\(entry.summary)」时区未知",
+                        summary: "本机记录 · \(entry.summary)"
+                    ))
+                } else {
+                    collection.undatedExclusions.append(ExperimentExcludedDay(
+                        id: "undated-tz-\(result.id.uuidString)",
+                        day: nil,
+                        reason: .unknownTimeZone,
+                        detail: "本机咖啡记录「\(entry.summary)」时区未知",
+                        sourceSummaries: ["本机记录 · \(entry.summary)"]
+                    ))
+                }
+                continue
+            }
+            switch entry.occurrence {
+            case .instant(let instant):
+                let resolvedTZ = entry.resolvedTimeZone
+                cal.timeZone = resolvedTZ
+                let comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: instant)
+                let day = EventCalendarDay(
+                    year: comps.year ?? 1970,
+                    month: comps.month ?? 1,
+                    day: comps.day ?? 1
+                )
+                collection.byDay[day, default: []].append(LocalCoffeeCandidate(
+                    localKind: .localResult,
+                    localId: result.id,
+                    requestId: entry.requestId,
+                    day: day,
+                    localHour: comps.hour ?? 0,
+                    localMinute: comps.minute ?? 0,
+                    timeZoneId: resolvedTZ.identifier,
+                    title: entry.summary,
+                    cups: cups,
+                    caffeineMg: nil, // PA-05 never estimates mg from cups
+                    origin: .localNoteResult(
+                        entryId: entry.id,
+                        localResultId: result.id,
+                        entrySummary: entry.summary,
+                        rawText: entry.rawText
+                    )
+                ))
+            case .dateOnly(let day):
+                collection.dayExclusions[day, default: []].append(DayExclusionNote(
+                    reason: .missingTime,
+                    detail: "本机咖啡记录「\(entry.summary)」仅含日期，缺少具体时间",
+                    summary: "本机记录 · \(entry.summary)"
+                ))
+            case .undated:
+                collection.undatedExclusions.append(ExperimentExcludedDay(
+                    id: "undated-time-\(result.id.uuidString)",
+                    day: nil,
+                    reason: .missingTime,
+                    detail: "本机咖啡记录「\(entry.summary)」缺少日期与具体时间",
+                    sourceSummaries: ["本机记录 · \(entry.summary)"]
+                ))
+            }
+        }
+
+        for log in quickCoffeeLogs where log.state == .confirmed {
+            if isUnknownTimeZoneIdentifier(log.originalTimeZone.identifier) {
+                collection.dayExclusions[log.occurredDay, default: []].append(DayExclusionNote(
+                    reason: .unknownTimeZone,
+                    detail: "本机一键咖啡记录时区未知",
+                    summary: "本机一键咖啡 · \(log.occurredDay.isoString)"
+                ))
+                continue
+            }
+            let resolvedTZ = log.originalTimeZone.resolved
+            cal.timeZone = resolvedTZ
+            let comps = cal.dateComponents([.hour, .minute], from: log.occurredAt)
+            collection.byDay[log.occurredDay, default: []].append(LocalCoffeeCandidate(
+                localKind: .quickCoffee,
+                localId: log.id,
+                requestId: log.requestId,
+                day: log.occurredDay,
+                localHour: comps.hour ?? 0,
+                localMinute: comps.minute ?? 0,
+                timeZoneId: resolvedTZ.identifier,
+                title: "一点记咖啡",
+                cups: 1,
+                caffeineMg: log.caffeineMg,
+                origin: .localQuickCoffee(logId: log.id, requestId: log.requestId)
+            ))
+        }
+
+        return collection
+    }
+
+    // MARK: - Stage 3: Collect Imported Diet Candidates & Explicit No-Coffee Days
+
+    private static func collectImportedDietCandidates(
+        from sourceEntries: [ExperimentSourceEntryRecord],
+        caffeineFreeDays: [ExperimentCaffeineFreeDay],
+        defaultTimeZone: TimeZone
+    ) -> ImportedDietCollection {
+        var collection = ImportedDietCollection()
+
+        for freeDay in caffeineFreeDays {
+            collection.noCoffeeOriginsByDay[freeDay.day, default: []].append(.localDeclaration(freeDay))
+        }
+
+        for record in sourceEntries where isDietCategoryKey(record.entry.categoryKey) {
+            let entry = record.entry
+            let isExplicitFree = isExplicitNoCoffeeEntry(entry)
+            let isCoffee = !isExplicitFree && isCoffeeIntakeEntry(entry)
+            guard isExplicitFree || isCoffee else { continue }
+
+            guard let day = extractDietDay(from: entry.values, defaultTimeZone: defaultTimeZone) else {
+                collection.undatedExclusions.append(ExperimentExcludedDay(
+                    id: "diet-undated-\(entry.sourceId)-\(entry.id)",
+                    day: nil,
+                    reason: .missingTime,
+                    detail: "外来饮食记录「\(entry.title)」缺少日期与具体时间",
+                    sourceSummaries: ["\(record.spaceName) · \(entry.title)"]
+                ))
+                continue
+            }
+
+            if isCancelled(entry) {
+                collection.dayExclusions[day, default: []].append(DayExclusionNote(
+                    reason: .cancelled,
+                    detail: "饮食记录「\(entry.title)」已取消",
+                    summary: "\(record.spaceName) · \(entry.title)"
+                ))
+                continue
+            }
+            if isEstimated(entry) {
+                collection.dayExclusions[day, default: []].append(DayExclusionNote(
+                    reason: .estimated,
+                    detail: "饮食记录「\(entry.title)」为估算值",
+                    summary: "\(record.spaceName) · \(entry.title)"
+                ))
+                continue
+            }
+            guard isEligiblePhase(entry.phase) else {
+                continue
+            }
+
+            let timeTextHint = stringValue(entry.values["occurred_at"]) ?? stringValue(entry.values["record_time"])
+            let tzResolution = resolveTimeZone(
+                values: entry.values,
+                declaredFields: record.declaredCategoryFields,
+                isoTimestampHint: timeTextHint,
+                defaultTimeZone: defaultTimeZone
+            )
+            guard case .resolved(let tz) = tzResolution else {
+                collection.dayExclusions[day, default: []].append(DayExclusionNote(
+                    reason: .unknownTimeZone,
+                    detail: "饮食记录「\(entry.title)」时区未知",
+                    summary: "\(record.spaceName) · \(entry.title)"
+                ))
+                continue
+            }
+
+            if isExplicitFree {
+                collection.noCoffeeOriginsByDay[day, default: []].append(.importedDietEntry(spaceName: record.spaceName, entry: entry))
+                continue
+            }
+
+            guard let parsedTime = parseLocalTime(from: entry.values, timeZone: tz) else {
+                collection.dayExclusions[day, default: []].append(DayExclusionNote(
+                    reason: .missingTime,
+                    detail: "饮食记录「\(entry.title)」缺少具体时间",
+                    summary: "\(record.spaceName) · \(entry.title)"
+                ))
+                continue
+            }
+
+            let cups = parsePositiveInt(from: entry.values["cups"])
+            let caffeineMg = parsePositiveInt(from: entry.values["caffeine_mg"])
+            let refs = extractEvidenceRefs(from: entry.values)
+
+            collection.coffeeByDay[day, default: []].append(ImportedCoffeeCandidate(
+                record: record,
+                day: day,
+                localHour: parsedTime.hour,
+                localMinute: parsedTime.minute,
+                timeZoneId: tz.identifier,
+                cups: cups,
+                caffeineMg: caffeineMg,
+                explicitEvidenceRefs: refs
+            ))
+        }
+
+        return collection
+    }
+
+    // MARK: - Stage 4: Build Persisted Link Index & Deduplicate Same-Cup Sources
+
+    private static func buildPersistedLinkIndex(
+        from evidenceLinks: [ExperimentCoffeeEvidenceLink]
+    ) -> [SourceEntryKey: ExperimentCoffeeEvidenceLink] {
+        var index: [SourceEntryKey: ExperimentCoffeeEvidenceLink] = [:]
+        for link in evidenceLinks where link.state == .linked {
+            if let sourceId = link.sourceId, let sourceEntryId = link.sourceEntryId {
+                index[SourceEntryKey(sourceId: sourceId, entryId: sourceEntryId)] = link
+            }
+        }
+        return index
+    }
+
+    private static func reconcileDayCoffee(
+        day: EventCalendarDay,
+        locals: [LocalCoffeeCandidate],
+        importeds: [ImportedCoffeeCandidate],
+        persistedLinkBySourceKey: [SourceEntryKey: ExperimentCoffeeEvidenceLink]
+    ) -> DayCoffeeReconciliation {
+        // 1. Resolve each imported candidate's direct local match (persisted link > explicit evidence_ref)
+        var directLocalMatchByImported = Array<Int?>(repeating: nil, count: importeds.count)
+        let localKeySets = locals.map { candidateKeys(for: $0.localKind, localId: $0.localId, requestId: $0.requestId) }
+
+        for (impIdx, imp) in importeds.enumerated() {
+            let sourceKey = SourceEntryKey(sourceId: imp.record.entry.sourceId, entryId: imp.record.entry.id)
+            if let persisted = persistedLinkBySourceKey[sourceKey] {
+                directLocalMatchByImported[impIdx] = locals.indices.first { idx in
+                    locals[idx].localKind == persisted.localKind && locals[idx].localId == persisted.localId
+                }
+            } else if !imp.explicitEvidenceRefs.isEmpty {
+                let matchingLocals = locals.indices.filter { idx in
+                    !localKeySets[idx].isDisjoint(with: imp.explicitEvidenceRefs)
+                }
+                if matchingLocals.count > 1 {
+                    return .ambiguous(ambiguousConflictExclusion(
+                        day: day,
+                        locals: locals,
+                        importeds: importeds,
+                        detail: "同日外来饮食记录匹配到多条本机咖啡记录，无法判重，已先剔除"
+                    ))
+                }
+                directLocalMatchByImported[impIdx] = matchingLocals.first
+            }
+        }
+
+        // 2. Cluster imported records sharing the same cup (same matched local, shared evidence_ref,
+        //    or direct entry-id reference such as doing confirmation -> done writeback).
+        var parent = Array(0..<importeds.count)
+        func find(_ x: Int) -> Int {
+            var root = x
+            while parent[root] != root {
+                root = parent[root]
+            }
+            var cur = x
+            while parent[cur] != root {
+                let next = parent[cur]
+                parent[cur] = root
+                cur = next
+            }
+            return root
+        }
+        func unite(_ a: Int, _ b: Int) {
+            let ra = find(a)
+            let rb = find(b)
+            if ra != rb {
+                parent[rb] = ra
+            }
+        }
+
+        if importeds.count > 1 {
+            var firstByLocal: [Int: Int] = [:]
+            var firstByRef: [String: Int] = [:]
+            var indexByEntryId: [String: Int] = [:]
+
+            for (idx, imp) in importeds.enumerated() {
+                indexByEntryId[imp.record.entry.id.lowercased()] = idx
+            }
+
+            for (idx, imp) in importeds.enumerated() {
+                if let localIdx = directLocalMatchByImported[idx] {
+                    if let prev = firstByLocal[localIdx] {
+                        unite(prev, idx)
+                    } else {
+                        firstByLocal[localIdx] = idx
+                    }
+                }
+                for ref in imp.explicitEvidenceRefs {
+                    if let prev = firstByRef[ref] {
+                        unite(prev, idx)
+                    } else {
+                        firstByRef[ref] = idx
+                    }
+                    if let targetIdx = indexByEntryId[ref], targetIdx != idx {
+                        unite(targetIdx, idx)
+                    }
+                }
+            }
+        }
+
+        var clusterIndicesByRoot: [Int: [Int]] = [:]
+        var clusterRootOrder: [Int] = []
+        for idx in importeds.indices {
+            let root = find(idx)
+            if clusterIndicesByRoot[root] == nil {
+                clusterRootOrder.append(root)
+            }
+            clusterIndicesByRoot[root, default: []].append(idx)
+        }
+
+        // 3. Turn clusters linked to a local cup into single deduplicated events; gather unlinked clusters
+        var matchedLocalIndices = Set<Int>()
+        var mergedEvents: [ExperimentCoffeeEvent] = []
+        var unlinkedImportedClusters: [[ImportedCoffeeCandidate]] = []
+
+        for root in clusterRootOrder {
+            guard let memberIndices = clusterIndicesByRoot[root] else { continue }
+            let matchedLocalsForCluster = Set(memberIndices.compactMap { directLocalMatchByImported[$0] })
+            if matchedLocalsForCluster.count > 1 {
+                return .ambiguous(ambiguousConflictExclusion(
+                    day: day,
+                    locals: locals,
+                    importeds: importeds,
+                    detail: "同日关联证据指向多条不同本机咖啡记录，无法判重，已先剔除"
+                ))
+            }
+
+            let sortedCluster = memberIndices
+                .map { importeds[$0] }
+                .sorted(by: compareImportedCandidatesForPrimary)
+
+            if let lIdx = matchedLocalsForCluster.first {
+                matchedLocalIndices.insert(lIdx)
+                let local = locals[lIdx]
+                let primaryImp = sortedCluster[0]
+                let importedOrigins: [ExperimentCoffeeSourceOrigin] = sortedCluster.map {
+                    .importedDietEntry(spaceName: $0.record.spaceName, entry: $0.record.entry)
+                }
+                let linkNote = sortedCluster.count > 1
+                    ? "已依证据关联去重（本机与 \(sortedCluster.count) 条外来饮食同杯仅计 1 次）"
+                    : "已依证据关联去重（本机与外来饮食同杯仅计 1 次）"
+                mergedEvents.append(ExperimentCoffeeEvent(
+                    id: "dedup|\(local.localId.uuidString)|\(primaryImp.record.entry.id)",
+                    day: day,
+                    localHour: local.localHour,
+                    localMinute: local.localMinute,
+                    timeZoneId: local.timeZoneId,
+                    title: primaryImp.record.entry.title.isEmpty ? local.title : primaryImp.record.entry.title,
+                    cups: local.cups,
+                    caffeineMg: local.caffeineMg ?? primaryImp.caffeineMg ?? sortedCluster.compactMap(\.caffeineMg).first,
+                    origins: [local.origin] + importedOrigins,
+                    isDeduplicatedAcrossSources: true,
+                    evidenceLinkNote: linkNote
+                ))
+            } else {
+                unlinkedImportedClusters.append(sortedCluster)
+            }
+        }
+
+        let unmatchedLocals = locals.enumerated()
+            .filter { !matchedLocalIndices.contains($0.offset) }
+            .map(\.element)
+
+        // Ambiguous duplicate sources on the same day -> exclude rather than double-count!
+        if !unmatchedLocals.isEmpty && !unlinkedImportedClusters.isEmpty {
+            let unlinkedImporteds = unlinkedImportedClusters.flatMap { $0 }
+            return .ambiguous(ambiguousConflictExclusion(
+                day: day,
+                locals: unmatchedLocals,
+                importeds: unlinkedImporteds,
+                detail: "同日同时存在未关联的本机咖啡与外来饮食记录，无法判重，已先剔除"
+            ))
+        }
+
+        // Emit remaining unmatched clean local events
+        for local in unmatchedLocals {
+            mergedEvents.append(ExperimentCoffeeEvent(
+                id: "local|\(local.localId.uuidString)",
+                day: day,
+                localHour: local.localHour,
+                localMinute: local.localMinute,
+                timeZoneId: local.timeZoneId,
+                title: local.title,
+                cups: local.cups,
+                caffeineMg: local.caffeineMg,
+                origins: [local.origin]
+            ))
+        }
+
+        // Emit remaining imported clusters (deduplicating multi-record clusters such as doing + done)
+        for cluster in unlinkedImportedClusters {
+            let primaryImp = cluster[0]
+            if cluster.count > 1 {
+                let origins: [ExperimentCoffeeSourceOrigin] = cluster.map {
+                    .importedDietEntry(spaceName: $0.record.spaceName, entry: $0.record.entry)
+                }
+                mergedEvents.append(ExperimentCoffeeEvent(
+                    id: "dedup-imported|\(primaryImp.record.entry.sourceId)|\(primaryImp.record.entry.id)",
+                    day: day,
+                    localHour: primaryImp.localHour,
+                    localMinute: primaryImp.localMinute,
+                    timeZoneId: primaryImp.timeZoneId,
+                    title: primaryImp.record.entry.title,
+                    cups: primaryImp.cups ?? cluster.compactMap(\.cups).first,
+                    caffeineMg: primaryImp.caffeineMg ?? cluster.compactMap(\.caffeineMg).first,
+                    origins: origins,
+                    isDeduplicatedAcrossSources: true,
+                    evidenceLinkNote: "已依证据关联去重（饮食确认与已回写同杯仅计 1 次）"
+                ))
+            } else {
+                mergedEvents.append(ExperimentCoffeeEvent(
+                    id: "imported|\(primaryImp.record.entry.sourceId)|\(primaryImp.record.entry.id)",
+                    day: day,
+                    localHour: primaryImp.localHour,
+                    localMinute: primaryImp.localMinute,
+                    timeZoneId: primaryImp.timeZoneId,
+                    title: primaryImp.record.entry.title,
+                    cups: primaryImp.cups,
+                    caffeineMg: primaryImp.caffeineMg,
+                    origins: [.importedDietEntry(spaceName: primaryImp.record.spaceName, entry: primaryImp.record.entry)]
+                ))
+            }
+        }
+
+        return .resolved(mergedEvents)
+    }
+
+    // MARK: - Stage 5: Pair Candidate Day with Next-Day Wake-Up Sleep (d + 1)
+
+    private static func pairDay(
+        day: EventCalendarDay,
+        coffeeEvents: [ExperimentCoffeeEvent],
+        freeOrigins: [ExperimentNoCoffeeOrigin],
+        exclusions: [DayExclusionNote],
+        sleepIndex: SleepIndex
+    ) -> DayPairingOutcome {
+        if let tzExcl = exclusions.first(where: { $0.reason == .unknownTimeZone }) {
+            return .excluded(ExperimentExcludedDay(
+                id: "excl-\(day.isoString)-tz",
+                day: day,
+                reason: .unknownTimeZone,
+                detail: tzExcl.detail,
+                sourceSummaries: exclusions.map(\.summary)
+            ))
+        }
+        if let timeExcl = exclusions.first(where: { $0.reason == .missingTime }) {
+            return .excluded(ExperimentExcludedDay(
+                id: "excl-\(day.isoString)-time",
+                day: day,
+                reason: .missingTime,
+                detail: timeExcl.detail,
+                sourceSummaries: exclusions.map(\.summary)
+            ))
+        }
+        if !coffeeEvents.isEmpty && !freeOrigins.isEmpty {
+            return .excluded(ExperimentExcludedDay(
+                id: "excl-\(day.isoString)-conflict",
+                day: day,
+                reason: .ambiguousDuplicateSource,
+                detail: "同日同时存在咖啡摄入与明确无摄入记录，无法判重",
+                sourceSummaries: coffeeEvents.map(\.title) + freeOrigins.map(\.displayTitle)
+            ))
+        }
+
+        if coffeeEvents.isEmpty && freeOrigins.isEmpty {
+            if let firstExcl = exclusions.first {
+                return .excluded(ExperimentExcludedDay(
+                    id: "excl-\(day.isoString)-\(firstExcl.reason.rawValue)",
+                    day: day,
+                    reason: firstExcl.reason,
+                    detail: firstExcl.detail,
+                    sourceSummaries: exclusions.map(\.summary)
+                ))
+            }
+            return .none
+        }
+
+        let candidateGroup: ExperimentGroupKind
+        if !coffeeEvents.isEmpty {
+            if coffeeEvents.contains(where: \.isLateCoffee) {
+                candidateGroup = .lateCoffee
+            } else {
+                return .excluded(ExperimentExcludedDay(
+                    id: "excl-\(day.isoString)-early",
+                    day: day,
+                    reason: .earlyCoffeeOnly,
+                    detail: "仅 14:00 前摄入，未归入两组",
+                    sourceSummaries: coffeeEvents.map { "\($0.localTimeText) \($0.title)" }
+                ))
+            }
+        } else {
+            candidateGroup = .explicitNoCoffee
+        }
+
+        let wakeDay = day.addingDays(1)
+        if let sleep = sleepIndex.validByWakeDay[wakeDay] {
+            let sortedEvents = coffeeEvents.sorted { ($0.localHour, $0.localMinute, $0.id) < ($1.localHour, $1.localMinute, $1.id) }
+            return .paired(ExperimentPairedDay(
+                day: day,
+                wakeDay: wakeDay,
+                group: candidateGroup,
+                coffeeEvents: sortedEvents,
+                noCoffeeOrigins: freeOrigins,
+                sleepRecord: sleep
+            ))
+        } else if let sleepExcl = sleepIndex.invalidByWakeDay[wakeDay] {
+            return .excluded(ExperimentExcludedDay(
+                id: "excl-\(day.isoString)-sleep-\(sleepExcl.reason.rawValue)",
+                day: day,
+                reason: sleepExcl.reason,
+                detail: sleepExcl.detail,
+                sourceSummaries: [sleepExcl.summary]
+            ))
+        } else {
+            return .excluded(ExperimentExcludedDay(
+                id: "excl-\(day.isoString)-nosleep",
+                day: day,
+                reason: .missingNextDaySleep,
+                detail: "缺少次日（\(wakeDay.isoString)）有效睡眠记录，不按 0 小时计算",
+                sourceSummaries: candidateGroup == .lateCoffee
+                    ? coffeeEvents.map { "\($0.localTimeText) \($0.title)" }
+                    : freeOrigins.map(\.displayTitle)
+            ))
+        }
+    }
+
     // MARK: - Helpers
+
+    private static func phasePreferenceRank(_ phase: String) -> Int {
+        switch phase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "done": return 0
+        case "doing": return 1
+        default: return 2
+        }
+    }
+
+    private static func compareImportedCandidatesForPrimary(
+        _ lhs: ImportedCoffeeCandidate,
+        _ rhs: ImportedCoffeeCandidate
+    ) -> Bool {
+        let lhsRank = phasePreferenceRank(lhs.record.entry.phase)
+        let rhsRank = phasePreferenceRank(rhs.record.entry.phase)
+        if lhsRank != rhsRank {
+            return lhsRank < rhsRank
+        }
+        return lhs.record.entry.id < rhs.record.entry.id
+    }
+
+    private static func ambiguousConflictExclusion(
+        day: EventCalendarDay,
+        locals: [LocalCoffeeCandidate],
+        importeds: [ImportedCoffeeCandidate],
+        detail: String
+    ) -> ExperimentExcludedDay {
+        let summaries = locals.map { "本机：\($0.title) \($0.localTimeText)" }
+            + importeds.map { "外来：\($0.record.entry.title) \($0.localTimeText)" }
+        return ExperimentExcludedDay(
+            id: "excl-\(day.isoString)-ambiguous",
+            day: day,
+            reason: .ambiguousDuplicateSource,
+            detail: detail,
+            sourceSummaries: summaries
+        )
+    }
+
+    private static func compareExcludedDays(_ lhs: ExperimentExcludedDay, _ rhs: ExperimentExcludedDay) -> Bool {
+        switch (lhs.day, rhs.day) {
+        case (.some(let lDay), .some(let rDay)):
+            if lDay != rDay { return lDay > rDay }
+            return lhs.id < rhs.id
+        case (.some, .none):
+            return true
+        case (.none, .some):
+            return false
+        case (.none, .none):
+            return lhs.id < rhs.id
+        }
+    }
 
     private static func buildGroupSummary(
         group: ExperimentGroupKind,
@@ -653,9 +934,7 @@ public enum ExperimentComparisonEngine {
         return ExperimentGroupSummary(
             group: group,
             pairedDays: days,
-            meanSleepHours: mean,
-            minSleepHours: hours.min(),
-            maxSleepHours: hours.max()
+            meanSleepHours: mean
         )
     }
 
@@ -789,6 +1068,15 @@ public enum ExperimentComparisonEngine {
         return trimmed.isEmpty || trimmed == "unknown" || trimmed == "未知" || trimmed == "none" || trimmed == "null"
     }
 
+    private static func explicitTimeZone(from values: [String: PackageValue]) -> TimeZone? {
+        for key in ["timezone", "tz", "time_zone"] {
+            if case .string(let raw) = values[key], let parsed = parseTimeZone(raw) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
     private static func resolveTimeZone(
         values: [String: PackageValue],
         declaredFields: Set<String>,
@@ -864,17 +1152,32 @@ public enum ExperimentComparisonEngine {
         return nil
     }
 
-    private static func extractSleepWakeDay(from values: [String: PackageValue]) -> EventCalendarDay? {
+    private static func extractSleepWakeDay(
+        from values: [String: PackageValue],
+        defaultTimeZone: TimeZone
+    ) -> EventCalendarDay? {
         for key in ["wake_date", "record_date", "date"] {
             if let raw = stringValue(values[key]),
                let day = EventCalendarDay(isoString: String(raw.prefix(10))) {
                 return day
             }
         }
+        if let raw = stringValue(values["wake_time"]) {
+            if let date = SpaceDateFormatter.parseISO8601(raw) {
+                let tz = explicitTimeZone(from: values) ?? parseISOTimeZoneOffset(from: raw) ?? defaultTimeZone
+                return EventCalendarDay(date: date, timeZone: tz)
+            }
+            if raw.count >= 10, let day = EventCalendarDay(isoString: String(raw.prefix(10))) {
+                return day
+            }
+        }
         return nil
     }
 
-    private static func extractDietDay(from values: [String: PackageValue], defaultTimeZone: TimeZone) -> EventCalendarDay? {
+    private static func extractDietDay(
+        from values: [String: PackageValue],
+        defaultTimeZone: TimeZone
+    ) -> EventCalendarDay? {
         for key in ["record_date", "date"] {
             if let raw = stringValue(values[key]),
                let day = EventCalendarDay(isoString: String(raw.prefix(10))) {
@@ -883,7 +1186,7 @@ public enum ExperimentComparisonEngine {
         }
         if let raw = stringValue(values["occurred_at"]) ?? stringValue(values["record_time"]) {
             if let date = SpaceDateFormatter.parseISO8601(raw) {
-                let tz = parseISOTimeZoneOffset(from: raw) ?? defaultTimeZone
+                let tz = explicitTimeZone(from: values) ?? parseISOTimeZoneOffset(from: raw) ?? defaultTimeZone
                 return EventCalendarDay(date: date, timeZone: tz)
             }
             if raw.count >= 10, let day = EventCalendarDay(isoString: String(raw.prefix(10))) {

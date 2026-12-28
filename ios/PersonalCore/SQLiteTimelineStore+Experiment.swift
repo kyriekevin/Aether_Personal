@@ -1,6 +1,11 @@
 import Foundation
 import SQLite3
 
+private struct ExperimentSourceCategoryKey: Hashable {
+    let sourceId: String
+    let categoryKey: String
+}
+
 extension SQLiteTimelineStore: ExperimentStore {
     /// Additive PA-17 tables: opening archives from earlier tickets creates empty
     /// `experiment_caffeine_free_days` and `experiment_coffee_evidence_links` tables without
@@ -47,13 +52,19 @@ extension SQLiteTimelineStore: ExperimentStore {
 
     public func fetchExperimentSourceEntries() throws -> [ExperimentSourceEntryRecord] {
         let sources = try fetchSources()
-        var fieldsBySourceAndCategory: [String: Set<String>] = [:]
+        var fieldsBySourceAndCategory: [ExperimentSourceCategoryKey: Set<String>] = [:]
         for source in sources {
             for cat in source.categories {
-                let key = "\(source.id)|\(cat.categoryKey.lowercased())"
+                let key = ExperimentSourceCategoryKey(
+                    sourceId: source.id,
+                    categoryKey: cat.categoryKey.lowercased()
+                )
                 fieldsBySourceAndCategory[key] = Set(cat.fields.map { $0.lowercased() })
             }
         }
+
+        let allowedKeys = ExperimentComparisonEngine.relevantCategoryKeys.sorted()
+        let placeholders = Array(repeating: "?", count: allowedKeys.count).joined(separator: ", ")
 
         lock.lock()
         defer { lock.unlock() }
@@ -64,7 +75,7 @@ extension SQLiteTimelineStore: ExperimentStore {
                    s.source_instance, s.space_id, s.scope_id, s.space_name
             FROM space_entries e
             JOIN space_sources s ON s.id = e.source_id
-            WHERE lower(e.category_key) IN ('meal_drink', 'diet', 'caffeine', 'coffee', 'drink', 'sleep', 'sleep_log', 'body_metric', 'health_sleep')
+            WHERE lower(e.category_key) IN (\(placeholders))
             ORDER BY e.source_id ASC, e.seq ASC;
             """
         var stmt: OpaquePointer?
@@ -72,6 +83,9 @@ extension SQLiteTimelineStore: ExperimentStore {
             throw TimelineStoreError.storageUnavailable(lastErrorMessage())
         }
         defer { sqlite3_finalize(stmt) }
+        for (idx, key) in allowedKeys.enumerated() {
+            sqlite3_bind_text(stmt, Int32(idx + 1), key, -1, sqliteTransient)
+        }
 
         var records: [ExperimentSourceEntryRecord] = []
         while true {
@@ -93,7 +107,7 @@ extension SQLiteTimelineStore: ExperimentStore {
                       let spaceName = columnText(stmt, 13) else {
                     throw TimelineStoreError.storageUnavailable("Corrupt space entry row in local archive")
                 }
-                guard let values = Self.fastDecodeExperimentValues(Data(valuesJSON.utf8)) else {
+                guard let values = Self.fastDecodePackageValues(Data(valuesJSON.utf8)) else {
                     throw TimelineStoreError.storageUnavailable("Corrupt space entry values in local archive")
                 }
                 let entry = StoredSpaceEntry(
@@ -114,7 +128,10 @@ extension SQLiteTimelineStore: ExperimentStore {
                         observedAt: observedAtText
                     )
                 )
-                let lookupKey = "\(sourceId)|\(categoryKey.lowercased())"
+                let lookupKey = ExperimentSourceCategoryKey(
+                    sourceId: sourceId,
+                    categoryKey: categoryKey.lowercased()
+                )
                 records.append(ExperimentSourceEntryRecord(
                     spaceName: spaceName,
                     declaredCategoryFields: fieldsBySourceAndCategory[lookupKey] ?? [],
@@ -272,38 +289,6 @@ extension SQLiteTimelineStore: ExperimentStore {
         }
     }
 
-    public func detachExperimentCoffeeEvidence(id: UUID) throws -> ExperimentCoffeeEvidenceLink {
-        lock.lock()
-        defer { lock.unlock() }
-        return try withTransaction {
-            guard let existing = try experimentLinkLocked(id: id) else {
-                throw TimelineStoreError.experimentLinkNotFound
-            }
-            if existing.state == .detached {
-                return existing
-            }
-            let nowMs = Self.toEpochMs(clock.now())
-            try runStatement(
-                """
-                UPDATE experiment_coffee_evidence_links
-                SET source_id = NULL, source_entry_id = NULL, state = 'detached',
-                    revision = revision + 1, updated_at_ms = ?
-                WHERE id = ?;
-                """
-            ) { stmt in
-                sqlite3_bind_int64(stmt, 1, nowMs)
-                sqlite3_bind_text(stmt, 2, id.uuidString, -1, sqliteTransient)
-            }
-            if faultInjector.consumeFailureIfArmed() {
-                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
-            }
-            guard let updated = try experimentLinkLocked(id: id) else {
-                throw TimelineStoreError.storageUnavailable("Corrupt experiment coffee evidence link row")
-            }
-            return updated
-        }
-    }
-
     /// Called inside `revokeSource` transaction so revoked source references are cleared immediately.
     func detachExperimentCoffeeLinksForRevokedSourcesLocked(sourceIds: [String], nowMs: Int64) throws {
         for sourceId in sourceIds {
@@ -342,13 +327,15 @@ extension SQLiteTimelineStore: ExperimentStore {
 
     private func importedDietEntryExistsLocked(sourceId: String, entryId: String) throws -> Bool {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        let dietKeys = ExperimentComparisonEngine.dietCategoryKeys.sorted()
+        let placeholders = Array(repeating: "?", count: dietKeys.count).joined(separator: ", ")
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(
             db,
             """
             SELECT 1 FROM space_entries
             WHERE source_id = ? AND entry_id = ?
-              AND lower(category_key) IN ('meal_drink', 'diet', 'caffeine', 'coffee', 'drink')
+              AND lower(category_key) IN (\(placeholders))
             LIMIT 1;
             """,
             -1,
@@ -360,6 +347,9 @@ extension SQLiteTimelineStore: ExperimentStore {
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, sourceId, -1, sqliteTransient)
         sqlite3_bind_text(stmt, 2, entryId, -1, sqliteTransient)
+        for (idx, key) in dietKeys.enumerated() {
+            sqlite3_bind_text(stmt, Int32(idx + 3), key, -1, sqliteTransient)
+        }
         return sqlite3_step(stmt) == SQLITE_ROW
     }
 
@@ -488,58 +478,5 @@ extension SQLiteTimelineStore: ExperimentStore {
             }
         }
         return links
-    }
-
-    /// Fast zero-throw JSON object decoder for `[String: PackageValue]`.
-    private static func fastDecodeExperimentValues(_ data: Data) -> [String: PackageValue]? {
-        guard let raw = try? JSONSerialization.jsonObject(with: data, options: []),
-              let dict = raw as? [String: Any] else {
-            return nil
-        }
-        var out: [String: PackageValue] = [:]
-        out.reserveCapacity(dict.count)
-        for (key, value) in dict {
-            guard let converted = convertExperimentJSONValue(value) else { return nil }
-            out[key] = converted
-        }
-        return out
-    }
-
-    private static func convertExperimentJSONValue(_ raw: Any) -> PackageValue? {
-        if raw is NSNull {
-            return .null
-        }
-        if let str = raw as? String {
-            return .string(str)
-        }
-        if let num = raw as? NSNumber {
-            if CFGetTypeID(num) == CFBooleanGetTypeID() {
-                return .bool(num.boolValue)
-            }
-            let objCType = num.objCType.pointee
-            if objCType == CChar(UnicodeScalar("d").value) || objCType == CChar(UnicodeScalar("f").value) {
-                return .double(num.doubleValue)
-            }
-            return .int(num.int64Value)
-        }
-        if let arr = raw as? [Any] {
-            var converted: [PackageValue] = []
-            converted.reserveCapacity(arr.count)
-            for elem in arr {
-                guard let item = convertExperimentJSONValue(elem) else { return nil }
-                converted.append(item)
-            }
-            return .array(converted)
-        }
-        if let obj = raw as? [String: Any] {
-            var converted: [String: PackageValue] = [:]
-            converted.reserveCapacity(obj.count)
-            for (k, v) in obj {
-                guard let item = convertExperimentJSONValue(v) else { return nil }
-                converted[k] = item
-            }
-            return .object(converted)
-        }
-        return nil
     }
 }

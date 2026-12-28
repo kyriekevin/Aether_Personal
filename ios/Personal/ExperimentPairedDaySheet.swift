@@ -73,7 +73,7 @@ struct ExperimentPairedDaySheet: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .detailSectionCard()
+        .experimentSectionCard()
     }
 
     private var coffeeOrControlSideCard: some View {
@@ -130,7 +130,7 @@ struct ExperimentPairedDaySheet: View {
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
                         case .importedDietEntry(let spaceName, let entry):
-                            provenanceBlock(spaceName: spaceName, entry: entry)
+                            importedDietProvenanceBlock(spaceName: spaceName, entry: entry)
                         }
                     }
                     .padding(12)
@@ -142,7 +142,7 @@ struct ExperimentPairedDaySheet: View {
                 }
             }
         }
-        .detailSectionCard()
+        .experimentSectionCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("experiment.detail.coffeeSide")
     }
@@ -182,7 +182,7 @@ struct ExperimentPairedDaySheet: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             case .importedDietEntry(let spaceName, let entry):
-                provenanceBlock(spaceName: spaceName, entry: entry)
+                importedDietProvenanceBlock(spaceName: spaceName, entry: entry)
             }
         }
         .padding(.top, 4)
@@ -211,7 +211,7 @@ struct ExperimentPairedDaySheet: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Text("状态：\(sleep.status)（\(sleep.phase)） · 时区：\(sleep.timeZoneId)")
+                Text("状态：\(Self.localizedStatusText(status: sleep.status, phase: sleep.phase)) · 时区：\(sleep.timeZoneId)")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
 
@@ -225,6 +225,7 @@ struct ExperimentPairedDaySheet: View {
                    let audit = spacesViewModel.sourceAuditDetails(sourceId: sleep.provenance.sourceId) {
                     NavigationLink {
                         ExperimentReadOnlySpaceAuditView(
+                            navigationTitle: "只读健康空间详情",
                             source: audit.source,
                             entries: audit.entries,
                             highlightedEntryId: sleep.provenance.entryId,
@@ -246,34 +247,78 @@ struct ExperimentPairedDaySheet: View {
                     .fill(Color(.tertiarySystemGroupedBackground))
             )
         }
-        .detailSectionCard()
+        .experimentSectionCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("experiment.detail.sleepSide")
     }
 
     @ViewBuilder
-    private func provenanceBlock(spaceName: String, entry: StoredSpaceEntry) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("\(entry.title) · \(entry.status)（\(entry.phase)）")
+    private func importedDietProvenanceBlock(spaceName: String, entry: StoredSpaceEntry) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(entry.title) · \(Self.localizedStatusText(status: entry.status, phase: entry.phase))")
                 .font(.footnote)
                 .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
             Text(provenanceLine(spaceName: spaceName, provenance: entry.provenance))
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let spacesViewModel,
+               let audit = spacesViewModel.sourceAuditDetails(sourceId: entry.provenance.sourceId) {
+                NavigationLink {
+                    ExperimentReadOnlySpaceAuditView(
+                        navigationTitle: "只读饮食空间详情",
+                        source: audit.source,
+                        entries: audit.entries,
+                        highlightedEntryId: entry.provenance.entryId,
+                        formatObserved: { spacesViewModel.formatObserved($0) }
+                    )
+                } label: {
+                    Label("查看只读饮食空间详情", systemImage: "square.stack.3d.up")
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("experiment.detail.openDietSpace")
+            }
         }
     }
 
     private func provenanceLine(spaceName: String, provenance: SpaceProvenance) -> String {
         "出处：\(spaceName) / \(provenance.sourceInstance) / \(provenance.spaceId) / \(provenance.categoryKey) / \(provenance.entryId) · 指纹 \(String(provenance.fingerprint.prefix(12))) · 采集 \(provenance.observedAt)"
     }
+
+    static func localizedStatusText(status: String, phase: String) -> String {
+        let trimmedStatus = status.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localizedPhase: String? = switch phase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "doing": "进行中"
+        case "done": "已完成"
+        case "cancelled", "canceled": "已取消"
+        default: nil
+        }
+        if !trimmedStatus.isEmpty {
+            if let localizedPhase, !trimmedStatus.contains(localizedPhase) {
+                return "\(trimmedStatus)（\(localizedPhase)）"
+            }
+            return trimmedStatus
+        }
+        return localizedPhase ?? "状态未知"
+    }
 }
 
 private struct ExperimentReadOnlySpaceAuditView: View {
+    let navigationTitle: String
     let source: ImportedSpaceSource
     let entries: [StoredSpaceEntry]
     let highlightedEntryId: String
     let formatObserved: (String) -> String
+
+    private var orderedEntries: [StoredSpaceEntry] {
+        let highlighted = entries.filter { $0.id == highlightedEntryId }
+        let others = entries.filter { $0.id != highlightedEntryId }
+        return highlighted + others
+    }
 
     var body: some View {
         ScrollView {
@@ -290,27 +335,32 @@ private struct ExperimentReadOnlySpaceAuditView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                .detailSectionCard()
+                .experimentSectionCard()
 
-                ForEach(entries) { entry in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
+                ForEach(orderedEntries) { entry in
+                    VStack(alignment: .leading, spacing: 6) {
+                        AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
                             Text(entry.title)
                                 .font(.subheadline.weight(.semibold))
-                            Spacer()
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("experiment.audit.entryTitle.\(entry.id)")
+                        } trailing: {
                             if entry.id == highlightedEntryId {
                                 Label("当前配对", systemImage: "checkmark.seal.fill")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.indigo)
+                                    .accessibilityIdentifier("experiment.audit.currentPairedBadge")
                             }
                         }
-                        Text("\(entry.categoryName) · \(entry.status)（\(entry.phase)） · ID \(entry.id)")
+                        Text("\(entry.categoryName) · \(ExperimentPairedDaySheet.localizedStatusText(status: entry.status, phase: entry.phase)) · ID \(entry.id)")
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         if !entry.values.isEmpty {
                             Text(entry.formattedValues)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .padding(12)
@@ -319,24 +369,15 @@ private struct ExperimentReadOnlySpaceAuditView: View {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .fill(entry.id == highlightedEntryId ? Color.indigo.opacity(0.08) : Color(.secondarySystemGroupedBackground))
                     )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("experiment.audit.entry.\(entry.id)")
                 }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle("只读健康空间详情")
+        .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private extension View {
-    func detailSectionCard() -> some View {
-        padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
     }
 }

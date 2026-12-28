@@ -62,7 +62,9 @@ struct ExperimentScreen: View {
         .onAppear {
             _ = viewModel.reload()
         }
-        .sheet(item: $selectedPairedDay) { pairedDay in
+        .sheet(item: $selectedPairedDay, onDismiss: {
+            _ = viewModel.reload()
+        }) { pairedDay in
             ExperimentPairedDaySheet(
                 pairedDay: pairedDay,
                 spacesViewModel: spacesViewModel,
@@ -544,7 +546,7 @@ struct ExperimentScreen: View {
     }
 }
 
-private extension View {
+extension View {
     func experimentSectionCard() -> some View {
         padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)

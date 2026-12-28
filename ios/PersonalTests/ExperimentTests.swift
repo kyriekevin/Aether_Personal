@@ -735,4 +735,212 @@ final class ExperimentTests: XCTestCase {
         XCTAssertEqual(try dec31Store.fetchExperimentCaffeineFreeDays().count, 0)
         XCTAssertEqual(try dec31Store.fetchExperimentCoffeeEvidenceLinks().count, 0)
     }
+
+    // MARK: - Review Fixes (RED -> GREEN): Same-Cup Multi-Imported Dedup & Date/TZ Edge Cases
+
+    @MainActor
+    func testReviewFix_ImportedDoingAndDoneSameEvidenceRefDeduplicatesToOneCup() throws {
+        let storeURL = tempDir.appendingPathComponent("review-fix-dedup.sqlite")
+
+        // Day 2026-12-18: local quick coffee + TWO imported diet entries (doing + done) referencing that same cup
+        let dec18Store = try SQLiteTimelineStore(
+            storageURL: storeURL,
+            clock: ExperimentFixedClock(date: try makeDate(2026, 12, 18, 15, 0), timeZone: tz)
+        )
+        let qc18 = try dec18Store.recordQuickCoffee(requestId: "rf-qc-18", caffeineMg: nil).log
+
+        // Day 2026-12-19: local quick coffee + persisted link to doing entry + done entry sharing evidence_ref
+        let dec19Store = try SQLiteTimelineStore(
+            storageURL: storeURL,
+            clock: ExperimentFixedClock(date: try makeDate(2026, 12, 19, 16, 0), timeZone: tz)
+        )
+        let qc19 = try dec19Store.recordQuickCoffee(requestId: "rf-qc-19", caffeineMg: nil).log
+
+        let store = try SQLiteTimelineStore(
+            storageURL: storeURL,
+            clock: ExperimentFixedClock(date: try makeDate(2026, 12, 26, 12, 34), timeZone: tz)
+        )
+
+        let pkg = try makeHealthPackage(
+            categories: [defaultSleepCategory(), defaultDietCategory()],
+            entries: [
+                // (a) Day 2026-12-17: NO local record; doing confirmation + done writeback share evidence_ref -> MUST be 1 cup!
+                makeDietEntry(
+                    id: "diet-17-doing",
+                    title: "冰美式（饮食确认）",
+                    recordDate: "2026-12-17",
+                    recordTime: "15:00",
+                    caffeineMg: 120,
+                    cups: 1,
+                    evidenceRef: "diet-cup-17",
+                    phase: "doing"
+                ),
+                makeDietEntry(
+                    id: "diet-17-done",
+                    title: "冰美式（已回写）",
+                    recordDate: "2026-12-17",
+                    recordTime: "15:00",
+                    caffeineMg: 120,
+                    cups: 1,
+                    evidenceRef: "diet-cup-17",
+                    phase: "done"
+                ),
+                // (b1) Day 2026-12-18: local qc18 + TWO imported entries both referencing quick_coffee:<qc18.id> -> MUST be 1 cup!
+                makeDietEntry(
+                    id: "diet-18-doing",
+                    title: "冷萃（饮食确认）",
+                    recordDate: "2026-12-18",
+                    recordTime: "15:00",
+                    caffeineMg: 135,
+                    evidenceRef: "quick_coffee:\(qc18.id.uuidString)",
+                    phase: "doing"
+                ),
+                makeDietEntry(
+                    id: "diet-18-done",
+                    title: "冷萃（已回写）",
+                    recordDate: "2026-12-18",
+                    recordTime: "15:00",
+                    caffeineMg: 135,
+                    evidenceRef: "quick_coffee:\(qc18.id.uuidString)",
+                    phase: "done"
+                ),
+                // (b2) Day 2026-12-19: local qc19 persisted-linked to doing entry, while done entry shares evidence_ref -> MUST be 1 cup!
+                makeDietEntry(
+                    id: "diet-19-doing",
+                    title: "澳白（饮食确认）",
+                    recordDate: "2026-12-19",
+                    recordTime: "16:00",
+                    caffeineMg: 110,
+                    evidenceRef: "diet-cup-19",
+                    phase: "doing"
+                ),
+                makeDietEntry(
+                    id: "diet-19-done",
+                    title: "澳白（已回写）",
+                    recordDate: "2026-12-19",
+                    recordTime: "16:00",
+                    caffeineMg: 110,
+                    evidenceRef: "diet-cup-19",
+                    phase: "done"
+                ),
+                makeSleepEntry(id: "s-18", wakeDate: "2026-12-18", sleepHours: 6.0),
+                makeSleepEntry(id: "s-19", wakeDate: "2026-12-19", sleepHours: 7.0),
+                makeSleepEntry(id: "s-20", wakeDate: "2026-12-20", sleepHours: 8.0)
+            ]
+        )
+        _ = try store.applyPackage(pkg)
+        _ = try store.linkExperimentCoffeeEvidence(
+            localKind: .quickCoffee,
+            localId: qc19.id,
+            sourceId: pkg.sourceId,
+            sourceEntryId: "diet-19-doing"
+        )
+
+        let snapshot = try evaluateStore(store)
+        XCTAssertEqual(snapshot.lateCoffeeGroup.dayCount, 3)
+
+        // (a) Imported-only doing + done sharing evidence_ref -> 1 deduplicated cup preferring done
+        let dec17 = try XCTUnwrap(snapshot.lateCoffeeGroup.pairedDays.first { $0.day == EventCalendarDay(year: 2026, month: 12, day: 17) })
+        XCTAssertEqual(dec17.coffeeEvents.count, 1, "Two imported diet entries (doing + done) sharing evidence_ref must deduplicate to 1 cup")
+        XCTAssertTrue(dec17.coffeeEvents[0].isDeduplicatedAcrossSources)
+        XCTAssertEqual(dec17.coffeeEvents[0].title, "冰美式（已回写）", "Deduplicated imported cup must prefer done over doing")
+        XCTAssertEqual(dec17.coffeeEvents[0].origins.count, 2, "Both doing and done provenance origins must be preserved")
+        XCTAssertEqual(dec17.coffeeEvents[0].cups, 1)
+        XCTAssertEqual(dec17.coffeeEvents[0].caffeineMg, 120)
+
+        // (b1) Local + doing + done via evidence_ref -> 1 deduplicated cup with 3 origins preferring done
+        let dec18 = try XCTUnwrap(snapshot.lateCoffeeGroup.pairedDays.first { $0.day == EventCalendarDay(year: 2026, month: 12, day: 18) })
+        XCTAssertEqual(dec18.coffeeEvents.count, 1, "Local coffee + two imported diet entries (doing + done) referencing same cup must deduplicate to 1 cup")
+        XCTAssertTrue(dec18.coffeeEvents[0].isDeduplicatedAcrossSources)
+        XCTAssertEqual(dec18.coffeeEvents[0].title, "冷萃（已回写）")
+        XCTAssertEqual(dec18.coffeeEvents[0].origins.count, 3)
+        XCTAssertEqual(dec18.coffeeEvents[0].cups, 1)
+        XCTAssertEqual(dec18.coffeeEvents[0].caffeineMg, 135)
+
+        // (b2) Local + persisted-linked doing + shared-ref done -> 1 deduplicated cup with 3 origins preferring done
+        let dec19 = try XCTUnwrap(snapshot.lateCoffeeGroup.pairedDays.first { $0.day == EventCalendarDay(year: 2026, month: 12, day: 19) })
+        XCTAssertEqual(dec19.coffeeEvents.count, 1, "Local coffee linked to doing + done sharing evidence_ref must deduplicate to 1 cup")
+        XCTAssertTrue(dec19.coffeeEvents[0].isDeduplicatedAcrossSources)
+        XCTAssertEqual(dec19.coffeeEvents[0].title, "澳白（已回写）")
+        XCTAssertEqual(dec19.coffeeEvents[0].origins.count, 3)
+    }
+
+    @MainActor
+    func testReviewFix_DietOccurredAtWithExplicitTimeZoneAndSleepWakeTimeExtraction() throws {
+        let storeURL = tempDir.appendingPathComponent("review-fix-tz-waketime.sqlite")
+        let store = try SQLiteTimelineStore(
+            storageURL: storeURL,
+            clock: ExperimentFixedClock(date: try makeDate(2026, 12, 26, 12, 34), timeZone: tz)
+        )
+
+        // Diet entry omits record_date/date; occurred_at is 2026-12-18T00:30:00Z with timezone America/New_York (UTC-5)
+        // -> local day MUST be 2026-12-17, local time 19:30 (prevents UTC midnight split!).
+        let dietNoRecordDate: [String: PackageValue] = [
+            "id": .string("diet-ny-iso"),
+            "space_id": .string("health-synth"),
+            "category_key": .string("meal_drink"),
+            "title": .string("纽约晚间浓缩"),
+            "status": .string("已确认"),
+            "phase": .string("done"),
+            "values": .object([
+                "occurred_at": .string("2026-12-18T00:30:00Z"),
+                "timezone": .string("America/New_York"),
+                "caffeine_mg": .int(100)
+            ]),
+            "created": .string("2026-12-26T04:34:00Z"),
+            "updated": .string("2026-12-26T04:34:00Z"),
+            "fingerprint": .string(spaceSHA256Hex("diet|diet-ny-iso")),
+            "observed_at": .string("2026-12-26T04:34:00Z")
+        ]
+
+        // Sleep entry omits wake_date/record_date/date; provides ONLY wake_time = 2026-12-18T12:15:00Z with America/New_York
+        // -> wake day MUST resolve to 2026-12-18!
+        let sleepWakeTimeOnly: [String: PackageValue] = [
+            "id": .string("slp-waketime-18"),
+            "space_id": .string("health-synth"),
+            "category_key": .string("sleep"),
+            "title": .string("纽约次日睡眠"),
+            "status": .string("已确认"),
+            "phase": .string("done"),
+            "values": .object([
+                "wake_time": .string("2026-12-18T12:15:00Z"),
+                "sleep_hours": .double(6.5),
+                "timezone": .string("America/New_York")
+            ]),
+            "created": .string("2026-12-26T04:34:00Z"),
+            "updated": .string("2026-12-26T04:34:00Z"),
+            "fingerprint": .string(spaceSHA256Hex("sleep|slp-waketime-18")),
+            "observed_at": .string("2026-12-26T04:34:00Z")
+        ]
+
+        let sleepCat: [String: PackageValue] = [
+            "space_id": .string("health-synth"),
+            "category_key": .string("sleep"),
+            "category_name": .string("睡眠"),
+            "kind": .string("business"),
+            "fields": .array([.string("wake_time"), .string("sleep_hours"), .string("timezone")])
+        ]
+        let dietCat: [String: PackageValue] = [
+            "space_id": .string("health-synth"),
+            "category_key": .string("meal_drink"),
+            "category_name": .string("饮食"),
+            "kind": .string("business"),
+            "fields": .array([.string("occurred_at"), .string("timezone"), .string("caffeine_mg")])
+        ]
+
+        let pkg = try makeHealthPackage(
+            categories: [sleepCat, dietCat],
+            entries: [dietNoRecordDate, sleepWakeTimeOnly]
+        )
+        _ = try store.applyPackage(pkg)
+
+        let snapshot = try evaluateStore(store)
+        XCTAssertEqual(snapshot.lateCoffeeGroup.dayCount, 1, "Occurred_at in explicit America/New_York must map to local day 2026-12-17 and pair with wake_time sleep on 2026-12-18")
+        let paired = try XCTUnwrap(snapshot.lateCoffeeGroup.pairedDays.first)
+        XCTAssertEqual(paired.day, EventCalendarDay(year: 2026, month: 12, day: 17))
+        XCTAssertEqual(paired.wakeDay, EventCalendarDay(year: 2026, month: 12, day: 18))
+        XCTAssertEqual(paired.coffeeEvents.first?.localTimeText, "19:30")
+        XCTAssertEqual(paired.coffeeEvents.first?.timeZoneId, "America/New_York")
+        XCTAssertEqual(paired.sleepRecord.durationHours, 6.5, accuracy: 0.0001)
+    }
 }
