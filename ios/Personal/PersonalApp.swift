@@ -24,8 +24,10 @@ struct PersonalApp: App {
     @State private var spendViewModel: SpendViewModel
     @State private var screenshotViewModel: ScreenshotViewModel
     @State private var placesViewModel: PlacesViewModel
+    @State private var privacyViewModel: PrivacyViewModel
     #if DEBUG
     private let screenshotFixtureProvider: DebugScreenshotFixtureProvider?
+    private let privacyDebugExportDirectory: URL?
     #endif
 
     init() {
@@ -134,6 +136,46 @@ struct PersonalApp: App {
         )
         placesVM.loadPlaces()
 
+        let privacyVM = PrivacyViewModel(
+            storeFactory: makeStore,
+            shareQueue: shareQueue,
+            clock: clock,
+            onDidConfirmDeletion: { scope in
+                switch scope {
+                case .importedSourcesAndCaches:
+                    noteParseVM.clearAllInMemoryState()
+                    _ = spacesVM.loadSources()
+                    photoReviewVM.resetAfterPrivacyWipe()
+                    _ = spendVM.reload()
+                case .ownPersonalData:
+                    noteParseVM.clearAllInMemoryState()
+                    _ = vm.loadEntries()
+                    spacesVM.performSearch()
+                    _ = savedLinksVM.loadLinks()
+                    photoReviewVM.resetAfterPrivacyWipe()
+                    _ = quickCoffeeVM.loadLogs()
+                    _ = matterVM.loadMatters()
+                    _ = spendVM.reload()
+                    screenshotVM.resetSession()
+                    _ = screenshotVM.loadExtractions()
+                    _ = placesVM.loadPlaces()
+                case .allLocalData:
+                    noteParseVM.clearAllInMemoryState()
+                    _ = vm.loadEntries()
+                    _ = spacesVM.loadSources()
+                    _ = savedLinksVM.loadLinks()
+                    photoReviewVM.resetAfterPrivacyWipe()
+                    _ = quickCoffeeVM.loadLogs()
+                    _ = matterVM.loadMatters()
+                    _ = spendVM.reload()
+                    screenshotVM.resetSession()
+                    _ = screenshotVM.loadExtractions()
+                    _ = placesVM.loadPlaces()
+                }
+            }
+        )
+        privacyVM.loadInventory()
+
         _viewModel = State(initialValue: vm)
         _spacesViewModel = State(initialValue: spacesVM)
         _savedLinksViewModel = State(initialValue: savedLinksVM)
@@ -144,8 +186,10 @@ struct PersonalApp: App {
         _spendViewModel = State(initialValue: spendVM)
         _screenshotViewModel = State(initialValue: screenshotVM)
         _placesViewModel = State(initialValue: placesVM)
+        _privacyViewModel = State(initialValue: privacyVM)
         #if DEBUG
         self.screenshotFixtureProvider = Self.resolveScreenshotFixtureProvider(arguments: args)
+        self.privacyDebugExportDirectory = Self.resolvePrivacyDebugExportDirectory(arguments: args)
         #endif
     }
 
@@ -170,6 +214,8 @@ struct PersonalApp: App {
                 screenshotViewModel.loadExtractions()
                 // Refresh persisted local places & visit statistics on foreground.
                 placesViewModel.loadPlaces()
+                // Refresh live privacy ownership counts on foreground.
+                privacyViewModel.loadInventory()
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
@@ -195,7 +241,9 @@ struct PersonalApp: App {
             spendViewModel: spendViewModel,
             screenshotViewModel: screenshotViewModel,
             placesViewModel: placesViewModel,
-            screenshotFixtureProvider: screenshotFixtureProvider
+            privacyViewModel: privacyViewModel,
+            screenshotFixtureProvider: screenshotFixtureProvider,
+            privacyDebugExportDirectory: privacyDebugExportDirectory
         )
         #else
         TimelineScreen(
@@ -208,7 +256,8 @@ struct PersonalApp: App {
             matterViewModel: matterViewModel,
             spendViewModel: spendViewModel,
             screenshotViewModel: screenshotViewModel,
-            placesViewModel: placesViewModel
+            placesViewModel: placesViewModel,
+            privacyViewModel: privacyViewModel
         )
         #endif
     }
@@ -254,6 +303,14 @@ struct PersonalApp: App {
             return nil
         }
         return DebugScreenshotFixtureProvider(directory: URL(fileURLWithPath: fixtureDir, isDirectory: true))
+    }
+
+    private static func resolvePrivacyDebugExportDirectory(arguments: [String]) -> URL? {
+        guard let exportDir = stringValue(after: "--personal-privacy-export-dir", in: arguments),
+              !exportDir.isEmpty else {
+            return nil
+        }
+        return URL(fileURLWithPath: exportDir, isDirectory: true)
     }
 
     private static func resolveNoteParseChannel(arguments: [String]) -> any NoteParseChannel {

@@ -53,6 +53,8 @@ public final class ScreenshotViewModel {
     private var store: (any ScreenshotStore)?
     private let storeFactory: (@Sendable () throws -> any ScreenshotStore)?
     private let recognizer: any ScreenshotRecognizer
+    private var sessionGeneration: Int = 0
+    private var activeOCRTask: Task<ScreenshotRecognitionResult, Error>?
 
     private init(
         timelineViewModel: TimelineViewModel,
@@ -145,6 +147,11 @@ public final class ScreenshotViewModel {
     }
 
     public func processSelectedImageData(_ imageData: Data) async {
+        sessionGeneration += 1
+        activeOCRTask?.cancel()
+        activeOCRTask = nil
+        let generation = sessionGeneration
+
         errorMessage = nil
         statusBannerMessage = nil
         isEditingSavedAmount = false
@@ -168,10 +175,14 @@ public final class ScreenshotViewModel {
 
         phase = .recognizing
         let activeRecognizer = recognizer
+        let ocrTask = Task.detached(priority: .userInitiated) {
+            try await activeRecognizer.recognize(imageData: imageData)
+        }
+        activeOCRTask = ocrTask
         do {
-            let result = try await Task.detached(priority: .userInitiated) {
-                try await activeRecognizer.recognize(imageData: imageData)
-            }.value
+            let result = try await ocrTask.value
+            guard generation == sessionGeneration, !Task.isCancelled else { return }
+            activeOCRTask = nil
 
             // Re-check store in case another action persisted the same image while OCR was running.
             if let activeStore = ensureStore(),
@@ -195,6 +206,8 @@ public final class ScreenshotViewModel {
                 phase = .uncertain(result)
             }
         } catch {
+            guard generation == sessionGeneration, !Task.isCancelled else { return }
+            activeOCRTask = nil
             selectedCandidateId = nil
             isManualInputExpanded = true
             let fallback = ScreenshotRecognitionResult(
@@ -408,6 +421,9 @@ public final class ScreenshotViewModel {
         statusBanner: String? = nil,
         error: String? = nil
     ) {
+        sessionGeneration += 1
+        activeOCRTask?.cancel()
+        activeOCRTask = nil
         errorMessage = error
         statusBannerMessage = statusBanner
         currentImageData = nil

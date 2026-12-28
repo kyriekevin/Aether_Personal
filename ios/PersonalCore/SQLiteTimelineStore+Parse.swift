@@ -18,6 +18,7 @@ extension SQLiteTimelineStore: NoteParseStore {
                 excluded_count INTEGER NOT NULL CHECK (excluded_count >= 0),
                 sanitized_summary TEXT NOT NULL,
                 local_result_snapshot_json TEXT NOT NULL DEFAULT '[]',
+                privacy_wipe_epoch INTEGER NOT NULL DEFAULT 0,
                 created_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
                 seq INTEGER NOT NULL
@@ -48,9 +49,13 @@ extension SQLiteTimelineStore: NoteParseStore {
             CREATE INDEX IF NOT EXISTS idx_note_parse_candidates_request
                 ON note_parse_candidates(request_id, seq ASC);
             """)
-        // Safe additive migration for archives created before local_result_snapshot_json existed.
-        if try !tableColumnNames("note_parse_requests").contains("local_result_snapshot_json") {
+        // Safe additive migrations for archives created before newer columns existed.
+        let columns = try tableColumnNames("note_parse_requests")
+        if !columns.contains("local_result_snapshot_json") {
             try exec("ALTER TABLE note_parse_requests ADD COLUMN local_result_snapshot_json TEXT NOT NULL DEFAULT '[]';")
+        }
+        if !columns.contains("privacy_wipe_epoch") {
+            try exec("ALTER TABLE note_parse_requests ADD COLUMN privacy_wipe_epoch INTEGER NOT NULL DEFAULT 0;")
         }
     }
 
@@ -67,6 +72,14 @@ extension SQLiteTimelineStore: NoteParseStore {
         lock.lock()
         defer { lock.unlock() }
         return try withTransaction {
+            let currentWipeEpoch = try currentPrivacyWipeEpochLocked()
+            if receipt.basis.privacyWipeEpoch != currentWipeEpoch {
+                throw TimelineStoreError.stalePrivacyWipeEpoch
+            }
+            if let expectedBasis, expectedBasis.privacyWipeEpoch != currentWipeEpoch {
+                throw TimelineStoreError.stalePrivacyWipeEpoch
+            }
+
             guard let entry = try currentEntryLocked(id: receipt.entryId) else {
                 throw TimelineStoreError.entryNotFound
             }
@@ -106,7 +119,7 @@ extension SQLiteTimelineStore: NoteParseStore {
                     UPDATE note_parse_requests
                     SET input_version = ?, status = ?, candidate_count = ?, excluded_count = ?,
                         sanitized_summary = ?, channel_version = ?, local_result_snapshot_json = ?,
-                        updated_at_ms = ?
+                        privacy_wipe_epoch = ?, updated_at_ms = ?
                     WHERE request_id = ?;
                     """
                 ) { stmt in
@@ -117,16 +130,17 @@ extension SQLiteTimelineStore: NoteParseStore {
                     sqlite3_bind_text(stmt, 5, receipt.sanitizedSummary, -1, sqliteTransient)
                     sqlite3_bind_text(stmt, 6, receipt.channelVersion, -1, sqliteTransient)
                     sqlite3_bind_text(stmt, 7, snapshotJSON, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 8, max(nowMs, updatedMs))
-                    sqlite3_bind_text(stmt, 9, existing.requestId, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 8, currentWipeEpoch)
+                    sqlite3_bind_int64(stmt, 9, max(nowMs, updatedMs))
+                    sqlite3_bind_text(stmt, 10, existing.requestId, -1, sqliteTransient)
                 }
             } else {
                 let nextSeq = try nextSequenceLocked(table: "note_parse_requests") { .diskWriteFailed($0) }
                 try runStatement(
                     """
                     INSERT INTO note_parse_requests
-                        (id, request_id, entry_id, input_version, protocol_version, channel_version, status, candidate_count, excluded_count, sanitized_summary, local_result_snapshot_json, created_at_ms, updated_at_ms, seq)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        (id, request_id, entry_id, input_version, protocol_version, channel_version, status, candidate_count, excluded_count, sanitized_summary, local_result_snapshot_json, privacy_wipe_epoch, created_at_ms, updated_at_ms, seq)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) { stmt in
                     sqlite3_bind_text(stmt, 1, receipt.id.uuidString, -1, sqliteTransient)
@@ -140,9 +154,10 @@ extension SQLiteTimelineStore: NoteParseStore {
                     sqlite3_bind_int64(stmt, 9, Int64(receipt.excludedCount))
                     sqlite3_bind_text(stmt, 10, receipt.sanitizedSummary, -1, sqliteTransient)
                     sqlite3_bind_text(stmt, 11, snapshotJSON, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 12, createdMs)
-                    sqlite3_bind_int64(stmt, 13, updatedMs)
-                    sqlite3_bind_int64(stmt, 14, nextSeq)
+                    sqlite3_bind_int64(stmt, 12, currentWipeEpoch)
+                    sqlite3_bind_int64(stmt, 13, createdMs)
+                    sqlite3_bind_int64(stmt, 14, updatedMs)
+                    sqlite3_bind_int64(stmt, 15, nextSeq)
                 }
             }
 
@@ -497,9 +512,11 @@ extension SQLiteTimelineStore: NoteParseStore {
         let currentResults = try queryLocalResultsLocked(whereClause: "WHERE entry_id = ?") { stmt in
             sqlite3_bind_text(stmt, 1, entry.id.uuidString, -1, sqliteTransient)
         }
+        let wipeEpoch = try currentPrivacyWipeEpochLocked()
         return NoteParseBasis(
             entryVersion: entry.currentVersionNumber,
-            localResultSnapshot: LocalResultRevisionSnapshot.capture(from: currentResults)
+            localResultSnapshot: LocalResultRevisionSnapshot.capture(from: currentResults),
+            privacyWipeEpoch: wipeEpoch
         )
     }
 
@@ -525,7 +542,7 @@ extension SQLiteTimelineStore: NoteParseStore {
         let sql = """
             SELECT id, request_id, entry_id, input_version, protocol_version, channel_version, status,
                    candidate_count, excluded_count, sanitized_summary, created_at_ms, updated_at_ms,
-                   local_result_snapshot_json
+                   local_result_snapshot_json, privacy_wipe_epoch
             FROM note_parse_requests
             \(whereClause)
             ORDER BY seq DESC;
@@ -552,9 +569,11 @@ extension SQLiteTimelineStore: NoteParseStore {
                 }
                 let snapshotJSON = columnText(stmt, 12) ?? "[]"
                 let snapshot = (try? decoder.decode([LocalResultRevisionSnapshot].self, from: Data(snapshotJSON.utf8))) ?? []
+                let wipeEpoch = sqlite3_column_int64(stmt, 13)
                 let basis = NoteParseBasis(
                     entryVersion: Int(sqlite3_column_int64(stmt, 3)),
-                    localResultSnapshot: snapshot
+                    localResultSnapshot: snapshot,
+                    privacyWipeEpoch: wipeEpoch
                 )
                 receipts.append(
                     NoteParseReceipt(

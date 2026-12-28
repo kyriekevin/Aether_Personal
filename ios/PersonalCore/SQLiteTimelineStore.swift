@@ -56,7 +56,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         Date(timeIntervalSince1970: Double(ms) / 1000.0)
     }
 
-    private func applyFileProtection() {
+    func applyFileProtection() {
         let fm = FileManager.default
         let paths = [storageURL.path, storageURL.path + "-wal", storageURL.path + "-shm"]
         for path in paths where fm.fileExists(atPath: path) {
@@ -163,6 +163,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createSpendTablesIfNeeded()
         try createScreenshotTablesIfNeeded()
         try createPlaceTablesIfNeeded()
+        try createPrivacyMetaTablesIfNeeded()
     }
 
     /// Quick coffee tables are additive: archives from earlier tickets gain an empty table on open
@@ -1808,12 +1809,25 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     }
 
     public func savePhotoRecommendation(_ recommendation: PhotoRecommendation) throws {
+        try savePhotoRecommendation(recommendation, expectedPrivacyWipeEpoch: nil)
+    }
+
+    public func savePhotoRecommendation(
+        _ recommendation: PhotoRecommendation,
+        expectedPrivacyWipeEpoch: Int64?
+    ) throws {
         guard !recommendation.photoLocalIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw TimelineStoreError.invalidPhotoRecommendation("缺少本地照片标识")
         }
         lock.lock()
         defer { lock.unlock() }
         try withTransaction {
+            if let expectedEpoch = expectedPrivacyWipeEpoch {
+                let currentEpoch = try currentPrivacyWipeEpochLocked()
+                guard currentEpoch == expectedEpoch else {
+                    throw TimelineStoreError.stalePrivacyWipeEpoch
+                }
+            }
             try runStatement(
                 """
                 INSERT OR REPLACE INTO photo_recommendations

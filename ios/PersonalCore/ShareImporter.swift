@@ -82,9 +82,15 @@ public struct SharedLinkImporter: Sendable {
         // The duplicate index is written atomically before any inbox handoff is removed, so a
         // failure or crash can never drop a link from the index while removing its pending file.
         // On failure the inbox keeps the handoffs and a retry replays them idempotently.
+        // When the queue is empty, there are no saved links, and no index file exists on disk
+        // (for example right after a confirmed privacy wipe or cold restart), do not recreate
+        // an empty `saved-links-index.json` file.
         do {
             let links = try store.fetchSavedLinks()
-            try queue.writeIndex(links.map { ShareKnownLink(id: $0.id.uuidString, url: $0.url) })
+            let knownLinks = links.map { ShareKnownLink(id: $0.id.uuidString, url: $0.url) }
+            if !pending.isEmpty || !knownLinks.isEmpty || FileManager.default.fileExists(atPath: queue.indexURL.path) {
+                try queue.writeIndex(knownLinks)
+            }
         } catch {
             for item in processed {
                 summary.failedItems.append(item.requestId)

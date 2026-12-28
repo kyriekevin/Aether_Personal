@@ -191,6 +191,16 @@ public final class NoteParseViewModel {
         activeTasks[entryId] = nil
     }
 
+    /// Cancels all in-flight parse tasks and wipes in-memory parse state (called after confirmed privacy wipe).
+    public func clearAllInMemoryState() {
+        for task in activeTasks.values {
+            task.cancel()
+        }
+        activeTasks.removeAll()
+        statesByEntry.removeAll()
+        pendingParseAttempts.removeAll()
+    }
+
     /// Starts parsing after explicit single-note consent. Synchronously transitions into `.processing`
     /// BEFORE launching the async channel call so the UI renders the processing state within < 150 ms.
     @discardableResult
@@ -199,9 +209,11 @@ public final class NoteParseViewModel {
         requestId: String? = nil
     ) -> Task<Void, Never>? {
         guard let entry = timelineViewModel.entry(id: entryId) else { return nil }
+        let wipeEpoch = currentWipeEpoch()
         let basis = NoteParseBasis.capture(
             entry: entry,
-            localResults: timelineViewModel.localResults(for: entryId)
+            localResults: timelineViewModel.localResults(for: entryId),
+            privacyWipeEpoch: wipeEpoch
         )
 
         // AC4 UI guard: once confirmed on the unchanged (entryVersion, localResultSnapshot), do not
@@ -514,6 +526,11 @@ public final class NoteParseViewModel {
                     s.basisAtParse = saved.receipt.basis
                     s.errorMessage = nil
                 }
+            } catch TimelineStoreError.stalePrivacyWipeEpoch, TimelineStoreError.entryNotFound {
+                // Confirmed wipe happened while this async response was in flight: drop completely,
+                // never resurrect cleared state on disk or in memory.
+                pendingParseAttempts[request.entryId] = nil
+                statesByEntry[request.entryId] = nil
             } catch TimelineStoreError.staleNoteParseSnapshot {
                 recordTerminalFailure(
                     request: request,
@@ -580,13 +597,21 @@ public final class NoteParseViewModel {
             updatedAt: now
         )
         var savedReceipt = receipt
-        if let store = ensureStore(),
-           let saved = try? store.saveParseOutcome(
-            receipt: receipt,
-            candidates: [],
-            expectedBasis: nil
-           ) {
-            savedReceipt = saved.receipt
+        if let store = ensureStore() {
+            do {
+                let saved = try store.saveParseOutcome(
+                    receipt: receipt,
+                    candidates: [],
+                    expectedBasis: nil
+                )
+                savedReceipt = saved.receipt
+            } catch TimelineStoreError.stalePrivacyWipeEpoch, TimelineStoreError.entryNotFound {
+                pendingParseAttempts[request.entryId] = nil
+                statesByEntry[request.entryId] = nil
+                return
+            } catch {
+                // Fall back to in-memory terminal status below.
+            }
         }
         if !Self.isRetryableOrPendingStatus(status) {
             pendingParseAttempts[request.entryId] = nil
@@ -636,8 +661,14 @@ public final class NoteParseViewModel {
         guard let entry = timelineViewModel.entry(id: entryId) else { return nil }
         return NoteParseBasis.capture(
             entry: entry,
-            localResults: timelineViewModel.localResults(for: entryId)
+            localResults: timelineViewModel.localResults(for: entryId),
+            privacyWipeEpoch: currentWipeEpoch()
         )
+    }
+
+    private func currentWipeEpoch() -> Int64 {
+        guard let privacyStore = ensureStore() as? any PrivacyControlStore else { return 0 }
+        return (try? privacyStore.fetchPrivacyWipeEpoch()) ?? 0
     }
 
     private func mutateCandidate(
