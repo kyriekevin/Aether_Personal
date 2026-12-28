@@ -165,6 +165,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createPlaceTablesIfNeeded()
         try createStageReviewTablesIfNeeded()
         try createTodayTablesIfNeeded()
+        try createExperimentTablesIfNeeded()
         try createPrivacyMetaTablesIfNeeded()
     }
 
@@ -2320,7 +2321,9 @@ extension SQLiteTimelineStore: PersonalStore {
         do {
             // Revoking any scope row removes every scope of that source instance + space.
             let ids = try sourceScopeRowIds(for: id)
-            try detachSpendLinksForRevokedSourcesLocked(sourceIds: ids, nowMs: Self.toEpochMs(clock.now()))
+            let revokeNowMs = Self.toEpochMs(clock.now())
+            try detachSpendLinksForRevokedSourcesLocked(sourceIds: ids, nowMs: revokeNowMs)
+            try detachExperimentCoffeeLinksForRevokedSourcesLocked(sourceIds: ids, nowMs: revokeNowMs)
             try deleteSourceRows(ids: ids)
             try exec("COMMIT TRANSACTION;")
         } catch {

@@ -6,8 +6,10 @@ struct SpacesScreen: View {
     @Bindable var viewModel: SpacesViewModel
     let matterViewModel: MatterViewModel?
     let spendViewModel: SpendViewModel?
+    let experimentViewModel: ExperimentViewModel?
     let timelineViewModel: TimelineViewModel?
     let noteParseViewModel: NoteParseViewModel?
+    let stageReviewViewModel: StageReviewViewModel?
     @State private var isPickerPresented = false
     @State private var revokeCandidate: ImportedSpaceSource?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -16,14 +18,18 @@ struct SpacesScreen: View {
         viewModel: SpacesViewModel,
         matterViewModel: MatterViewModel? = nil,
         spendViewModel: SpendViewModel? = nil,
+        experimentViewModel: ExperimentViewModel? = nil,
         timelineViewModel: TimelineViewModel? = nil,
-        noteParseViewModel: NoteParseViewModel? = nil
+        noteParseViewModel: NoteParseViewModel? = nil,
+        stageReviewViewModel: StageReviewViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.matterViewModel = matterViewModel
         self.spendViewModel = spendViewModel
+        self.experimentViewModel = experimentViewModel
         self.timelineViewModel = timelineViewModel
         self.noteParseViewModel = noteParseViewModel
+        self.stageReviewViewModel = stageReviewViewModel
     }
 
     var body: some View {
@@ -34,6 +40,9 @@ struct SpacesScreen: View {
                 }
                 if let spendViewModel {
                     spendEntryCard(spendViewModel)
+                }
+                if let experimentViewModel {
+                    experimentEntryCard(experimentViewModel)
                 }
 
                 headerCard
@@ -63,6 +72,7 @@ struct SpacesScreen: View {
         .onAppear {
             _ = matterViewModel?.loadMatters()
             _ = spendViewModel?.reload()
+            _ = experimentViewModel?.reload()
         }
         .navigationDestination(item: $viewModel.navigationTarget) { _ in
             SourceDetailScreen(viewModel: viewModel)
@@ -109,6 +119,7 @@ struct SpacesScreen: View {
             Button("撤掉", role: .destructive) {
                 viewModel.revokeSource(id: source.id)
                 _ = spendViewModel?.reload()
+                _ = experimentViewModel?.reload()
                 revokeCandidate = nil
             }
             .accessibilityIdentifier("spaces.revoke.confirm")
@@ -219,6 +230,77 @@ struct SpacesScreen: View {
         .accessibilityIdentifier("spaces.spend.openButton")
         .accessibilityLabel("支付核对，待关联候选 \(unlinkedCount) 笔，异常 \(anomalyCount) 项")
         .accessibilityHint("轻点查看已导入消费流水与本机支出候选的只读核对")
+    }
+
+    private func experimentEntryCard(_ experimentViewModel: ExperimentViewModel) -> some View {
+        let snap = experimentViewModel.snapshot
+        let badgeText: String
+        let badgeIcon: String
+        let isHighlighted: Bool
+        if !snap.isHealthAuthorized {
+            badgeText = "未授权健康"
+            badgeIcon = "lock.slash"
+            isHighlighted = false
+        } else if let diff = snap.formattedDifferenceText {
+            badgeText = diff
+            badgeIcon = "chart.bar.xaxis"
+            isHighlighted = true
+        } else {
+            badgeText = "样本不足"
+            badgeIcon = "hourglass"
+            isHighlighted = false
+        }
+        let summaryText: String = snap.isHealthAuthorized
+            ? "自动统计 · 晚咖啡 \(snap.lateCoffeeGroup.dayCount) 天 · 明确无摄入 \(snap.explicitNoCoffeeGroup.dayCount) 天 · 排除 \(snap.excludedDays.count) 项"
+            : "导入已授权健康只读空间后自动统计次日睡眠，撤权即清空"
+
+        return NavigationLink {
+            ExperimentScreen(
+                viewModel: experimentViewModel,
+                spacesViewModel: viewModel,
+                timelineViewModel: timelineViewModel,
+                noteParseViewModel: noteParseViewModel,
+                matterViewModel: matterViewModel,
+                stageReviewViewModel: stageReviewViewModel
+            )
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
+                    Label("晚咖啡与次日睡眠", systemImage: "cup.and.saucer.fill")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                } trailing: {
+                    Label(badgeText, systemImage: badgeIcon)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(isHighlighted ? Color.indigo : Color.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(isHighlighted ? Color.indigo.opacity(0.12) : Color(.tertiarySystemGroupedBackground))
+                        )
+                        .accessibilityIdentifier("spaces.experiment.badge")
+                }
+
+                Text(summaryText)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("spaces.experiment.summary")
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("spaces.experiment.openButton")
+        .accessibilityLabel("晚咖啡与次日睡眠，\(badgeText)，\(summaryText)")
+        .accessibilityHint("轻点查看下午两点后咖啡摄入与明确无摄入两组的次日睡眠对比")
     }
 
     private var headerCard: some View {
@@ -445,6 +527,7 @@ struct SpacesScreen: View {
     func confirmPreviewImport() -> SpaceImportOutcome? {
         let outcome = viewModel.confirmImport()
         _ = spendViewModel?.reload()
+        _ = experimentViewModel?.reload()
         if outcome == nil, let error = viewModel.importErrorMessage {
             UIAccessibility.post(notification: .announcement, argument: error)
         }

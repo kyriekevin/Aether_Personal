@@ -567,6 +567,8 @@ final class PrivacyControlTests: XCTestCase {
             "today_dismissed_matters",
             "today_on_this_day_settings",
             "today_on_this_day_mutes",
+            "experiment_caffeine_free_days",
+            "experiment_coffee_evidence_links",
             "space_sources",
             "space_entries",
             "space_search_index",

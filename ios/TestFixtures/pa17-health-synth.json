@@ -1,0 +1,430 @@
+{
+  "package_version": 1,
+  "kind": "personal.readonly-space-package",
+  "source_instance": "spaces-mcp/0.8.0/health-synth",
+  "space": {
+    "id": "health-synth",
+    "name": "健康与饮食（合成）"
+  },
+  "observed_at": "2026-12-26T04:34:00Z",
+  "scope": {
+    "complete": true,
+    "categories": [
+      {
+        "space_id": "health-synth",
+        "category_key": "sleep",
+        "category_name": "睡眠",
+        "kind": "business",
+        "fields": [
+          "wake_date",
+          "sleep_hours",
+          "sleep_minutes",
+          "bedtime",
+          "timezone",
+          "record_status",
+          "is_estimated"
+        ]
+      },
+      {
+        "space_id": "health-synth",
+        "category_key": "meal_drink",
+        "category_name": "饮食",
+        "kind": "business",
+        "fields": [
+          "record_date",
+          "record_time",
+          "timezone",
+          "caffeine_mg",
+          "cups",
+          "no_coffee",
+          "evidence_ref",
+          "record_status",
+          "is_estimated"
+        ]
+      }
+    ]
+  },
+  "entry_count": 21,
+  "content_fingerprint": "d238b923b5cea71f3c4007cc25f08ea5db60f176fc341c1d6477c69b2374af0b",
+  "entries": [
+    {
+      "id": "diet-17-linked",
+      "space_id": "health-synth",
+      "category_key": "meal_drink",
+      "title": "冰美式（已回写）",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "record_date": "2026-12-17",
+        "record_time": "15:00",
+        "timezone": "Asia/Shanghai",
+        "caffeine_mg": 120,
+        "evidence_ref": "request:pa17-demo-note-17"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "0a53c21fe44b1719be0686e75d848c0c9230cb01d86ed55c7d9c88923e14a239",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "diet-18-1400",
+      "space_id": "health-synth",
+      "category_key": "meal_drink",
+      "title": "冷萃美式",
+      "status": "已确认",
+      "phase": "doing",
+      "values": {
+        "record_date": "2026-12-18",
+        "record_time": "14:00",
+        "timezone": "Asia/Shanghai",
+        "caffeine_mg": 150
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "bb70e2ae97175dddba70c58a55f9eb8af7446ff881504b5be811175da5f5e296",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "diet-19-1615",
+      "space_id": "health-synth",
+      "category_key": "meal_drink",
+      "title": "浓缩拿铁",
+      "status": "已确认",
+      "phase": "doing",
+      "values": {
+        "record_date": "2026-12-19",
+        "record_time": "16:15",
+        "timezone": "Asia/Shanghai",
+        "caffeine_mg": 95
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "6786dfdc749c3444978f6e9b556bda91d135fe398cd7eed456af4e2ddaa9f24a",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "diet-21-free",
+      "space_id": "health-synth",
+      "category_key": "meal_drink",
+      "title": "全天明确无咖啡",
+      "status": "已确认",
+      "phase": "doing",
+      "values": {
+        "record_date": "2026-12-21",
+        "timezone": "Asia/Shanghai",
+        "no_coffee": true
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "88bc1580c7f0a0d0c9705db31d69903c8943aa5dac39b9a8ebd83f40013eb59a",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "diet-11-early",
+      "space_id": "health-synth",
+      "category_key": "meal_drink",
+      "title": "午后拿铁",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "record_date": "2026-12-11",
+        "record_time": "13:59",
+        "timezone": "Asia/Shanghai",
+        "caffeine_mg": 85
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "50d10ccb9a3d4a86b54621f1ad01c3b072af1af80951002068d3b118b2d6228c",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "diet-12-cancel",
+      "space_id": "health-synth",
+      "category_key": "meal_drink",
+      "title": "误记美式",
+      "status": "已取消",
+      "phase": "cancelled",
+      "values": {
+        "record_date": "2026-12-12",
+        "record_time": "15:20",
+        "timezone": "Asia/Shanghai",
+        "caffeine_mg": 110
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "fab6435651f0797bd862703ac4ff68be5ee2188c8853ac66d90c675398bf7f33",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "diet-13-est",
+      "space_id": "health-synth",
+      "category_key": "meal_drink",
+      "title": "估算冰咖",
+      "status": "估算",
+      "phase": "done",
+      "values": {
+        "record_date": "2026-12-13",
+        "record_time": "15:40",
+        "timezone": "Asia/Shanghai",
+        "caffeine_mg": 100,
+        "is_estimated": true
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "36ea5865c98a9255334fd3e03d130543264c313f5d8a659c0e031e0291674445",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "diet-15-tz",
+      "space_id": "health-synth",
+      "category_key": "meal_drink",
+      "title": "途中美式",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "record_date": "2026-12-15",
+        "record_time": "15:10",
+        "timezone": "unknown",
+        "caffeine_mg": 105
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "c7261a6d561a70092b8f743db213d6d23db814830b903500d077ebcb6c9c8e8d",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "diet-16-nosleep",
+      "space_id": "health-synth",
+      "category_key": "meal_drink",
+      "title": "傍晚冷萃",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "record_date": "2026-12-16",
+        "record_time": "17:00",
+        "timezone": "Asia/Shanghai",
+        "caffeine_mg": 130
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "69fb9e80a4490f7d1b7e5ac26781b8c6ad205e44cd2ed0ea3fcc690358e08ad3",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "slp-12",
+      "space_id": "health-synth",
+      "category_key": "sleep",
+      "title": "次日睡眠 2026-12-12",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "wake_date": "2026-12-12",
+        "sleep_hours": 8,
+        "bedtime": "22:50",
+        "timezone": "Asia/Shanghai"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "a73c61688c8bddc9707404093b60e7a8e2f322d722577fb041e4855be2275803",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "slp-13",
+      "space_id": "health-synth",
+      "category_key": "sleep",
+      "title": "次日睡眠 2026-12-13",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "wake_date": "2026-12-13",
+        "sleep_hours": 7,
+        "bedtime": "23:00",
+        "timezone": "Asia/Shanghai"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "a6ac685912573c9d685e8ae83484db9b8ef6f8c19953459aff33f44d86923556",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "slp-14",
+      "space_id": "health-synth",
+      "category_key": "sleep",
+      "title": "次日睡眠 2026-12-14",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "wake_date": "2026-12-14",
+        "sleep_hours": 7,
+        "bedtime": "23:10",
+        "timezone": "Asia/Shanghai"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "8c15a12e38eb8314367b70e74f6782b8bd45175a45fd2fedf07f358e842c3899",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "slp-15",
+      "space_id": "health-synth",
+      "category_key": "sleep",
+      "title": "次日睡眠 2026-12-15",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "wake_date": "2026-12-15",
+        "sleep_hours": 7,
+        "bedtime": "23:05",
+        "timezone": "Asia/Shanghai"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "7f749a9facf959d6f3cec49b607528edd835a77e2416ffa377b6b6709ef78a41",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "slp-16",
+      "space_id": "health-synth",
+      "category_key": "sleep",
+      "title": "次日睡眠 2026-12-16",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "wake_date": "2026-12-16",
+        "sleep_hours": 7,
+        "bedtime": "23:00",
+        "timezone": "Asia/Shanghai"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "bd76d804ec2fde64ba5066c6939ee7b5e1384539acdb6cdbfd05ab0060f0cc81",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "slp-18",
+      "space_id": "health-synth",
+      "category_key": "sleep",
+      "title": "次日睡眠 2026-12-18",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "wake_date": "2026-12-18",
+        "sleep_hours": 6,
+        "bedtime": "23:45",
+        "timezone": "Asia/Shanghai"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "fd9d6730c974f56a287cb5ec656bb4fb0b45ce578880709def4438ff3258b703",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "slp-19",
+      "space_id": "health-synth",
+      "category_key": "sleep",
+      "title": "次日睡眠 2026-12-19",
+      "status": "已确认",
+      "phase": "doing",
+      "values": {
+        "wake_date": "2026-12-19",
+        "sleep_hours": 7,
+        "bedtime": "23:15",
+        "timezone": "Asia/Shanghai"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "324782258097e4f479887dd9ee57f55730e5aafbb0c12e3de1f44abeb20d37d6",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "slp-20",
+      "space_id": "health-synth",
+      "category_key": "sleep",
+      "title": "次日睡眠 2026-12-20",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "wake_date": "2026-12-20",
+        "sleep_hours": 8,
+        "bedtime": "22:50",
+        "timezone": "Asia/Shanghai"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "2f521ee6f2a49e2caa31082cbd12135adf45de2ba6e70bacd5fdba2a8200fb1a",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "slp-21",
+      "space_id": "health-synth",
+      "category_key": "sleep",
+      "title": "次日睡眠 2026-12-21",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "wake_date": "2026-12-21",
+        "sleep_hours": 7,
+        "bedtime": "23:00",
+        "timezone": "Asia/Shanghai"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "2f32196910c0a84aa5d22ca343c306adb0c87c5d7d9288d3fbe55d10c4a00e42",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "slp-22",
+      "space_id": "health-synth",
+      "category_key": "sleep",
+      "title": "次日睡眠 2026-12-22",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "wake_date": "2026-12-22",
+        "sleep_hours": 8,
+        "bedtime": "22:45",
+        "timezone": "Asia/Shanghai"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "893c7092d7a70c214b58ac2ae8a4cf661d11ff33aa5572c1986393a33340129b",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "slp-23",
+      "space_id": "health-synth",
+      "category_key": "sleep",
+      "title": "次日睡眠 2026-12-23",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "wake_date": "2026-12-23",
+        "sleep_hours": 9,
+        "bedtime": "22:20",
+        "timezone": "Asia/Shanghai"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "e35ac3e541ac6c7bff3212eda91b34bc43d84a44dc7defd655b52108772e805c",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "slp-24",
+      "space_id": "health-synth",
+      "category_key": "sleep",
+      "title": "次日睡眠 2026-12-24",
+      "status": "已确认",
+      "phase": "done",
+      "values": {
+        "wake_date": "2026-12-24",
+        "sleep_hours": 8,
+        "bedtime": "22:40",
+        "timezone": "Asia/Shanghai"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "c825fda5fa0c1632c849c98de388ac09e94cd752c168ac4c01f676f1349baf96",
+      "observed_at": "2026-12-26T04:34:00Z"
+    }
+  ]
+}

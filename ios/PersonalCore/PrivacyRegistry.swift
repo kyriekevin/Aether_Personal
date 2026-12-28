@@ -204,6 +204,24 @@ public enum PrivacyDataRegistry {
             deletionScopes: [.ownPersonalData, .allLocalData],
             ownershipNote: "你设定的「那年今日」屏蔽日期区间"
         ),
+        PrivacyRegisteredModule(
+            id: "experiment_caffeine_free_days",
+            storageKind: .sqliteTable,
+            displayName: "明确无咖啡日记录",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "你主动登记的明确无咖啡/无咖啡因对照日期"
+        ),
+        PrivacyRegisteredModule(
+            id: "experiment_coffee_evidence_links",
+            storageKind: .sqliteTable,
+            displayName: "咖啡来源判重关联元数据",
+            ownership: .ownPersonal,
+            exportInclusion: .metadataOnly,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "仅保存本机咖啡与外来饮食 ID 的关联状态，不含外来正文"
+        ),
 
         // MARK: Imported external read-only source copies
         PrivacyRegisteredModule(

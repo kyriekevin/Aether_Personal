@@ -63,6 +63,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 + (try tableRowCountLocked("today_dismissed_matters"))
                 + (try tableRowCountLocked("today_on_this_day_settings"))
                 + (try tableRowCountLocked("today_on_this_day_mutes"))
+            let experimentCaffeineFreeCount = try tableRowCountLocked("experiment_caffeine_free_days")
+            let experimentCoffeeLinksCount = try tableRowCountLocked("experiment_coffee_evidence_links")
 
             let importedSourcesCount = try tableRowCountLocked("space_sources")
             let importedEntriesCount = try tableRowCountLocked("space_entries")
@@ -184,6 +186,24 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "项",
                     exportIncluded: true,
                     ownershipNote: "固定卡片排序/隐藏状态、今日忽略记录及那年今日屏蔽设置"
+                ),
+                PrivacyDataCategoryCount(
+                    id: "own.experiment_caffeine_free",
+                    displayName: "明确无咖啡日记录",
+                    ownership: .ownPersonal,
+                    itemCount: experimentCaffeineFreeCount,
+                    unit: "天",
+                    exportIncluded: true,
+                    ownershipNote: "你主动登记的明确无咖啡/无咖啡因对照日期"
+                ),
+                PrivacyDataCategoryCount(
+                    id: "own.experiment_coffee_links",
+                    displayName: "咖啡来源判重关联元数据",
+                    ownership: .ownPersonal,
+                    itemCount: experimentCoffeeLinksCount,
+                    unit: "条",
+                    exportIncluded: true,
+                    ownershipNote: "仅导出本机咖啡与外来饮食 ID 的关联状态，不含外来正文"
                 ),
 
                 // Imported external read-only source copies
@@ -329,6 +349,16 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     ) { stmt in
                         sqlite3_bind_int64(stmt, 1, nowMs)
                     }
+                    try runStatement(
+                        """
+                        UPDATE experiment_coffee_evidence_links
+                        SET source_id = NULL, source_entry_id = NULL, state = 'detached',
+                            revision = revision + 1, updated_at_ms = ?
+                        WHERE state = 'linked';
+                        """
+                    ) { stmt in
+                        sqlite3_bind_int64(stmt, 1, nowMs)
+                    }
                     try runStatement("DELETE FROM space_search_index;", bind: { _ in })
                     try runStatement("DELETE FROM space_entries;", bind: { _ in })
                     try runStatement("DELETE FROM space_sources;", bind: { _ in })
@@ -434,6 +464,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
 
     private func deleteOwnPersonalTablesLocked(includeAllPhotoRecommendations: Bool) throws {
         // Strict FK leaf-to-root order so `PRAGMA foreign_keys = ON` always succeeds cleanly.
+        try runStatement("DELETE FROM experiment_coffee_evidence_links;", bind: { _ in })
+        try runStatement("DELETE FROM experiment_caffeine_free_days;", bind: { _ in })
         try runStatement("DELETE FROM today_dismissed_matters;", bind: { _ in })
         try runStatement("DELETE FROM today_pinned_cards;", bind: { _ in })
         try runStatement("DELETE FROM today_on_this_day_mutes;", bind: { _ in })
@@ -555,6 +587,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 + (try tableRowCountLocked("today_dismissed_matters"))
                 + (try tableRowCountLocked("today_on_this_day_settings"))
                 + (try tableRowCountLocked("today_on_this_day_mutes"))
+            let experimentCaffeineFree = try tableRowCountLocked("experiment_caffeine_free_days")
+            let experimentCoffeeLinks = try tableRowCountLocked("experiment_coffee_evidence_links")
             let parseCache = try tableRowCountLocked("note_parse_requests")
                 + (try tableRowCountLocked("note_parse_candidates"))
             let shareFiles = countShareQueueArtifacts(shareQueue: shareQueue)
@@ -572,6 +606,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 PrivacyDeletionImpactItem(id: "own.photo_overrides", displayName: "照片回顾个人设置", count: photoHidden + photoUserOverrides, unit: "项", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.review_metadata", displayName: "回顾可见性与精选标记", count: reviewMetadata, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.today_preferences", displayName: "今日页布局与那年今日偏好", count: todayPreferences, unit: "项", actionSummary: "清除"),
+                PrivacyDeletionImpactItem(id: "own.experiment_caffeine_free", displayName: "明确无咖啡日记录", count: experimentCaffeineFree, unit: "天", actionSummary: "清除"),
+                PrivacyDeletionImpactItem(id: "own.experiment_coffee_links", displayName: "咖啡来源判重关联元数据", count: experimentCoffeeLinks, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.note_parse", displayName: "单条解析缓存", count: parseCache, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.share_queue", displayName: "待处理分享任务与查重索引", count: shareFiles, unit: "份", actionSummary: "清除")
             ])
@@ -610,6 +646,14 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "条",
                     actionSummary: "断开关联（保留本机候选）"
                 ))
+                let linkedCoffee = try queryCountLocked("SELECT COUNT(*) FROM experiment_coffee_evidence_links WHERE state = 'linked';")
+                items.append(PrivacyDeletionImpactItem(
+                    id: "own.experiment_coffee_links.detach",
+                    displayName: "已关联咖啡来源判重记录",
+                    count: linkedCoffee,
+                    unit: "条",
+                    actionSummary: "断开关联（保留本机咖啡记录）"
+                ))
             }
         }
 
@@ -618,7 +662,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         switch scope {
         case .importedSourcesAndCaches:
             try appendImportedAndCacheItems(includeSpendDetach: true, includeParseCache: true, photoCacheOnlyAuto: true)
-            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记及今日页布局与那年今日偏好。"
+            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记、今日页布局与那年今日偏好，以及明确无咖啡日与咖啡判重元数据。"
         case .ownPersonalData:
             try appendOwnItems()
             preservedSummary = "将保留已导入的外来只读 Persona 空间副本与搜索索引。"
@@ -689,6 +733,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         let photoOverrides = try exportPhotoReviewOverridesLocked()
         let reviewMetadata = try exportEntryReviewMetadataLocked()
         let todayPreferences = try exportTodayPreferencesLocked()
+        let experimentPreferences = try exportExperimentPreferencesLocked()
 
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -714,7 +759,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             places: places,
             photoReviewOverrides: photoOverrides,
             entryReviewMetadata: reviewMetadata,
-            todayPreferences: todayPreferences
+            todayPreferences: todayPreferences,
+            experimentPreferences: experimentPreferences
         )
     }
 
@@ -1284,6 +1330,55 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             dismissedMatters: dismissedMatters,
             onThisDayEnabled: enabledRows.first,
             onThisDayMuteRanges: muteRanges
+        )
+    }
+
+    private func exportExperimentPreferencesLocked() throws -> ExportedExperimentPreferences {
+        let caffeineFreeDays: [ExportedExperimentCaffeineFreeDay] = try queryExportRowsLocked(
+            sql: """
+                SELECT day, note, created_at_ms, updated_at_ms
+                FROM experiment_caffeine_free_days
+                ORDER BY day ASC;
+                """,
+            context: "明确无咖啡日记录"
+        ) { stmt in
+            guard let day = columnText(stmt, 0),
+                  let note = columnText(stmt, 1) else { return nil }
+            return ExportedExperimentCaffeineFreeDay(
+                day: day,
+                note: note,
+                createdAtMs: sqlite3_column_int64(stmt, 2),
+                updatedAtMs: sqlite3_column_int64(stmt, 3)
+            )
+        }
+
+        let coffeeLinks: [ExportedExperimentCoffeeLinkMetadata] = try queryExportRowsLocked(
+            sql: """
+                SELECT id, local_kind, local_id, source_id, source_entry_id, state, revision, updated_at_ms
+                FROM experiment_coffee_evidence_links
+                ORDER BY id ASC;
+                """,
+            context: "咖啡来源判重关联元数据"
+        ) { stmt in
+            guard let id = columnText(stmt, 0),
+                  let localKind = columnText(stmt, 1),
+                  let localId = columnText(stmt, 2),
+                  let state = columnText(stmt, 5) else { return nil }
+            return ExportedExperimentCoffeeLinkMetadata(
+                id: id,
+                localKind: localKind,
+                localId: localId,
+                sourceId: columnText(stmt, 3),
+                sourceEntryId: columnText(stmt, 4),
+                state: state,
+                revision: Int(sqlite3_column_int64(stmt, 6)),
+                updatedAtMs: sqlite3_column_int64(stmt, 7)
+            )
+        }
+
+        return ExportedExperimentPreferences(
+            caffeineFreeDays: caffeineFreeDays,
+            coffeeEvidenceLinks: coffeeLinks
         )
     }
 
