@@ -775,6 +775,74 @@ public struct ExportedEntryReviewMetadata: Codable, Sendable, Equatable {
     }
 }
 
+public struct ExportedTodayPinnedCard: Codable, Sendable, Equatable {
+    public let cardKey: String
+    public let position: Int
+    public let isHidden: Bool
+    public let updatedAtMs: Int64
+
+    public init(cardKey: String, position: Int, isHidden: Bool, updatedAtMs: Int64) {
+        self.cardKey = cardKey
+        self.position = position
+        self.isHidden = isHidden
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+public struct ExportedTodayDismissedMatter: Codable, Sendable, Equatable {
+    public let matterId: String
+    public let dismissedDay: String
+    public let createdAtMs: Int64
+
+    public init(matterId: String, dismissedDay: String, createdAtMs: Int64) {
+        self.matterId = matterId
+        self.dismissedDay = dismissedDay
+        self.createdAtMs = createdAtMs
+    }
+}
+
+public struct ExportedTodayOnThisDayMute: Codable, Sendable, Equatable {
+    public let id: String
+    public let startDay: String
+    public let endDay: String
+    public let label: String?
+    public let createdAtMs: Int64
+
+    public init(id: String, startDay: String, endDay: String, label: String?, createdAtMs: Int64) {
+        self.id = id
+        self.startDay = startDay
+        self.endDay = endDay
+        self.label = label
+        self.createdAtMs = createdAtMs
+    }
+}
+
+public struct ExportedTodayPreferences: Codable, Sendable, Equatable {
+    public let pinnedCards: [ExportedTodayPinnedCard]
+    public let dismissedMatters: [ExportedTodayDismissedMatter]
+    public let onThisDayEnabled: Bool?
+    public let onThisDayMuteRanges: [ExportedTodayOnThisDayMute]
+
+    public init(
+        pinnedCards: [ExportedTodayPinnedCard] = [],
+        dismissedMatters: [ExportedTodayDismissedMatter] = [],
+        onThisDayEnabled: Bool? = nil,
+        onThisDayMuteRanges: [ExportedTodayOnThisDayMute] = []
+    ) {
+        self.pinnedCards = pinnedCards
+        self.dismissedMatters = dismissedMatters
+        self.onThisDayEnabled = onThisDayEnabled
+        self.onThisDayMuteRanges = onThisDayMuteRanges
+    }
+
+    public var recordCount: Int {
+        pinnedCards.count
+            + dismissedMatters.count
+            + (onThisDayEnabled == nil ? 0 : 1)
+            + onThisDayMuteRanges.count
+    }
+}
+
 public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
 
@@ -794,6 +862,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public let places: [ExportedPlace]
     public let photoReviewOverrides: ExportedPhotoReviewOverrides
     public let entryReviewMetadata: [ExportedEntryReviewMetadata]
+    public let todayPreferences: ExportedTodayPreferences
 
     public init(
         schemaVersion: Int = PersonalArchiveExport.currentSchemaVersion,
@@ -815,7 +884,8 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         screenshotExtractions: [ExportedScreenshotExtraction],
         places: [ExportedPlace],
         photoReviewOverrides: ExportedPhotoReviewOverrides,
-        entryReviewMetadata: [ExportedEntryReviewMetadata] = []
+        entryReviewMetadata: [ExportedEntryReviewMetadata] = [],
+        todayPreferences: ExportedTodayPreferences = ExportedTodayPreferences()
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
@@ -833,6 +903,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         self.places = places
         self.photoReviewOverrides = photoReviewOverrides
         self.entryReviewMetadata = entryReviewMetadata
+        self.todayPreferences = todayPreferences
     }
 
     public var totalOwnRecordCount: Int {
@@ -847,6 +918,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
             + photoReviewOverrides.hiddenDays.count
             + photoReviewOverrides.userReplacedRecommendations.count
             + entryReviewMetadata.count
+            + todayPreferences.recordCount
     }
 }
 

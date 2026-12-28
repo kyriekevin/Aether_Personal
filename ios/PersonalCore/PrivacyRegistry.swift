@@ -168,6 +168,42 @@ public enum PrivacyDataRegistry {
             deletionScopes: [.ownPersonalData, .allLocalData],
             ownershipNote: "每条记录的仅自己看/可分享与精选/隐藏标记"
         ),
+        PrivacyRegisteredModule(
+            id: "today_pinned_cards",
+            storageKind: .sqliteTable,
+            displayName: "今日固定卡片布局",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "你自定义的今日固定卡片排序与隐藏状态"
+        ),
+        PrivacyRegisteredModule(
+            id: "today_dismissed_matters",
+            storageKind: .sqliteTable,
+            displayName: "今日忽略展示记录",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "仅记录当天先不展示的事项标识，不改动原事项"
+        ),
+        PrivacyRegisteredModule(
+            id: "today_on_this_day_settings",
+            storageKind: .sqliteTable,
+            displayName: "那年今日开关设置",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "是否显示低频「那年今日」卡片的本机偏好"
+        ),
+        PrivacyRegisteredModule(
+            id: "today_on_this_day_mutes",
+            storageKind: .sqliteTable,
+            displayName: "那年今日屏蔽时间段",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "你设定的「那年今日」屏蔽日期区间"
+        ),
 
         // MARK: Imported external read-only source copies
         PrivacyRegisteredModule(

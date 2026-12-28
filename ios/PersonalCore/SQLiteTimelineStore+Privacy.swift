@@ -59,6 +59,10 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 "SELECT COUNT(*) FROM photo_recommendations WHERE source = 'user_replaced';"
             )
             let reviewMetadataCount = try tableRowCountLocked("entry_review_metadata")
+            let todayPreferencesCount = (try tableRowCountLocked("today_pinned_cards"))
+                + (try tableRowCountLocked("today_dismissed_matters"))
+                + (try tableRowCountLocked("today_on_this_day_settings"))
+                + (try tableRowCountLocked("today_on_this_day_mutes"))
 
             let importedSourcesCount = try tableRowCountLocked("space_sources")
             let importedEntriesCount = try tableRowCountLocked("space_entries")
@@ -171,6 +175,15 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "条",
                     exportIncluded: true,
                     ownershipNote: "记录的仅自己看/可分享与精选/隐藏标记"
+                ),
+                PrivacyDataCategoryCount(
+                    id: "own.today_preferences",
+                    displayName: "今日页布局与那年今日偏好",
+                    ownership: .ownPersonal,
+                    itemCount: todayPreferencesCount,
+                    unit: "项",
+                    exportIncluded: true,
+                    ownershipNote: "固定卡片排序/隐藏状态、今日忽略记录及那年今日屏蔽设置"
                 ),
 
                 // Imported external read-only source copies
@@ -421,6 +434,10 @@ extension SQLiteTimelineStore: PrivacyControlStore {
 
     private func deleteOwnPersonalTablesLocked(includeAllPhotoRecommendations: Bool) throws {
         // Strict FK leaf-to-root order so `PRAGMA foreign_keys = ON` always succeeds cleanly.
+        try runStatement("DELETE FROM today_dismissed_matters;", bind: { _ in })
+        try runStatement("DELETE FROM today_pinned_cards;", bind: { _ in })
+        try runStatement("DELETE FROM today_on_this_day_mutes;", bind: { _ in })
+        try runStatement("DELETE FROM today_on_this_day_settings;", bind: { _ in })
         try runStatement("DELETE FROM screenshot_extractions;", bind: { _ in })
         try runStatement("DELETE FROM spend_candidate_links;", bind: { _ in })
         try runStatement("DELETE FROM matter_history;", bind: { _ in })
@@ -534,6 +551,10 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 "SELECT COUNT(*) FROM photo_recommendations WHERE source = 'user_replaced';"
             )
             let reviewMetadata = try tableRowCountLocked("entry_review_metadata")
+            let todayPreferences = (try tableRowCountLocked("today_pinned_cards"))
+                + (try tableRowCountLocked("today_dismissed_matters"))
+                + (try tableRowCountLocked("today_on_this_day_settings"))
+                + (try tableRowCountLocked("today_on_this_day_mutes"))
             let parseCache = try tableRowCountLocked("note_parse_requests")
                 + (try tableRowCountLocked("note_parse_candidates"))
             let shareFiles = countShareQueueArtifacts(shareQueue: shareQueue)
@@ -550,6 +571,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 PrivacyDeletionImpactItem(id: "own.places", displayName: "地点清单与到访记录", count: places, unit: "处", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.photo_overrides", displayName: "照片回顾个人设置", count: photoHidden + photoUserOverrides, unit: "项", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.review_metadata", displayName: "回顾可见性与精选标记", count: reviewMetadata, unit: "条", actionSummary: "清除"),
+                PrivacyDeletionImpactItem(id: "own.today_preferences", displayName: "今日页布局与那年今日偏好", count: todayPreferences, unit: "项", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.note_parse", displayName: "单条解析缓存", count: parseCache, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.share_queue", displayName: "待处理分享任务与查重索引", count: shareFiles, unit: "份", actionSummary: "清除")
             ])
@@ -666,6 +688,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         let places = try exportPlacesLocked()
         let photoOverrides = try exportPhotoReviewOverridesLocked()
         let reviewMetadata = try exportEntryReviewMetadataLocked()
+        let todayPreferences = try exportTodayPreferencesLocked()
 
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -690,7 +713,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             screenshotExtractions: screenshotExtractions,
             places: places,
             photoReviewOverrides: photoOverrides,
-            entryReviewMetadata: reviewMetadata
+            entryReviewMetadata: reviewMetadata,
+            todayPreferences: todayPreferences
         )
     }
 
@@ -1186,6 +1210,81 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 updatedAtMs: sqlite3_column_int64(stmt, 3)
             )
         }
+    }
+
+    private func exportTodayPreferencesLocked() throws -> ExportedTodayPreferences {
+        let pinnedCards: [ExportedTodayPinnedCard] = try queryExportRowsLocked(
+            sql: """
+                SELECT card_key, position, is_hidden, updated_at_ms
+                FROM today_pinned_cards
+                ORDER BY position ASC, card_key ASC;
+                """,
+            context: "今日固定卡片布局"
+        ) { stmt in
+            guard let key = columnText(stmt, 0) else { return nil }
+            return ExportedTodayPinnedCard(
+                cardKey: key,
+                position: Int(sqlite3_column_int64(stmt, 1)),
+                isHidden: sqlite3_column_int64(stmt, 2) != 0,
+                updatedAtMs: sqlite3_column_int64(stmt, 3)
+            )
+        }
+
+        let dismissedMatters: [ExportedTodayDismissedMatter] = try queryExportRowsLocked(
+            sql: """
+                SELECT matter_id, dismissed_day, created_at_ms
+                FROM today_dismissed_matters
+                ORDER BY dismissed_day ASC, matter_id ASC;
+                """,
+            context: "今日忽略展示记录"
+        ) { stmt in
+            guard let matterId = columnText(stmt, 0),
+                  let day = columnText(stmt, 1) else { return nil }
+            return ExportedTodayDismissedMatter(
+                matterId: matterId,
+                dismissedDay: day,
+                createdAtMs: sqlite3_column_int64(stmt, 2)
+            )
+        }
+
+        let enabledRows: [Bool] = try queryExportRowsLocked(
+            sql: """
+                SELECT is_enabled
+                FROM today_on_this_day_settings
+                WHERE singleton_id = 1
+                LIMIT 1;
+                """,
+            context: "那年今日开关设置"
+        ) { stmt in
+            sqlite3_column_int64(stmt, 0) != 0
+        }
+
+        let muteRanges: [ExportedTodayOnThisDayMute] = try queryExportRowsLocked(
+            sql: """
+                SELECT id, start_day, end_day, label, created_at_ms
+                FROM today_on_this_day_mutes
+                ORDER BY start_day ASC, end_day ASC, id ASC;
+                """,
+            context: "那年今日屏蔽时间段"
+        ) { stmt in
+            guard let id = columnText(stmt, 0),
+                  let startDay = columnText(stmt, 1),
+                  let endDay = columnText(stmt, 2) else { return nil }
+            return ExportedTodayOnThisDayMute(
+                id: id,
+                startDay: startDay,
+                endDay: endDay,
+                label: columnText(stmt, 3),
+                createdAtMs: sqlite3_column_int64(stmt, 4)
+            )
+        }
+
+        return ExportedTodayPreferences(
+            pinnedCards: pinnedCards,
+            dismissedMatters: dismissedMatters,
+            onThisDayEnabled: enabledRows.first,
+            onThisDayMuteRanges: muteRanges
+        )
     }
 
     // MARK: - File-Backed Storage Helpers

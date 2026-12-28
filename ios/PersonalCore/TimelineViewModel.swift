@@ -190,6 +190,35 @@ public final class TimelineViewModel {
         }
     }
 
+    /// Saves a direct note from another surface (e.g. Today's quick-capture bar) without modifying
+    /// `draftText` on the Timeline composer.
+    @discardableResult
+    public func submitDirectNote(_ rawText: String, requestId: String = UUID().uuidString) -> SaveReceipt? {
+        guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if store == nil {
+            guard loadEntries(), store != nil else {
+                saveErrorMessage = "未能存到本机，原内容已保留"
+                return nil
+            }
+        }
+        guard let activeStore = store else {
+            saveErrorMessage = "未能存到本机，原内容已保留"
+            return nil
+        }
+        do {
+            let receipt = try activeStore.saveCapture(rawText: rawText, requestId: requestId)
+            var nextEntries = entries
+            upsert(receipt.entry, into: &nextEntries)
+            applyEntries(nextEntries)
+            lastSavedEntry = receipt.entry
+            saveErrorMessage = nil
+            return receipt
+        } catch {
+            saveErrorMessage = "未能存到本机，原内容已保留"
+            return nil
+        }
+    }
+
     public var emptyDayReturnTarget: EventCalendarDay? {
         if let lastNonEmpty = lastNonEmptySelectedDay, lastNonEmpty != selectedDay {
             return lastNonEmpty

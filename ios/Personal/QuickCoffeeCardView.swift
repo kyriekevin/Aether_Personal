@@ -9,11 +9,28 @@ struct QuickCoffeeCardView: View {
     let viewModel: QuickCoffeeViewModel
     let snapshot: QuickCoffeeSnapshot
     let todayTotalCups: Int
+    let idPrefix: String
     let onTap: () -> Void
     let onUndo: () -> Void
 
     @State private var isDetailExpanded = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(
+        viewModel: QuickCoffeeViewModel,
+        snapshot: QuickCoffeeSnapshot,
+        todayTotalCups: Int,
+        idPrefix: String = "timeline.quickCoffee",
+        onTap: @escaping () -> Void,
+        onUndo: @escaping () -> Void
+    ) {
+        self.viewModel = viewModel
+        self.snapshot = snapshot
+        self.todayTotalCups = todayTotalCups
+        self.idPrefix = idPrefix
+        self.onTap = onTap
+        self.onUndo = onUndo
+    }
 
     private var isViewingToday: Bool {
         snapshot.day == viewModel.today
@@ -32,13 +49,13 @@ struct QuickCoffeeCardView: View {
                 statusLine(
                     errorMessage,
                     systemImage: "exclamationmark.triangle.fill",
-                    identifier: "timeline.quickCoffee.error"
+                    identifier: "\(idPrefix).error"
                 )
             } else if let storageError = viewModel.storageErrorMessage {
                 statusLine(
                     storageError,
                     systemImage: "externaldrive.badge.exclamationmark",
-                    identifier: "timeline.quickCoffee.storageError"
+                    identifier: "\(idPrefix).storageError"
                 )
             }
 
@@ -54,7 +71,7 @@ struct QuickCoffeeCardView: View {
                 .font(.footnote.weight(.medium).monospacedDigit())
                 .foregroundStyle(.indigo)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("timeline.quickCoffee.receipt")
+                .accessibilityIdentifier("\(idPrefix).receipt")
             }
 
             if isDetailExpanded {
@@ -69,7 +86,7 @@ struct QuickCoffeeCardView: View {
                 .fill(Color(.secondarySystemGroupedBackground))
         )
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("timeline.quickCoffee.card")
+        .accessibilityIdentifier("\(idPrefix).card")
     }
 
     private var headerRow: some View {
@@ -97,7 +114,7 @@ struct QuickCoffeeCardView: View {
                 .font(.footnote.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("timeline.quickCoffee.doseSummary")
+                .accessibilityIdentifier("\(idPrefix).doseSummary")
         }
     }
 
@@ -114,7 +131,7 @@ struct QuickCoffeeCardView: View {
         return Text(countLabel)
             .font(.headline.weight(.semibold).monospacedDigit())
             .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("timeline.quickCoffee.todayCount")
+            .accessibilityIdentifier("\(idPrefix).todayCount")
     }
 
     private var detailToggle: some View {
@@ -133,7 +150,7 @@ struct QuickCoffeeCardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("timeline.quickCoffee.detailToggle")
+        .accessibilityIdentifier("\(idPrefix).detailToggle")
         .accessibilityLabel(isDetailExpanded ? "收起明细" : "展开明细")
         .accessibilityValue(isDetailExpanded ? "已展开" : "已收起")
     }
@@ -167,7 +184,7 @@ struct QuickCoffeeCardView: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(.indigo)
-        .accessibilityIdentifier("timeline.quickCoffee.tapButton")
+        .accessibilityIdentifier("\(idPrefix).tapButton")
         .accessibilityLabel("记一杯咖啡")
     }
 
@@ -181,7 +198,7 @@ struct QuickCoffeeCardView: View {
         }
         .buttonStyle(.bordered)
         .tint(.indigo)
-        .accessibilityIdentifier("timeline.quickCoffee.undo")
+        .accessibilityIdentifier("\(idPrefix).undo")
         .accessibilityLabel("撤回这一杯")
     }
 
@@ -201,7 +218,7 @@ struct QuickCoffeeCardView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("timeline.quickCoffee.detailEmpty")
+                .accessibilityIdentifier("\(idPrefix).detailEmpty")
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(snapshot.detailItems) { item in
@@ -210,17 +227,17 @@ struct QuickCoffeeCardView: View {
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("timeline.quickCoffee.detailItem")
+                        .accessibilityIdentifier("\(idPrefix).detailItem")
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("timeline.quickCoffee.detail")
+            .accessibilityIdentifier("\(idPrefix).detail")
         }
         Text("只计已确认杯数；未填写的剂量显示未知，不会估算。仅存本机。")
             .font(.footnote)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("timeline.quickCoffee.detailNote")
+            .accessibilityIdentifier("\(idPrefix).detailNote")
     }
 }
 
