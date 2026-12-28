@@ -3,16 +3,14 @@ import PersonalCore
 
 struct CalendarMonthYearSheet: View {
     let initialMonth: EventMonth
-    let onConfirm: (Int, Int) -> Void
+    let onConfirm: (EventMonth) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selectedYear: Int
     @State private var selectedMonth: Int
 
-    private static let minYear = 1900
-    private static let maxYear = 2200
-
-    init(initialMonth: EventMonth, onConfirm: @escaping (Int, Int) -> Void) {
+    init(initialMonth: EventMonth, onConfirm: @escaping (EventMonth) -> Void) {
         self.initialMonth = initialMonth
         self.onConfirm = onConfirm
         _selectedYear = State(initialValue: initialMonth.year)
@@ -22,7 +20,7 @@ struct CalendarMonthYearSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
                     yearSelectorCard
                     monthGridCard
                 }
@@ -32,70 +30,106 @@ struct CalendarMonthYearSheet: View {
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("跳转年月")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+            .safeAreaInset(edge: .bottom) {
+                HStack(spacing: 12) {
                     Button {
                         dismiss()
                     } label: {
                         Text("取消")
-                            .frame(minWidth: 44, minHeight: 44)
+                            .font(.headline)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
+                    .buttonStyle(.bordered)
                     .tint(.indigo)
                     .accessibilityIdentifier("calendar.jump.cancel")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
+
                     Button {
-                        onConfirm(selectedYear, selectedMonth)
+                        onConfirm(EventMonth(year: selectedYear, month: selectedMonth))
                         dismiss()
                     } label: {
                         Text("跳转")
                             .font(.headline)
-                            .frame(minWidth: 44, minHeight: 44)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
+                    .buttonStyle(.borderedProminent)
                     .tint(.indigo)
                     .accessibilityIdentifier("calendar.jump.confirm")
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color(.systemGroupedBackground))
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
     }
 
     private var yearSelectorCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let minYear = EventMonth.supportedYearRange.lowerBound
+        let maxYear = EventMonth.supportedYearRange.upperBound
+        return VStack(alignment: .leading, spacing: 10) {
             Text("年份")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            HStack(spacing: 12) {
-                Button {
-                    selectedYear = max(Self.minYear, selectedYear - 1)
-                } label: {
-                    Image(systemName: "minus")
-                        .font(.headline)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.bordered)
-                .tint(.indigo)
-                .disabled(selectedYear <= Self.minYear)
-                .accessibilityIdentifier("calendar.jump.yearPrev")
-                .accessibilityLabel("减少一年")
 
-                Text(verbatim: "\(selectedYear)年")
-                    .font(.title3.weight(.semibold).monospacedDigit())
-                    .frame(maxWidth: .infinity)
-                    .accessibilityIdentifier("calendar.jump.yearValue")
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(verbatim: "\(selectedYear)年")
+                        .font(.title3.weight(.semibold).monospacedDigit())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .accessibilityIdentifier("calendar.jump.yearValue")
 
-                Button {
-                    selectedYear = min(Self.maxYear, selectedYear + 1)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.headline)
-                        .frame(minWidth: 44, minHeight: 44)
+                    HStack(spacing: 12) {
+                        yearStepButton(
+                            systemImage: "minus",
+                            identifier: "calendar.jump.yearPrev",
+                            label: "减少一年",
+                            disabled: selectedYear <= minYear,
+                            expandHorizontally: true
+                        ) {
+                            selectedYear = max(minYear, selectedYear - 1)
+                        }
+
+                        yearStepButton(
+                            systemImage: "plus",
+                            identifier: "calendar.jump.yearNext",
+                            label: "增加一年",
+                            disabled: selectedYear >= maxYear,
+                            expandHorizontally: true
+                        ) {
+                            selectedYear = min(maxYear, selectedYear + 1)
+                        }
+                    }
                 }
-                .buttonStyle(.bordered)
-                .tint(.indigo)
-                .disabled(selectedYear >= Self.maxYear)
-                .accessibilityIdentifier("calendar.jump.yearNext")
-                .accessibilityLabel("增加一年")
+            } else {
+                HStack(spacing: 12) {
+                    yearStepButton(
+                        systemImage: "minus",
+                        identifier: "calendar.jump.yearPrev",
+                        label: "减少一年",
+                        disabled: selectedYear <= minYear,
+                        expandHorizontally: false
+                    ) {
+                        selectedYear = max(minYear, selectedYear - 1)
+                    }
+
+                    Text(verbatim: "\(selectedYear)年")
+                        .font(.title3.weight(.semibold).monospacedDigit())
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("calendar.jump.yearValue")
+
+                    yearStepButton(
+                        systemImage: "plus",
+                        identifier: "calendar.jump.yearNext",
+                        label: "增加一年",
+                        disabled: selectedYear >= maxYear,
+                        expandHorizontally: false
+                    ) {
+                        selectedYear = min(maxYear, selectedYear + 1)
+                    }
+                }
             }
         }
         .padding(16)
@@ -106,8 +140,29 @@ struct CalendarMonthYearSheet: View {
         )
     }
 
+    private func yearStepButton(
+        systemImage: String,
+        identifier: String,
+        label: String,
+        disabled: Bool,
+        expandHorizontally: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.headline)
+                .frame(minWidth: 44, maxWidth: expandHorizontally ? .infinity : nil, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .tint(.indigo)
+        .disabled(disabled)
+        .accessibilityIdentifier(identifier)
+        .accessibilityLabel(label)
+    }
+
     private var monthGridCard: some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
+        let columnCount = dynamicTypeSize.isAccessibilitySize ? 1 : 3
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: columnCount)
         return VStack(alignment: .leading, spacing: 10) {
             Text("月份")
                 .font(.caption)
@@ -118,7 +173,7 @@ struct CalendarMonthYearSheet: View {
                     Button {
                         selectedMonth = month
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 6) {
                             if isSelected {
                                 Image(systemName: "checkmark")
                                     .font(.caption.weight(.bold))
@@ -126,8 +181,11 @@ struct CalendarMonthYearSheet: View {
                             }
                             Text("\(month)月")
                                 .font(.subheadline.weight(isSelected ? .semibold : .regular).monospacedDigit())
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .foregroundStyle(isSelected ? Color.white : Color.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)

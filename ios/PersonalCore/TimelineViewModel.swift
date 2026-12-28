@@ -15,7 +15,7 @@ public final class TimelineViewModel {
     public var draftOccurrence: EventOccurrence?
 
     public private(set) var selectedDay: EventCalendarDay
-    public private(set) var previousSelectedDay: EventCalendarDay?
+    public private(set) var lastNonEmptySelectedDay: EventCalendarDay?
     public private(set) var visibleMonth: EventMonth
     public private(set) var selectedFilter: TimelineFilter = .all
     public private(set) var isCalendarExpanded: Bool = false
@@ -96,10 +96,6 @@ public final class TimelineViewModel {
 
     public func entries(for day: EventCalendarDay) -> [TimelineEntry] {
         entriesByDay[day] ?? []
-    }
-
-    public func recordMarkedDays(in month: EventMonth) -> Set<EventCalendarDay> {
-        Set(month.days.filter { (dayCounts[$0] ?? 0) > 0 })
     }
 
     public func entry(id: UUID) -> TimelineEntry? {
@@ -194,9 +190,23 @@ public final class TimelineViewModel {
         }
     }
 
-    public func selectDay(_ day: EventCalendarDay) {
-        if day != selectedDay {
-            previousSelectedDay = selectedDay
+    public var emptyDayReturnTarget: EventCalendarDay? {
+        if let lastNonEmpty = lastNonEmptySelectedDay, lastNonEmpty != selectedDay {
+            return lastNonEmpty
+        }
+        if selectedDay != today {
+            return today
+        }
+        return nil
+    }
+
+    public var isEmptyDayReturnToTodayFallback: Bool {
+        emptyDayReturnTarget == today && lastNonEmptySelectedDay != today
+    }
+
+    public func selectDay(_ day: EventCalendarDay, departingDayHasPhotos: Bool = false) {
+        if day != selectedDay, count(for: selectedDay) > 0 || departingDayHasPhotos {
+            lastNonEmptySelectedDay = selectedDay
         }
         selectedDay = day
         visibleMonth = EventMonth(containing: day)
@@ -215,12 +225,17 @@ public final class TimelineViewModel {
     }
 
     public func shiftVisibleYear(by delta: Int) {
-        visibleMonth = visibleMonth.addingMonths(delta * 12)
+        let candidate = visibleMonth.addingMonths(delta * 12)
+        guard EventMonth.supportedYearRange.contains(candidate.year) else { return }
+        visibleMonth = candidate
     }
 
-    public func jumpToMonth(year: Int, month: Int) {
-        guard (1...12).contains(month), (1900...2200).contains(year) else { return }
-        visibleMonth = EventMonth(year: year, month: month)
+    public func jumpToMonth(_ month: EventMonth) {
+        guard (1...12).contains(month.month),
+              EventMonth.supportedYearRange.contains(month.year) else {
+            return
+        }
+        visibleMonth = month
     }
 
     public func returnToSelectedDayMonth() {
@@ -228,10 +243,8 @@ public final class TimelineViewModel {
     }
 
     public func returnFromEmptyDay() {
-        if let previous = previousSelectedDay, previous != selectedDay {
-            selectDay(previous)
-        } else {
-            goToToday()
+        if let target = emptyDayReturnTarget {
+            selectDay(target)
         }
     }
 

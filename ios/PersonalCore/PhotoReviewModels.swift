@@ -344,14 +344,14 @@ public enum PhotoCalendarDayState: Equatable, Sendable {
         }
     }
 
-    public var photoCount: Int {
+    public var needsLoad: Bool {
         switch self {
         case .none:
-            return 0
-        case .loading(let count):
-            return count
-        case .recommended(_, _, let count):
-            return count
+            return false
+        case .loading:
+            return true
+        case .recommended(_, let data, _):
+            return data == nil
         }
     }
 

@@ -285,6 +285,7 @@ final class PhotoCalendarUITests: XCTestCase {
         let day26Cell = app.buttons["calendar.day.2026-12-26"]
         let day25Cell = app.buttons["calendar.day.2026-12-25"]
         let day27Cell = app.buttons["calendar.day.2026-12-27"]
+        scrollFullyIntoView(day26Cell, in: app, maxSwipes: 6)
         XCTAssertTrue(day26Cell.waitForExistence(timeout: 8))
         XCTAssertTrue(waitForValue(of: day26Cell, containing: "1 条记录，2 张照片", timeout: 10))
         XCTAssertTrue(waitForValue(of: day25Cell, containing: "0 条记录，1 张照片", timeout: 10))
@@ -326,6 +327,7 @@ final class PhotoCalendarUITests: XCTestCase {
         XCTAssertTrue(tripDay.waitForExistence(timeout: 8), "跳转 2025年7月 应看到旅行照片日")
         XCTAssertTrue(waitForValue(of: tripDay, containing: "0 条记录，1 张照片", timeout: 8))
         XCTAssertTrue(selectedIndicator.exists, "跨年跳转后仍保持原选中日期")
+        XCTAssertTrue(waitForStaticText(containing: "已选 2026年12月26日 · 回到该月", in: app, timeout: 6))
         saveScreenshotIfRequested("ac4_03_jump_2025_07_selection_preserved")
 
         // Return to selected day's month (2026年12月).
@@ -424,6 +426,24 @@ final class PhotoCalendarUITests: XCTestCase {
         scrollFullyIntoView(hideBtn, in: app, maxSwipes: 6)
         assertUsableAction(hideBtn, name: "calendar.dayPhoto.hideButton", in: app)
         saveScreenshotIfRequested("ax5_light_02_day_photo_card")
+
+        // Exercise CalendarMonthYearSheet at AX5 Light (single-column month list + stacked year stepper).
+        scrollFullyIntoView(monthYearPicker, in: app, maxSwipes: 10)
+        monthYearPicker.tap()
+        let sheetYearPrev = app.buttons["calendar.jump.yearPrev"]
+        let sheetYearNext = app.buttons["calendar.jump.yearNext"]
+        let sheetCancel = app.buttons["calendar.jump.cancel"]
+        let sheetConfirm = app.buttons["calendar.jump.confirm"]
+        XCTAssertTrue(sheetYearPrev.waitForExistence(timeout: 6))
+        assertUsableAction(sheetYearPrev, name: "calendar.jump.yearPrev", in: app)
+        assertUsableAction(sheetYearNext, name: "calendar.jump.yearNext", in: app)
+        assertUsableAction(sheetCancel, name: "calendar.jump.cancel", in: app)
+        assertUsableAction(sheetConfirm, name: "calendar.jump.confirm", in: app)
+        let month1 = app.buttons["calendar.jump.month.1"]
+        scrollFullyIntoView(month1, in: app, maxSwipes: 6)
+        assertUsableAction(month1, name: "calendar.jump.month.1", in: app)
+        saveScreenshotIfRequested("ax5_light_03_month_year_sheet")
+        sheetCancel.tap()
     }
 
     // MARK: - AX5 Dark Mode
@@ -462,5 +482,166 @@ final class PhotoCalendarUITests: XCTestCase {
         XCTAssertTrue(returnButton.waitForExistence(timeout: 8))
         assertUsableAction(returnButton, name: "timeline.emptyDay.returnButton", in: app)
         saveScreenshotIfRequested("ax5_dark_02_empty_day_return")
+
+        // Exercise CalendarMonthYearSheet at AX5 Dark.
+        scrollFullyIntoView(monthYearPicker, in: app, maxSwipes: 12)
+        monthYearPicker.tap()
+        let sheetYearPrev = app.buttons["calendar.jump.yearPrev"]
+        let sheetYearNext = app.buttons["calendar.jump.yearNext"]
+        let sheetCancel = app.buttons["calendar.jump.cancel"]
+        let sheetConfirm = app.buttons["calendar.jump.confirm"]
+        XCTAssertTrue(sheetYearPrev.waitForExistence(timeout: 6))
+        assertUsableAction(sheetYearPrev, name: "calendar.jump.yearPrev", in: app)
+        assertUsableAction(sheetYearNext, name: "calendar.jump.yearNext", in: app)
+        assertUsableAction(sheetCancel, name: "calendar.jump.cancel", in: app)
+        assertUsableAction(sheetConfirm, name: "calendar.jump.confirm", in: app)
+        let month1 = app.buttons["calendar.jump.month.1"]
+        scrollFullyIntoView(month1, in: app, maxSwipes: 6)
+        assertUsableAction(month1, name: "calendar.jump.month.1", in: app)
+        saveScreenshotIfRequested("ax5_dark_03_month_year_sheet")
+        sheetCancel.tap()
+    }
+
+    @MainActor
+    func testAC1_AC2_PhotoOnlyDayAndCalendarReplaceHide() throws {
+        try writeAuthorization("authorized")
+        try seedStandardPhotoCalendarFixtures()
+
+        let app = makeApp(resetStore: true)
+        app.launch()
+        XCTAssertTrue(app.staticTexts["时光"].waitForExistence(timeout: 8))
+        saveNote("测试纯照片日与日历内替换隐藏", in: app)
+        expandCalendar(in: app)
+
+        // Tap photo-only day 2026-12-25: shows photo card + photo-only note (no text record).
+        let day25Cell = app.buttons["calendar.day.2026-12-25"]
+        scrollFullyIntoView(day25Cell, in: app, maxSwipes: 6)
+        XCTAssertTrue(waitForValue(of: day25Cell, containing: "0 条记录，1 张照片", timeout: 10))
+        day25Cell.tap()
+        let photoImage = app.images["calendar.dayPhoto.image"].firstMatch
+        scrollToElement(photoImage, in: app, direction: .up, maxSwipes: 6)
+        XCTAssertTrue(photoImage.waitForExistence(timeout: 10), "纯照片日 2026-12-25 应展示当日代表照片")
+        let photoOnlyNote = app.descendants(matching: .any)["timeline.photoOnlyDay"]
+        scrollToElement(photoOnlyNote, in: app, direction: .up, maxSwipes: 4)
+        XCTAssertTrue(photoOnlyNote.waitForExistence(timeout: 6), "纯照片日应展示无文字记录提示")
+
+        // Hide photo on 2026-12-25 directly from calendar UI.
+        let hideButton = app.buttons["calendar.dayPhoto.hideButton"]
+        scrollFullyIntoView(hideButton, in: app, maxSwipes: 6)
+        XCTAssertTrue(hideButton.waitForExistence(timeout: 6))
+        hideButton.tap()
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "calendar.dayPhoto.card").count, 0)
+        scrollFullyIntoView(day25Cell, in: app, maxSwipes: 8)
+        XCTAssertEqual(day25Cell.value as? String, "0", "隐藏后该日照片标记应消失")
+
+        // Tap 2026-12-26 and replace representative photo directly from calendar UI.
+        let day26Cell = app.buttons["calendar.day.2026-12-26"]
+        scrollFullyIntoView(day26Cell, in: app, maxSwipes: 6)
+        day26Cell.tap()
+        let replaceButton = app.buttons["calendar.dayPhoto.replaceButton"]
+        scrollFullyIntoView(replaceButton, in: app, maxSwipes: 8)
+        XCTAssertTrue(replaceButton.waitForExistence(timeout: 10))
+        replaceButton.tap()
+        let secondCandidate = app.buttons["review.replaceCandidate.1"]
+        XCTAssertTrue(secondCandidate.waitForExistence(timeout: 10), "替换面板应列出当天其他照片")
+        secondCandidate.tap()
+        XCTAssertTrue(waitForStaticText(containing: "推荐原因：你手动选择的照片", in: app, timeout: 10))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", "已替换")).firstMatch.waitForExistence(timeout: 6))
+    }
+
+    @MainActor
+    func testReviewFix_FilteredPhotoDayShowsFilteredEmptyMessage() throws {
+        try writeAuthorization("authorized")
+        try seedStandardPhotoCalendarFixtures()
+
+        let app = makeApp(resetStore: true)
+        app.launch()
+        XCTAssertTrue(app.staticTexts["时光"].waitForExistence(timeout: 8))
+        saveNote("带时间的记录，用于测试筛选后空列表提示", in: app)
+        expandCalendar(in: app)
+
+        let day26Cell = app.buttons["calendar.day.2026-12-26"]
+        XCTAssertTrue(waitForValue(of: day26Cell, containing: "1 条记录，2 张照片", timeout: 10))
+        day26Cell.tap()
+        let photoImage = app.images["calendar.dayPhoto.image"].firstMatch
+        scrollToElement(photoImage, in: app, direction: .up, maxSwipes: 6)
+        XCTAssertTrue(photoImage.waitForExistence(timeout: 10))
+
+        // Select 仅日期 filter on a day that has a timed record + photos.
+        let dateOnlyFilter = app.buttons["timeline.filter.date_only"]
+        scrollToElement(dateOnlyFilter, in: app, direction: .down, maxSwipes: 6)
+        XCTAssertTrue(dateOnlyFilter.waitForExistence(timeout: 6))
+        dateOnlyFilter.tap()
+
+        let emptyDay = app.descendants(matching: .any)["timeline.emptyDay"]
+        scrollToElement(emptyDay, in: app, direction: .up, maxSwipes: 6)
+        XCTAssertTrue(emptyDay.waitForExistence(timeout: 6), "有记录但被筛选过滤时应显示筛选空状态而不是暂无文字记录")
+        XCTAssertTrue(waitForStaticText(containing: "没有符合筛选的记录", in: app, timeout: 5))
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "timeline.photoOnlyDay").count, 0)
+
+        // Reset filter back to 全部 restores the record card.
+        let resetFilterButton = app.buttons["timeline.emptyDay.resetFilterButton"]
+        scrollFullyIntoView(resetFilterButton, in: app, maxSwipes: 4)
+        XCTAssertTrue(resetFilterButton.waitForExistence(timeout: 5))
+        resetFilterButton.tap()
+        XCTAssertTrue(app.buttons.matching(identifier: "timeline.entry.card").firstMatch.waitForExistence(timeout: 6))
+    }
+
+    @MainActor
+    func testReviewFix_ReturningFromReviewScreenRestoresCalendarThumbnail() throws {
+        try writeAuthorization("authorized")
+        try seedStandardPhotoCalendarFixtures()
+        // Add extra days in 2026-12 so 2025-07-10 is well below the initial fold in ReviewScreen's LazyVStack.
+        for day in 1...15 {
+            try addAsset(
+                id: "filler-2026-12-\(day)",
+                creationDate: iso(2026, 12, day, 10, 0),
+                imageData: PhotoTestImages.solidPNG(color: .systemGray, width: 320, height: 240)
+            )
+        }
+        try writeManifest()
+
+        let app = makeApp(resetStore: true)
+        app.launch()
+        XCTAssertTrue(app.staticTexts["时光"].waitForExistence(timeout: 8))
+        saveNote("从回顾页返回后验证日历缩略图仍在", in: app)
+        expandCalendar(in: app)
+
+        // Jump to 2025-07 and select 2025-07-10 (photo-only day).
+        let jumpButton = app.buttons["timeline.calendar.monthYearPicker"]
+        XCTAssertTrue(jumpButton.waitForExistence(timeout: 6))
+        jumpButton.tap()
+        XCTAssertTrue(app.buttons["calendar.jump.yearPrev"].waitForExistence(timeout: 6))
+        app.buttons["calendar.jump.yearPrev"].tap()
+        app.buttons["calendar.jump.month.7"].tap()
+        app.buttons["calendar.jump.confirm"].tap()
+
+        let tripDay = app.buttons["calendar.day.2025-07-10"]
+        XCTAssertTrue(tripDay.waitForExistence(timeout: 8))
+        tripDay.tap()
+        let photoImage = app.images["calendar.dayPhoto.image"].firstMatch
+        scrollToElement(photoImage, in: app, direction: .up, maxSwipes: 6)
+        XCTAssertTrue(photoImage.waitForExistence(timeout: 10), "2025-07-10 应显示代表照片缩略图")
+
+        // Navigate to ReviewScreen (which runs loadReview and resets thumbnails = [:]), then return.
+        let openReview = app.buttons["timeline.openReview"].firstMatch
+        scrollToElement(openReview, in: app, direction: .down, maxSwipes: 8)
+        XCTAssertTrue(openReview.waitForExistence(timeout: 6))
+        openReview.tap()
+        XCTAssertTrue(app.navigationBars["回顾"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["review.authorization.title"].waitForExistence(timeout: 10))
+        // Wait for ReviewScreen's loadReview() to finish.
+        XCTAssertTrue(app.images["review.photo.image"].firstMatch.waitForExistence(timeout: 10))
+
+        // Return to TimelineScreen.
+        let backButton = app.navigationBars.firstMatch.buttons.element(boundBy: 0)
+        XCTAssertTrue(backButton.waitForExistence(timeout: 6))
+        backButton.tap()
+        XCTAssertTrue(app.staticTexts["时光"].waitForExistence(timeout: 8))
+
+        // Representative photo thumbnail for 2025-07-10 must still/again be visible!
+        let photoImageAfterReturn = app.images["calendar.dayPhoto.image"].firstMatch
+        scrollToElement(photoImageAfterReturn, in: app, direction: .up, maxSwipes: 8)
+        XCTAssertTrue(photoImageAfterReturn.waitForExistence(timeout: 8), "从回顾页返回后日历当日代表照片缩略图不得消失")
     }
 }

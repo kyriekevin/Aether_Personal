@@ -19,7 +19,6 @@ public final class PhotoReviewViewModel {
     private var hiddenDays: Set<EventCalendarDay> = []
     private var thumbnails: [String: Data] = [:]
     private var visiblePhotoCountsByDay: [EventCalendarDay: Int] = [:]
-    private var visiblePhotoCountsByMonth: [EventMonth: [EventCalendarDay: Int]] = [:]
     private var calendarDayPhotoStates: [EventCalendarDay: PhotoCalendarDayState] = [:]
     private var didLoadAuthorized = false
     private var hasClearedUnauthorizedCache = false
@@ -143,15 +142,8 @@ public final class PhotoReviewViewModel {
         }
         activeRecommendationTasks.removeAll()
         cachedEntries = []
-        cachedAssetsByDay = [:]
-        recommendations = [:]
-        hiddenDays = []
-        thumbnails = [:]
-        visiblePhotoCountsByDay = [:]
-        visiblePhotoCountsByMonth = [:]
-        calendarDayPhotoStates = [:]
+        clearInMemoryPhotoState()
         dayCards = []
-        didLoadAuthorized = false
         inFlightDays = []
         errorMessage = nil
     }
@@ -466,11 +458,6 @@ public final class PhotoReviewViewModel {
         visiblePhotoCount(for: day) > 0
     }
 
-    public func photoMarkedDays(in month: EventMonth) -> Set<EventCalendarDay> {
-        guard authorizationState.isAuthorized else { return [] }
-        return Set((visiblePhotoCountsByMonth[month] ?? [:]).keys)
-    }
-
     public func calendarDayPhotoState(for day: EventCalendarDay) -> PhotoCalendarDayState {
         guard authorizationState.isAuthorized else { return .none }
         return calendarDayPhotoStates[day] ?? .none
@@ -503,62 +490,61 @@ public final class PhotoReviewViewModel {
             calendarDayPhotoStates[day] = nil
             return
         }
+        if !calendarDayPhotoState(for: day).needsLoad {
+            return
+        }
         await generateRecommendationIfNeeded(for: day, dayEntries: dayEntries)
         syncCalendarDayPhotoState(for: day)
     }
 
     private func rebuildCalendarPhotoIndex() {
         var countsByDay: [EventCalendarDay: Int] = [:]
-        var countsByMonth: [EventMonth: [EventCalendarDay: Int]] = [:]
         var dayStates: [EventCalendarDay: PhotoCalendarDayState] = [:]
         for (day, assets) in cachedAssetsByDay where !assets.isEmpty && !hiddenDays.contains(day) {
             countsByDay[day] = assets.count
-            countsByMonth[day.calendarMonth, default: [:]][day] = assets.count
-            if let existing = recommendations[day],
-               assets.contains(where: { $0.localIdentifier == existing.photoLocalIdentifier }) {
-                dayStates[day] = .recommended(
-                    existing,
-                    thumbnailData: thumbnails[existing.photoLocalIdentifier],
-                    photoCount: assets.count
-                )
-            } else {
-                dayStates[day] = .loading(photoCount: assets.count)
-            }
+            dayStates[day] = makeCalendarDayPhotoState(for: day, assets: assets)
         }
         visiblePhotoCountsByDay = countsByDay
-        visiblePhotoCountsByMonth = countsByMonth
         calendarDayPhotoStates = dayStates
     }
 
     private func removeDayFromCalendarPhotoIndex(_ day: EventCalendarDay) {
         visiblePhotoCountsByDay[day] = nil
-        let month = day.calendarMonth
-        if var monthCounts = visiblePhotoCountsByMonth[month] {
-            monthCounts[day] = nil
-            visiblePhotoCountsByMonth[month] = monthCounts.isEmpty ? nil : monthCounts
-        }
         calendarDayPhotoStates[day] = nil
     }
 
     private func syncCalendarDayPhotoState(for day: EventCalendarDay) {
-        guard authorizationState.isAuthorized else {
-            calendarDayPhotoStates[day] = nil
-            return
+        let assets = cachedAssetsByDay[day] ?? []
+        let state = makeCalendarDayPhotoState(for: day, assets: assets)
+        calendarDayPhotoStates[day] = state.isVisible ? state : nil
+    }
+
+    private func makeCalendarDayPhotoState(
+        for day: EventCalendarDay,
+        assets: [PhotoAssetCandidate]
+    ) -> PhotoCalendarDayState {
+        guard authorizationState.isAuthorized, !assets.isEmpty, !hiddenDays.contains(day) else {
+            return .none
         }
-        let count = visiblePhotoCountsByDay[day] ?? 0
-        guard count > 0, !hiddenDays.contains(day) else {
-            calendarDayPhotoStates[day] = nil
-            return
-        }
-        if let existing = recommendations[day] {
-            calendarDayPhotoStates[day] = .recommended(
+        if let existing = recommendations[day],
+           assets.contains(where: { $0.localIdentifier == existing.photoLocalIdentifier }) {
+            return .recommended(
                 existing,
                 thumbnailData: thumbnails[existing.photoLocalIdentifier],
-                photoCount: count
+                photoCount: assets.count
             )
-        } else {
-            calendarDayPhotoStates[day] = .loading(photoCount: count)
         }
+        return .loading(photoCount: assets.count)
+    }
+
+    private func clearInMemoryPhotoState() {
+        cachedAssetsByDay = [:]
+        recommendations = [:]
+        hiddenDays = []
+        thumbnails = [:]
+        visiblePhotoCountsByDay = [:]
+        calendarDayPhotoStates = [:]
+        didLoadAuthorized = false
     }
 
     static let displayThumbnailPixelSize = 512
@@ -607,14 +593,7 @@ public final class PhotoReviewViewModel {
             || !hiddenDays.isEmpty
             || !visiblePhotoCountsByDay.isEmpty
             || !calendarDayPhotoStates.isEmpty
-        cachedAssetsByDay = [:]
-        recommendations = [:]
-        hiddenDays = []
-        thumbnails = [:]
-        visiblePhotoCountsByDay = [:]
-        visiblePhotoCountsByMonth = [:]
-        calendarDayPhotoStates = [:]
-        didLoadAuthorized = false
+        clearInMemoryPhotoState()
         if let activeStore = ensureStore() {
             if needsStoreClear {
                 do {
