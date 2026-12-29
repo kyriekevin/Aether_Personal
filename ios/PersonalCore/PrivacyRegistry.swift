@@ -222,6 +222,24 @@ public enum PrivacyDataRegistry {
             deletionScopes: [.ownPersonalData, .allLocalData],
             ownershipNote: "仅保存本机咖啡与外来饮食 ID 的关联状态，不含外来正文"
         ),
+        PrivacyRegisteredModule(
+            id: "device_repair_bindings",
+            storageKind: .sqliteTable,
+            displayName: "设备维修关联元数据",
+            ownership: .ownPersonal,
+            exportInclusion: .metadataOnly,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "仅保存本机维修事项与外来设备 ID 的关联状态，不含外来标题与正文"
+        ),
+        PrivacyRegisteredModule(
+            id: "device_lifecycle_dates",
+            storageKind: .sqliteTable,
+            displayName: "设备启用与停用日期",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "你为设备记录的纯当地启用与停用日期，不含外来正文"
+        ),
 
         // MARK: Imported external read-only source copies
         PrivacyRegisteredModule(

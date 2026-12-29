@@ -461,6 +461,9 @@ public enum TimelineStoreError: Error, Sendable, Equatable {
     case invalidTodayPreference(String)
     case invalidExperimentRecord(String)
     case experimentLinkConflict(String)
+    case deviceNotFound
+    case deviceBindingNotFound
+    case invalidDeviceAsset(String)
 }
 
 public protocol TimelineClock: Sendable {

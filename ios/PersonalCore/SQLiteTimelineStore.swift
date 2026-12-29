@@ -166,6 +166,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createStageReviewTablesIfNeeded()
         try createTodayTablesIfNeeded()
         try createExperimentTablesIfNeeded()
+        try createDeviceAssetsTablesIfNeeded()
         try createPrivacyMetaTablesIfNeeded()
     }
 
@@ -2324,6 +2325,7 @@ extension SQLiteTimelineStore: PersonalStore {
             let revokeNowMs = Self.toEpochMs(clock.now())
             try detachSpendLinksForRevokedSourcesLocked(sourceIds: ids, nowMs: revokeNowMs)
             try detachExperimentCoffeeLinksForRevokedSourcesLocked(sourceIds: ids, nowMs: revokeNowMs)
+            try detachDeviceRepairBindingsForRevokedSourcesLocked(sourceIds: ids, nowMs: revokeNowMs)
             try deleteSourceRows(ids: ids)
             try exec("COMMIT TRANSACTION;")
         } catch {

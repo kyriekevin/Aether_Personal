@@ -1,0 +1,47 @@
+{
+  "package_version": 1,
+  "kind": "personal.readonly-space-package",
+  "source_instance": "spaces-mcp/0.8.0/tech-reimport-new",
+  "space": {
+    "id": "tech",
+    "name": "数码科技（新来源）"
+  },
+  "observed_at": "2026-12-26T04:34:00Z",
+  "scope": {
+    "complete": true,
+    "categories": [
+      {
+        "space_id": "tech",
+        "category_key": "device",
+        "category_name": "数码设备",
+        "kind": "business",
+        "fields": [
+          "model",
+          "purchased_on",
+          "serial"
+        ]
+      }
+    ]
+  },
+  "entry_count": 1,
+  "content_fingerprint": "18b38b9e3fd7615f80487306bd3ae6fbd960788c4c5f59d0c752876dd3879d49",
+  "entries": [
+    {
+      "id": "dev-mbp-a",
+      "space_id": "tech",
+      "category_key": "device",
+      "title": "MacBook Pro 14",
+      "status": "在用",
+      "phase": "doing",
+      "values": {
+        "model": "MacBook Pro 14 M4",
+        "serial": "SN-NEW-R09",
+        "purchased_on": "2026-10-01"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "4db7c35360d0f83be7d8a431530229452370a8882eaf288c56a0192e05d44611",
+      "observed_at": "2026-12-26T04:34:00Z"
+    }
+  ]
+}
