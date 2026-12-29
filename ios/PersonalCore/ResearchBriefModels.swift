@@ -26,11 +26,12 @@ public struct BriefSourceSnapshot: Identifiable, Sendable, Equatable, Hashable, 
     public let excerptVersion: Int
     public let contentFingerprint: String
     public let excerptText: String
+    public let isSendableByUser: Bool
 
     public var id: UUID { savedLinkId }
 
     public var isSendable: Bool {
-        !excerptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        isSendableByUser && !excerptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public init(
@@ -39,7 +40,8 @@ public struct BriefSourceSnapshot: Identifiable, Sendable, Equatable, Hashable, 
         sourceUrl: String,
         excerptVersion: Int,
         contentFingerprint: String,
-        excerptText: String
+        excerptText: String,
+        isSendableByUser: Bool = true
     ) {
         self.savedLinkId = savedLinkId
         self.sourceTitle = sourceTitle
@@ -47,6 +49,7 @@ public struct BriefSourceSnapshot: Identifiable, Sendable, Equatable, Hashable, 
         self.excerptVersion = excerptVersion
         self.contentFingerprint = contentFingerprint
         self.excerptText = excerptText
+        self.isSendableByUser = isSendableByUser
     }
 
     public init(from link: SavedLink) {
@@ -57,6 +60,7 @@ public struct BriefSourceSnapshot: Identifiable, Sendable, Equatable, Hashable, 
         self.excerptVersion = link.excerptVersion
         self.contentFingerprint = link.contentFingerprint
         self.excerptText = combined
+        self.isSendableByUser = link.isSendableByUser
     }
 }
 

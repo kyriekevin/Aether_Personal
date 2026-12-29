@@ -48,6 +48,8 @@ public struct SavedLink: Identifiable, Sendable, Equatable, Hashable {
     public let excerpts: [SavedLinkExcerpt]
     /// Monotonically incremented whenever the saved link's excerpt text is edited or appended.
     public let excerptVersion: Int
+    /// Whether the user allows this saved link's excerpt to be sent for research brief synthesis.
+    public let isSendableByUser: Bool
 
     public init(
         id: UUID,
@@ -55,7 +57,8 @@ public struct SavedLink: Identifiable, Sendable, Equatable, Hashable {
         source: String,
         receivedAt: Date,
         excerpts: [SavedLinkExcerpt] = [],
-        excerptVersion: Int = 1
+        excerptVersion: Int = 1,
+        isSendableByUser: Bool = true
     ) {
         self.id = id
         self.url = url
@@ -63,6 +66,7 @@ public struct SavedLink: Identifiable, Sendable, Equatable, Hashable {
         self.receivedAt = receivedAt
         self.excerpts = excerpts
         self.excerptVersion = max(1, excerptVersion)
+        self.isSendableByUser = isSendableByUser
     }
 
     public var bodyNoticeText: String { SharedLinkPresentation.missingBodyNoticeText }
@@ -79,9 +83,9 @@ public struct SavedLink: Identifiable, Sendable, Equatable, Hashable {
         BriefContentFingerprint.sha256Hex(of: combinedExcerptText)
     }
 
-    /// True iff this saved link carries non-empty excerpt text eligible to be sent to brief synthesis.
+    /// True iff the user allows this saved link for brief synthesis AND it carries non-empty excerpt text.
     public var isSendableForBrief: Bool {
-        hasExcerpt && !combinedExcerptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        isSendableByUser && hasExcerpt && !combinedExcerptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// First saved excerpt, or an explicit marker. Never synthesizes a summary from the URL.
@@ -111,5 +115,6 @@ public protocol SavedLinksStore: Sendable {
     func fetchSavedLink(id: UUID) throws -> SavedLink?
     func searchSavedLinks(query: String) throws -> [SavedLink]
     func updateSavedLinkExcerpt(linkId: UUID, newText: String) throws -> SavedLink
+    func setSavedLinkBriefSendable(id: UUID, sendable: Bool) throws -> SavedLink
     func deleteSavedLink(id: UUID) throws
 }

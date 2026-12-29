@@ -64,7 +64,7 @@ private struct TestBriefSynthesisChannel: BriefSynthesisChannel {
                         matching: primaryFact
                       ) else { return nil }
                 return BriefChannelParagraph(
-                    paragraphKey: "src-\(idx + 1)",
+                    paragraphKey: "src-\(excerpt.savedLinkId.uuidString.prefix(8))",
                     bodyText: "根据「\(excerpt.sourceLabel)」第 \(excerpt.sourceVersion) 版摘录：\(primaryFact)。",
                     citations: [span]
                 )
@@ -928,5 +928,404 @@ final class ResearchBriefsTests: XCTestCase {
         XCTAssertNil(result)
         XCTAssertEqual(vm.outboundRequestCount, 0)
         XCTAssertTrue(vm.errorMessage?.contains("没有可用的模型生成通道") == true)
+    }
+
+    // MARK: - Review Fix 1: In-Memory Payload Scrub + On-Disk `excluded_link_only_json` Scrub
+
+    @MainActor
+    func testRevocationAndPrivacyWipeClearInMemoryPayloadsAndScrubExcludedLinkOnlyJSONOnDisk() async throws {
+        let store = try makeStore(fileName: "revocation-scrub.sqlite")
+        let sendableLink = try seedLink(
+            in: store,
+            requestId: "scrub-sendable",
+            url: "https://example.local/sendable",
+            source: "可发送摘录站",
+            excerpt: "保留的合成摘录正文用于验证脱敏清除。"
+        )
+        let linkOnly = try seedLink(
+            in: store,
+            requestId: "scrub-linkonly",
+            url: "https://example.local/secret-link-only",
+            source: "机密仅链接站",
+            excerpt: ""
+        )
+
+        let vm = ResearchBriefsViewModel(
+            store: store,
+            channel: TestBriefSynthesisChannel(mode: .deterministic),
+            clock: try makeClock()
+        )
+        let linksVM = SavedLinksViewModel(store: store, queue: nil)
+        linksVM.onDidMutateLinks = { vm.handleSavedLinksMutated() }
+        XCTAssertTrue(linksVM.loadLinks())
+
+        let createdRaw = await vm.generateBrief(
+            from: linksVM.links,
+            selectedIds: [sendableLink.id, linkOnly.id],
+            topicTitle: "脱敏清除验证",
+            requestId: "scrub-req-1"
+        )
+        let created = try XCTUnwrap(createdRaw)
+        XCTAssertEqual(vm.lastSanitizedRequestId, "scrub-req-1")
+        XCTAssertNotNil(vm.lastSanitizedRequestJSON)
+        XCTAssertNotNil(vm.lastOutboundRequest)
+        XCTAssertNotNil(vm.lastLinkOnlyExclusionNotice)
+        XCTAssertEqual(created.latestVersion?.excludedLinkOnlyItems.map(\.savedLinkId), [linkOnly.id])
+
+        // 1. Deleting the link-only bookmark MUST immediately clear in-memory payloads AND scrub SQLite JSON!
+        XCTAssertTrue(linksVM.deleteLink(id: linkOnly.id))
+        XCTAssertNil(vm.lastSanitizedRequestJSON)
+        XCTAssertNil(vm.lastSanitizedRequestId)
+        XCTAssertNil(vm.lastOutboundRequest)
+        XCTAssertNil(vm.lastLinkOnlyExclusionNotice)
+
+        let reloadedAfterDelete = try XCTUnwrap(try store.fetchResearchBrief(id: created.id))
+        XCTAssertTrue(reloadedAfterDelete.latestVersion?.excludedLinkOnlyItems.isEmpty == true)
+
+        // Direct SQLite disk scan for deleted link-only ID & title in `research_brief_versions.excluded_link_only_json`
+        let dbPath = tempDir.appendingPathComponent("revocation-scrub.sqlite").path
+        var rawDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(dbPath, &rawDB, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { if let rawDB { sqlite3_close(rawDB) } }
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(rawDB, "SELECT excluded_link_only_json FROM research_brief_versions;", -1, &stmt, nil), SQLITE_OK)
+        defer { sqlite3_finalize(stmt) }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let rawJSON = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
+            XCTAssertFalse(rawJSON.contains(linkOnly.id.uuidString), "Deleted link-only UUID leaked in excluded_link_only_json: \(rawJSON)")
+            XCTAssertFalse(rawJSON.contains("机密仅链接站"), "Deleted link-only title leaked in excluded_link_only_json: \(rawJSON)")
+            XCTAssertEqual(rawJSON, "[]")
+        }
+
+        // 2. Regenerate & then run privacy wipe -> all in-memory payloads & notices MUST clear
+        let secondRaw = await vm.generateBrief(
+            from: linksVM.links,
+            selectedIds: [sendableLink.id],
+            topicTitle: "二次生成",
+            requestId: "scrub-req-2"
+        )
+        _ = try XCTUnwrap(secondRaw)
+        XCTAssertEqual(vm.lastSanitizedRequestId, "scrub-req-2")
+        XCTAssertNotNil(vm.lastSanitizedRequestJSON)
+        XCTAssertNotNil(vm.lastOutboundRequest)
+
+        _ = try store.confirmDeletion(scope: .ownPersonalData, shareQueue: nil)
+        vm.resetAfterPrivacyWipe()
+        XCTAssertNil(vm.lastSanitizedRequestJSON)
+        XCTAssertNil(vm.lastSanitizedRequestId)
+        XCTAssertNil(vm.lastOutboundRequest)
+        XCTAssertNil(vm.lastLinkOnlyExclusionNotice)
+        XCTAssertTrue(vm.briefs.isEmpty)
+    }
+
+    // MARK: - Review Fix 2: Multi-Source Paragraph Deletion Semantics
+
+    @MainActor
+    func testMultiSourceParagraphDeletionHidesJointParagraphWhilePreservingOtherSourceOnlyParagraph() async throws {
+        let store = try makeStore(fileName: "multi-source-paragraph.sqlite")
+        let linkA = try seedLink(
+            in: store,
+            requestId: "multi-a",
+            url: "https://example.local/multi-a",
+            source: "来源A站",
+            excerpt: "来源A的关键水温参数是九十度。"
+        )
+        let linkB = try seedLink(
+            in: store,
+            requestId: "multi-b",
+            url: "https://example.local/multi-b",
+            source: "来源B站",
+            excerpt: "来源B的滤杯材质是陶瓷保温设计。"
+        )
+
+        let channel = StubBriefChannel { request in
+            let exA = try XCTUnwrap(request.selectedExcerpts.first(where: { $0.savedLinkId == linkA.id }))
+            let exB = try XCTUnwrap(request.selectedExcerpts.first(where: { $0.savedLinkId == linkB.id }))
+            let spanA = try XCTUnwrap(BriefCitationSpan.make(savedLinkId: linkA.id, sourceVersion: exA.sourceVersion, in: exA.untrustedText, matching: "九十度"))
+            let spanB = try XCTUnwrap(BriefCitationSpan.make(savedLinkId: linkB.id, sourceVersion: exB.sourceVersion, in: exB.untrustedText, matching: "陶瓷保温设计"))
+            return BriefSynthesisResponse(
+                channelVersion: "stub-multi-v1",
+                requestId: request.requestId,
+                suggestedTitle: "双源段落测试",
+                paragraphs: [
+                    BriefChannelParagraph(
+                        paragraphKey: "joint-ab",
+                        bodyText: "综合来源A与来源B：九十度配合陶瓷保温设计效果最佳。",
+                        citations: [spanA, spanB]
+                    ),
+                    BriefChannelParagraph(
+                        paragraphKey: "only-b",
+                        bodyText: "单独引用来源B：陶瓷保温设计可减缓降温。",
+                        citations: [spanB]
+                    )
+                ]
+            )
+        }
+
+        let vm = ResearchBriefsViewModel(store: store, channel: channel, clock: try makeClock())
+        let linksVM = SavedLinksViewModel(store: store, queue: nil)
+        linksVM.onDidMutateLinks = { vm.handleSavedLinksMutated() }
+        XCTAssertTrue(linksVM.loadLinks())
+
+        let createdRaw = await vm.generateBrief(
+            from: linksVM.links,
+            selectedIds: [linkA.id, linkB.id],
+            topicTitle: "双源段落测试",
+            requestId: "multi-req-1"
+        )
+        let created = try XCTUnwrap(createdRaw)
+        XCTAssertEqual(created.latestVersion?.paragraphs.count, 2)
+
+        // Delete Source A -> joint (A+B) paragraph MUST be hidden & redacted, while B-only paragraph stays intact!
+        XCTAssertTrue(linksVM.deleteLink(id: linkA.id))
+        let updated = try XCTUnwrap(vm.brief(id: created.id))
+        let paragraphs = try XCTUnwrap(updated.latestVersion?.paragraphs)
+        XCTAssertEqual(paragraphs.count, 2)
+
+        let jointP = try XCTUnwrap(paragraphs.first(where: { $0.paragraphKey == "joint-ab" }))
+        let onlyBP = try XCTUnwrap(paragraphs.first(where: { $0.paragraphKey == "only-b" }))
+        XCTAssertTrue(jointP.isHiddenRevoked)
+        XCTAssertEqual(jointP.bodyText, "")
+        XCTAssertTrue(jointP.visibleCitations.isEmpty)
+
+        XCTAssertFalse(onlyBP.isHiddenRevoked)
+        XCTAssertTrue(onlyBP.bodyText.contains("陶瓷保温设计"))
+        XCTAssertEqual(onlyBP.visibleCitations.count, 1)
+        XCTAssertEqual(onlyBP.visibleCitations.first?.savedLinkId, linkB.id)
+    }
+
+    // MARK: - Review Fix 3: Per-Link Non-Destructive `brief_sendable` Revocation
+
+    @MainActor
+    func testPerLinkNonDestructiveBriefSendableToggleHidesCitingParagraphsAndBlocksReselection() async throws {
+        let store = try makeStore(fileName: "per-link-sendable.sqlite")
+        let linkA = try seedLink(
+            in: store,
+            requestId: "sendable-a",
+            url: "https://example.local/sendable-a",
+            source: "可撤权来源A",
+            excerpt: "来源A摘录正文在关闭简报权限后必须原样留在收藏里。"
+        )
+        let linkB = try seedLink(
+            in: store,
+            requestId: "sendable-b",
+            url: "https://example.local/sendable-b",
+            source: "持续开启来源B",
+            excerpt: "来源B保持开启，仍可用于后续简报。"
+        )
+
+        let vm = ResearchBriefsViewModel(
+            store: store,
+            channel: TestBriefSynthesisChannel(mode: .deterministic),
+            clock: try makeClock()
+        )
+        let linksVM = SavedLinksViewModel(store: store, queue: nil)
+        linksVM.onDidMutateLinks = { vm.handleSavedLinksMutated() }
+        XCTAssertTrue(linksVM.loadLinks())
+
+        // Generate v1 citing both A and B
+        let briefRaw = await vm.generateBrief(
+            from: linksVM.links,
+            selectedIds: [linkA.id, linkB.id],
+            topicTitle: "非破坏性撤权测试",
+            requestId: "sendable-req-1"
+        )
+        let brief = try XCTUnwrap(briefRaw)
+        XCTAssertEqual(brief.latestVersion?.activeParagraphCount, 2)
+
+        // Turn OFF sendability on Link A (non-destructive revocation)
+        let revokedLinkA = try XCTUnwrap(linksVM.setSavedLinkBriefSendable(id: linkA.id, sendable: false))
+        XCTAssertFalse(revokedLinkA.isSendableByUser)
+        XCTAssertFalse(revokedLinkA.isSendableForBrief)
+        XCTAssertEqual(revokedLinkA.combinedExcerptText, linkA.combinedExcerptText, "Saved link excerpt MUST remain intact!")
+
+        // Paragraph citing Link A is immediately hidden while Link B's paragraph remains visible
+        let afterRevoke = try XCTUnwrap(vm.brief(id: brief.id))
+        XCTAssertEqual(afterRevoke.latestVersion?.hiddenRevokedParagraphCount, 1)
+        XCTAssertEqual(afterRevoke.latestVersion?.activeParagraphCount, 1)
+        XCTAssertNil(vm.lastSanitizedRequestJSON, "In-memory payload must be cleared on non-destructive revocation")
+
+        // Persisted across cold restart
+        let reopened = try makeStore(fileName: "per-link-sendable.sqlite")
+        let coldLinkA = try XCTUnwrap(try reopened.fetchSavedLink(id: linkA.id))
+        XCTAssertFalse(coldLinkA.isSendableByUser)
+        XCTAssertEqual(coldLinkA.combinedExcerptText, linkA.combinedExcerptText)
+        let coldBrief = try XCTUnwrap(try reopened.fetchResearchBrief(id: brief.id))
+        XCTAssertEqual(coldBrief.latestVersion?.hiddenRevokedParagraphCount, 1)
+
+        // Attempting to generate with ONLY revoked Link A fails locally with 0 new outbound calls
+        let outboundBefore = vm.outboundRequestCount
+        let blockedOnlyA = await vm.generateBrief(
+            from: linksVM.links,
+            selectedIds: [linkA.id],
+            topicTitle: "被撤权来源不应外发",
+            requestId: "sendable-req-blocked"
+        )
+        XCTAssertNil(blockedOnlyA)
+        XCTAssertEqual(vm.outboundRequestCount, outboundBefore)
+
+        // Generating with [linkA, linkB] sends ONLY linkB
+        let onlyBRaw = await vm.generateBrief(
+            from: linksVM.links,
+            selectedIds: [linkA.id, linkB.id],
+            topicTitle: "仅发送仍允许来源",
+            requestId: "sendable-req-only-b"
+        )
+        let onlyBResult = try XCTUnwrap(onlyBRaw)
+        XCTAssertEqual(onlyBResult.latestVersion?.sources.map(\.savedLinkId), [linkB.id])
+
+        // Re-enabling sendability on Link A allows selecting it again
+        let reenabled = try XCTUnwrap(linksVM.setSavedLinkBriefSendable(id: linkA.id, sendable: true))
+        XCTAssertTrue(reenabled.isSendableByUser)
+        XCTAssertTrue(reenabled.isSendableForBrief)
+    }
+
+    // MARK: - Review Fix 4: In-Flight Generation Aborts on Source Delete AND Privacy Wipe
+
+    @MainActor
+    func testInFlightGenerationAbortsOnSourceDeleteAndOnPrivacyWipe() async throws {
+        // (a) Abort on source delete
+        do {
+            let store = try makeStore(fileName: "inflight-delete.sqlite")
+            let link = try seedLink(
+                in: store,
+                requestId: "inf-del-a",
+                url: "https://example.local/inf-del",
+                source: "待删来源",
+                excerpt: "生成进行中删除收藏时必须放弃结果。"
+            )
+            let gated = GatedDelayedBriefChannel()
+            let vm = ResearchBriefsViewModel(store: store, channel: gated, clock: try makeClock())
+            let links = try store.fetchSavedLinks()
+
+            let task = Task { @MainActor in
+                await vm.generateBrief(from: links, selectedIds: [link.id], topicTitle: "删除中止", requestId: "inf-del-req")
+            }
+            await gated.waitUntilStarted()
+            try store.deleteSavedLink(id: link.id)
+            // Even before handleSavedLinksMutated() runs, epoch mismatch alone must abort;
+            // we also verify clean release without persisting.
+            gated.release()
+
+            let res = await task.value
+            XCTAssertNil(res, "In-flight generation MUST abort when source is deleted")
+            XCTAssertTrue(try store.fetchResearchBriefs().isEmpty)
+            XCTAssertNil(vm.lastSanitizedRequestJSON)
+            XCTAssertNil(vm.lastOutboundRequest)
+        }
+
+        // (b) Abort on privacy wipe (even if response arrives before resetAfterPrivacyWipe)
+        do {
+            let store = try makeStore(fileName: "inflight-wipe.sqlite")
+            let link = try seedLink(
+                in: store,
+                requestId: "inf-wipe-a",
+                url: "https://example.local/inf-wipe",
+                source: "待清除来源",
+                excerpt: "生成进行中执行隐私清除时必须放弃结果。"
+            )
+            let gated = GatedDelayedBriefChannel()
+            let vm = ResearchBriefsViewModel(store: store, channel: gated, clock: try makeClock())
+            let links = try store.fetchSavedLinks()
+
+            let task = Task { @MainActor in
+                await vm.generateBrief(from: links, selectedIds: [link.id], topicTitle: "清除中止", requestId: "inf-wipe-req")
+            }
+            await gated.waitUntilStarted()
+            _ = try store.confirmDeletion(scope: .ownPersonalData, shareQueue: nil)
+            gated.release()
+
+            let res = await task.value
+            XCTAssertNil(res, "In-flight generation MUST abort when privacy wipe runs")
+            XCTAssertTrue(try store.fetchResearchBriefs().isEmpty)
+            XCTAssertNil(vm.lastSanitizedRequestJSON)
+            XCTAssertNil(vm.lastOutboundRequest)
+        }
+    }
+
+    // MARK: - Review Fix 5: Duplicate Source Safety, No-Op Edit, Per-Version Freshness, and Key-Based Comparator
+
+    @MainActor
+    func testValidatorDuplicateSourceSafetyNoOpEditPerVersionFreshnessAndKeyBasedVersionComparator() async throws {
+        let store = try makeStore(fileName: "review-edge-cases.sqlite")
+        let linkA = try seedLink(
+            in: store,
+            requestId: "edge-a",
+            url: "https://example.local/edge-a",
+            source: "边缘来源A",
+            excerpt: "第一段摘录正文用于版本与重复测试。"
+        )
+        let linkB = try seedLink(
+            in: store,
+            requestId: "edge-b",
+            url: "https://example.local/edge-b",
+            source: "边缘来源B",
+            excerpt: "第二段摘录正文用于对比偏移测试。"
+        )
+
+        // 1. Duplicate savedLinkId in selectedSources passed directly to validator MUST NOT crash
+        let snapA = BriefSourceSnapshot(from: linkA)
+        let built = BriefRequestBuilder.buildRequest(selectedLinks: [linkA, linkA], topicTitle: "重复来源测试", requestId: "dup-req")
+        let spanA = try XCTUnwrap(BriefCitationSpan.make(savedLinkId: linkA.id, sourceVersion: 1, in: linkA.combinedExcerptText, matching: "第一段摘录正文"))
+        let dupResp = BriefSynthesisResponse(
+            channelVersion: "edge-v1",
+            requestId: built.request.requestId,
+            suggestedTitle: "重复来源测试",
+            paragraphs: [BriefChannelParagraph(paragraphKey: "p-a", bodyText: "结论：第一段摘录正文。", citations: [spanA])]
+        )
+        let dupOutcome = BriefCitationValidator.validate(
+            response: dupResp,
+            request: built.request,
+            selectedSources: [snapA, snapA]
+        )
+        guard case .valid = dupOutcome else {
+            XCTFail("Duplicate savedLinkId in selectedSources should validate cleanly, got \(dupOutcome)")
+            return
+        }
+
+        // 2. No-op identical excerpt edit MUST NOT bump excerptVersion or briefSourceEpoch
+        let epochBeforeNoOp = try store.fetchBriefSourceEpoch()
+        let unchanged = try store.updateSavedLinkExcerpt(linkId: linkA.id, newText: linkA.combinedExcerptText)
+        XCTAssertEqual(unchanged.excerptVersion, 1)
+        XCTAssertEqual(try store.fetchBriefSourceEpoch(), epochBeforeNoOp)
+
+        // 3. Per-version freshness: after editing A and refreshing to v2, v1 is .stale while v2 is .upToDate
+        let vm = ResearchBriefsViewModel(
+            store: store,
+            channel: TestBriefSynthesisChannel(mode: .deterministic),
+            clock: try makeClock()
+        )
+        let linksVM = SavedLinksViewModel(store: store, queue: nil)
+        linksVM.onDidMutateLinks = { vm.handleSavedLinksMutated() }
+        XCTAssertTrue(linksVM.loadLinks())
+
+        let v1Raw = await vm.generateBrief(from: linksVM.links, selectedIds: [linkA.id, linkB.id], topicTitle: "版本新鲜度", requestId: "pv-v1")
+        let v1Brief = try XCTUnwrap(v1Raw)
+        _ = try XCTUnwrap(linksVM.updateExcerpt(linkId: linkA.id, newText: "第一段摘录已修订为新内容。"))
+        let v2Raw = await vm.refreshBrief(id: v1Brief.id, from: linksVM.links, requestId: "pv-v2")
+        let v2Brief = try XCTUnwrap(v2Raw)
+        let v1 = try XCTUnwrap(v2Brief.version(number: 1))
+        let v2 = try XCTUnwrap(v2Brief.version(number: 2))
+        XCTAssertTrue(vm.freshness(for: v1, links: linksVM.links).isStale, "v1 MUST still report stale after refreshing to v2")
+        XCTAssertEqual(vm.freshness(for: v2, links: linksVM.links), .upToDate, "v2 MUST report upToDate")
+
+        // 4. Delete linkA (cited in BOTH v1 and v2):
+        //    (a) Comparator deduplicates revoked source row (exactly 1 revoked row, NOT 2!)
+        //    (b) Refresh to v3 with surviving linkB only -> compare(older: v2, newer: v3) pairs surviving
+        //        linkB paragraph by `paragraphKey` even though it shifted from index 1 to index 0!
+        XCTAssertTrue(linksVM.deleteLink(id: linkA.id))
+        let afterDeleteBrief = try XCTUnwrap(vm.brief(id: v1Brief.id))
+        let cmpV1V2 = try XCTUnwrap(vm.compareVersions(for: afterDeleteBrief, olderVersionNumber: 1, newerVersionNumber: 2))
+        let revokedSourceRows = cmpV1V2.sourceDiffs.filter { $0.changeSummary == "已撤权并隐去" }
+        XCTAssertEqual(revokedSourceRows.count, 1, "Revoked source cited in both v1 and v2 must be reported ONCE")
+
+        let v3Raw = await vm.refreshBrief(id: v1Brief.id, from: linksVM.links, requestId: "pv-v3")
+        let v3Brief = try XCTUnwrap(v3Raw)
+        let cmpV2V3 = try XCTUnwrap(vm.compareVersions(for: v3Brief, olderVersionNumber: 2, newerVersionNumber: 3))
+        let hiddenDiffs = cmpV2V3.paragraphDiffs.filter { $0.kind == .hiddenRevoked }
+        let unchangedDiffs = cmpV2V3.paragraphDiffs.filter { $0.kind == .unchanged }
+        XCTAssertEqual(hiddenDiffs.count, 1, "Only the deleted source's paragraph should be .hiddenRevoked")
+        XCTAssertEqual(unchangedDiffs.count, 1, "Shifted surviving linkB paragraph must pair by paragraphKey as .unchanged, NOT .hiddenRevoked")
+        XCTAssertTrue(unchangedDiffs.first?.newerBody?.contains("边缘来源B") == true)
     }
 }

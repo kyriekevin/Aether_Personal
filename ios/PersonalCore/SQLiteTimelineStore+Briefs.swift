@@ -156,7 +156,7 @@ extension SQLiteTimelineStore: ResearchBriefsStore {
 
     /// Updates a saved link's excerpt text atomically, incrementing `excerpt_version` and bumping
     /// `brief_source_epoch` so dependent briefs immediately mark themselves stale and in-flight
-    /// brief generations abort cleanly.
+    /// brief generations abort cleanly. Identical no-op edits leave version and epoch untouched.
     public func updateSavedLinkExcerpt(linkId: UUID, newText: String) throws -> SavedLink {
         let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -165,8 +165,12 @@ extension SQLiteTimelineStore: ResearchBriefsStore {
 
         return try lock.withLock {
             let updated: SavedLink = try withTransaction {
-                guard let existing = try savedLinkByIdForBriefsLocked(linkId) else {
+                guard let existing = try savedLinkLocked(id: linkId) else {
                     throw TimelineStoreError.savedLinkNotFound
+                }
+                // Skip bumping excerpt_version / brief_source_epoch on identical no-op edits.
+                if existing.combinedExcerptText == trimmed {
+                    return existing
                 }
                 let nowMs = Self.toEpochMs(clock.now())
                 if let firstExcerpt = existing.excerpts.first {
@@ -211,7 +215,7 @@ extension SQLiteTimelineStore: ResearchBriefsStore {
                     throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
                 }
 
-                guard let reloaded = try savedLinkByIdForBriefsLocked(linkId) else {
+                guard let reloaded = try savedLinkLocked(id: linkId) else {
                     throw TimelineStoreError.savedLinkNotFound
                 }
                 return reloaded
@@ -221,13 +225,49 @@ extension SQLiteTimelineStore: ResearchBriefsStore {
         }
     }
 
-    /// Immediately redacts and hides every brief paragraph citing a deleted saved link so ZERO
-    /// deleted-source text, quotes, or titles survive in active UI, cold restart, or personal exports.
-    /// Paragraphs citing ONLY surviving sources remain completely intact.
+    /// Toggles per-link research-brief sendability (`saved_links.brief_sendable`).
+    /// Turning it OFF keeps the saved link intact while atomically revoking and hiding every brief
+    /// paragraph citing that link and bumping `brief_source_epoch`.
+    public func setSavedLinkBriefSendable(id: UUID, sendable: Bool) throws -> SavedLink {
+        return try lock.withLock {
+            let updated: SavedLink = try withTransaction {
+                guard let existing = try savedLinkLocked(id: id) else {
+                    throw TimelineStoreError.savedLinkNotFound
+                }
+                if existing.isSendableByUser == sendable {
+                    return existing
+                }
+                try runStatement(
+                    "UPDATE saved_links SET brief_sendable = ? WHERE id = ?;"
+                ) { stmt in
+                    sqlite3_bind_int64(stmt, 1, sendable ? 1 : 0)
+                    sqlite3_bind_text(stmt, 2, id.uuidString, -1, sqliteTransient)
+                }
+                if !sendable {
+                    try revokeResearchBriefReferencesLocked(forSavedLinkId: id)
+                } else {
+                    try bumpBriefSourceEpochLocked()
+                }
+                if faultInjector.consumeFailureIfArmed() {
+                    throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+                }
+                guard let reloaded = try savedLinkLocked(id: id) else {
+                    throw TimelineStoreError.savedLinkNotFound
+                }
+                return reloaded
+            }
+            applyFileProtection()
+            return updated
+        }
+    }
+
+    /// Immediately redacts and hides every brief paragraph citing a deleted or revoked saved link so
+    /// ZERO deleted/revoked-source text, quotes, or titles survive in active UI, cold restart, or
+    /// personal exports. Paragraphs citing ONLY surviving sources remain completely intact.
     func revokeResearchBriefReferencesLocked(forSavedLinkId linkId: UUID) throws {
         let linkIdText = linkId.uuidString
 
-        // 1. Identify all paragraphs that cite the deleted link and hide + redact them on disk.
+        // 1. Identify all paragraphs that cite the deleted/revoked link and hide + redact them on disk.
         try runStatement(
             """
             UPDATE research_brief_paragraphs
@@ -243,7 +283,7 @@ extension SQLiteTimelineStore: ResearchBriefsStore {
             sqlite3_bind_text(stmt, 1, linkIdText, -1, sqliteTransient)
         }
 
-        // 2. Redact all citations pointing to the deleted link (and any citations inside now-hidden paragraphs).
+        // 2. Redact all citations pointing to the deleted/revoked link (and any citations inside now-hidden paragraphs).
         try runStatement(
             """
             UPDATE research_brief_citations
@@ -262,7 +302,7 @@ extension SQLiteTimelineStore: ResearchBriefsStore {
             sqlite3_bind_text(stmt, 1, linkIdText, -1, sqliteTransient)
         }
 
-        // 3. Redact version source rows referencing the deleted link so zero deleted title/fingerprint remains.
+        // 3. Redact version source rows referencing the deleted/revoked link so zero title/fingerprint remains.
         try runStatement(
             """
             UPDATE research_brief_version_sources
@@ -276,7 +316,58 @@ extension SQLiteTimelineStore: ResearchBriefsStore {
             sqlite3_bind_text(stmt, 1, linkIdText, -1, sqliteTransient)
         }
 
+        // 4. Scrub any matching `savedLinkId` entries from `research_brief_versions.excluded_link_only_json`
+        // so deleted link-only IDs/titles never linger on disk.
+        try scrubExcludedLinkOnlyJSONLocked(removingSavedLinkId: linkId)
+
         try bumpBriefSourceEpochLocked()
+    }
+
+    private func scrubExcludedLinkOnlyJSONLocked(removingSavedLinkId linkId: UUID) throws {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        var stmt: OpaquePointer?
+        let selectSQL = """
+            SELECT id, excluded_link_only_json
+            FROM research_brief_versions
+            WHERE excluded_link_only_json != '[]';
+            """
+        guard sqlite3_prepare_v2(db, selectSQL, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        var updates: [(versionId: String, cleanedJSON: String)] = []
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let versionId = columnText(stmt, 0),
+                  let rawJSON = columnText(stmt, 1) else { continue }
+            if let decoded = try? decoder.decode([BriefLinkOnlyExclusion].self, from: Data(rawJSON.utf8)) {
+                let filtered = decoded.filter { $0.savedLinkId != linkId }
+                if filtered.count != decoded.count {
+                    let encoded: String
+                    if filtered.isEmpty {
+                        encoded = "[]"
+                    } else if let data = try? encoder.encode(filtered),
+                              let str = String(data: data, encoding: .utf8) {
+                        encoded = str
+                    } else {
+                        encoded = "[]"
+                    }
+                    updates.append((versionId, encoded))
+                }
+            } else if rawJSON.localizedCaseInsensitiveContains(linkId.uuidString) {
+                updates.append((versionId, "[]"))
+            }
+        }
+        sqlite3_finalize(stmt)
+
+        for update in updates {
+            try runStatement(
+                "UPDATE research_brief_versions SET excluded_link_only_json = ? WHERE id = ?;"
+            ) { updateStmt in
+                sqlite3_bind_text(updateStmt, 1, update.cleanedJSON, -1, sqliteTransient)
+                sqlite3_bind_text(updateStmt, 2, update.versionId, -1, sqliteTransient)
+            }
+        }
     }
 
     public func saveResearchBriefVersion(
@@ -329,9 +420,10 @@ extension SQLiteTimelineStore: ResearchBriefsStore {
                     }
                 }
 
-                // Verify all referenced saved links still exist with the exact same version & fingerprint.
+                // Verify all referenced saved links still exist, remain sendable, and match exact version & fingerprint.
                 for src in sources {
-                    guard let live = try savedLinkByIdForBriefsLocked(src.savedLinkId),
+                    guard let live = try savedLinkLocked(id: src.savedLinkId),
+                          live.isSendableForBrief,
                           live.excerptVersion == src.excerptVersion,
                           live.contentFingerprint == src.contentFingerprint else {
                         throw TimelineStoreError.staleBriefSourceEpoch
@@ -505,56 +597,6 @@ extension SQLiteTimelineStore: ResearchBriefsStore {
     }
 
     // MARK: - Private Locked Helpers
-
-    private func savedLinkByIdForBriefsLocked(_ id: UUID) throws -> SavedLink? {
-        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
-        var stmt: OpaquePointer?
-        let sql = "SELECT id, url, source, received_at_ms, excerpt_version FROM saved_links WHERE id = ? LIMIT 1;"
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
-        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
-        guard let idText = columnText(stmt, 0),
-              let uuid = UUID(uuidString: idText),
-              let url = columnText(stmt, 1),
-              let source = columnText(stmt, 2) else {
-            return nil
-        }
-        let receivedAt = Self.fromEpochMs(sqlite3_column_int64(stmt, 3))
-        let excerptVersion = max(1, Int(sqlite3_column_int64(stmt, 4)))
-
-        var exStmt: OpaquePointer?
-        let exSql = "SELECT id, text, received_at_ms FROM saved_link_excerpts WHERE link_id = ? ORDER BY seq ASC;"
-        guard sqlite3_prepare_v2(db, exSql, -1, &exStmt, nil) == SQLITE_OK, let exStmt else {
-            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(exStmt) }
-        sqlite3_bind_text(exStmt, 1, id.uuidString, -1, sqliteTransient)
-        var excerpts: [SavedLinkExcerpt] = []
-        while sqlite3_step(exStmt) == SQLITE_ROW {
-            if let exIdText = columnText(exStmt, 0),
-               let exId = UUID(uuidString: exIdText),
-               let text = columnText(exStmt, 1) {
-                excerpts.append(
-                    SavedLinkExcerpt(
-                        id: exId,
-                        text: text,
-                        receivedAt: Self.fromEpochMs(sqlite3_column_int64(exStmt, 2))
-                    )
-                )
-            }
-        }
-        return SavedLink(
-            id: uuid,
-            url: url,
-            source: source,
-            receivedAt: receivedAt,
-            excerpts: excerpts,
-            excerptVersion: excerptVersion
-        )
-    }
 
     private func currentVersionNumberForBriefLocked(_ briefId: UUID) throws -> Int? {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }

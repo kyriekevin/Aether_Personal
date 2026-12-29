@@ -224,6 +224,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 imported_at_ms INTEGER NOT NULL,
                 seq INTEGER NOT NULL,
                 excerpt_version INTEGER NOT NULL DEFAULT 1,
+                brief_sendable INTEGER NOT NULL DEFAULT 1,
                 CHECK (length(trim(url)) > 0)
             );
             CREATE TABLE IF NOT EXISTS saved_link_excerpts (
@@ -247,6 +248,9 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             """)
         if try !tableColumnNames("saved_links").contains("excerpt_version") {
             try exec("ALTER TABLE saved_links ADD COLUMN excerpt_version INTEGER NOT NULL DEFAULT 1;")
+        }
+        if try !tableColumnNames("saved_links").contains("brief_sendable") {
+            try exec("ALTER TABLE saved_links ADD COLUMN brief_sendable INTEGER NOT NULL DEFAULT 1;")
         }
     }
 
@@ -1142,7 +1146,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         return UUID(uuidString: text)
     }
 
-    private func savedLinkLocked(id: UUID) throws -> SavedLink? {
+    func savedLinkLocked(id: UUID) throws -> SavedLink? {
         try querySavedLinksLocked(whereClause: "WHERE id = ?") { stmt in
             sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
         }.first
@@ -1163,7 +1167,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     ) throws -> [SavedLink] {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         let sql = """
-            SELECT id, url, source, received_at_ms, imported_at_ms, seq, excerpt_version
+            SELECT id, url, source, received_at_ms, imported_at_ms, seq, excerpt_version, brief_sendable
             FROM saved_links
             \(whereClause ?? "ORDER BY seq DESC")
             ;
@@ -1175,7 +1179,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         defer { sqlite3_finalize(stmt) }
         bind?(stmt)
 
-        var partials: [(id: UUID, url: String, source: String, receivedAt: Date, excerptVersion: Int)] = []
+        var partials: [(id: UUID, url: String, source: String, receivedAt: Date, excerptVersion: Int, isSendableByUser: Bool)] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let idText = columnText(stmt, 0),
                   let id = UUID(uuidString: idText),
@@ -1185,7 +1189,8 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             }
             let receivedAt = Self.fromEpochMs(sqlite3_column_int64(stmt, 3))
             let excerptVersion = max(1, Int(sqlite3_column_int64(stmt, 6)))
-            partials.append((id, url, source, receivedAt, excerptVersion))
+            let isSendableByUser = sqlite3_column_int64(stmt, 7) != 0
+            partials.append((id, url, source, receivedAt, excerptVersion, isSendableByUser))
         }
         return try partials.map { partial in
             let excerpts = try savedLinkExcerptsLocked(linkId: partial.id.uuidString)
@@ -1195,7 +1200,8 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 source: partial.source,
                 receivedAt: partial.receivedAt,
                 excerpts: excerpts,
-                excerptVersion: partial.excerptVersion
+                excerptVersion: partial.excerptVersion,
+                isSendableByUser: partial.isSendableByUser
             )
         }
     }

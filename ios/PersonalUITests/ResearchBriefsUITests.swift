@@ -313,7 +313,9 @@ final class ResearchBriefsUITests: XCTestCase {
 
         openBriefsFromTimeline(in: app)
 
-        let windowWidth = app.windows.firstMatch.frame.width
+        let windowFrame = app.windows.firstMatch.frame
+        let windowWidth = windowFrame.width
+        let windowHeight = windowFrame.height
         let row1 = app.buttons["briefs.selectLink.1"]
         scrollToElement(row1, in: app, direction: .up, maxSwipes: 14)
         assertTouchTarget(row1, named: "briefs.selectLink.1")
@@ -327,6 +329,10 @@ final class ResearchBriefsUITests: XCTestCase {
 
         let generateBtn = app.buttons["briefs.generateButton"]
         scrollToElement(generateBtn, in: app, direction: .up, maxSwipes: 14)
+        // Ensure the full "生成专题简报" button is comfortably framed inside the viewport at AX5.
+        for _ in 0..<3 where generateBtn.frame.maxY > windowHeight - 40 {
+            app.swipeUp()
+        }
         assertTouchTarget(generateBtn, named: "briefs.generateButton")
         XCTAssertLessThanOrEqual(generateBtn.frame.maxX, windowWidth + 1.0, "Generate button must not clip at AX5")
         saveScreenshot("\(screenshotPrefix)_briefs_list")
@@ -336,6 +342,10 @@ final class ResearchBriefsUITests: XCTestCase {
         XCTAssertTrue(detailTitle.waitForExistence(timeout: 8))
         let firstCitation = app.buttons["briefDetail.citationButton"].firstMatch
         scrollToElement(firstCitation, in: app, direction: .up, maxSwipes: 16)
+        // Frame the full citation card including the trailing "回查原文" label clearly inside the viewport.
+        for _ in 0..<4 where firstCitation.frame.maxY > windowHeight - 40 {
+            app.swipeUp()
+        }
         assertTouchTarget(firstCitation, named: "briefDetail.citationButton")
         XCTAssertLessThanOrEqual(firstCitation.frame.maxX, windowWidth + 1.0, "Citation button must not clip at AX5")
         saveScreenshot("\(screenshotPrefix)_brief_detail")

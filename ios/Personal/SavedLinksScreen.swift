@@ -284,6 +284,9 @@ struct SavedLinkDetailScreen: View {
     let linkId: UUID
     let placesViewModel: PlacesViewModel?
     let highlightedQuote: String?
+    let highlightedUTF16Location: Int?
+    let highlightedUTF16Length: Int?
+    let citedSourceVersion: Int?
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @State private var placeNameDraft: String = ""
@@ -298,12 +301,18 @@ struct SavedLinkDetailScreen: View {
         viewModel: SavedLinksViewModel,
         linkId: UUID,
         placesViewModel: PlacesViewModel? = nil,
-        highlightedQuote: String? = nil
+        highlightedQuote: String? = nil,
+        highlightedUTF16Location: Int? = nil,
+        highlightedUTF16Length: Int? = nil,
+        citedSourceVersion: Int? = nil
     ) {
         self.viewModel = viewModel
         self.linkId = linkId
         self.placesViewModel = placesViewModel
         self.highlightedQuote = highlightedQuote
+        self.highlightedUTF16Location = highlightedUTF16Location
+        self.highlightedUTF16Length = highlightedUTF16Length
+        self.citedSourceVersion = citedSourceVersion
     }
 
     private var link: SavedLink? {
@@ -318,6 +327,7 @@ struct SavedLinkDetailScreen: View {
                         SharedLinkErrorCard(message: errorMessage, accessibilityIdentifier: "savedLink.error")
                     }
                     excerptCard(link)
+                    briefSendableCard(link)
                     originalLinkCard(link)
                     if let placesViewModel {
                         placesTaggingCard(link: link, placesViewModel: placesViewModel)
@@ -364,6 +374,13 @@ struct SavedLinkDetailScreen: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
+                    if let errorMessage = viewModel.errorMessage {
+                        SharedLinkErrorCard(
+                            message: errorMessage,
+                            accessibilityIdentifier: "savedLink.excerptEditor.error"
+                        )
+                    }
+
                     TextEditor(text: $excerptDraft)
                         .font(.body)
                         .frame(minHeight: 160)
@@ -383,6 +400,7 @@ struct SavedLinkDetailScreen: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("取消") {
+                            viewModel.clearError()
                             isEditingExcerpt = false
                         }
                         .accessibilityIdentifier("savedLink.excerptEditor.cancelButton")
@@ -399,6 +417,35 @@ struct SavedLinkDetailScreen: View {
                 }
             }
         }
+    }
+
+    private func briefSendableCard(_ link: SavedLink) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(
+                "允许用于专题简报",
+                isOn: Binding(
+                    get: { link.isSendableByUser },
+                    set: { newValue in
+                        _ = viewModel.setSavedLinkBriefSendable(id: link.id, sendable: newValue)
+                    }
+                )
+            )
+            .font(.subheadline.weight(.semibold))
+            .tint(.indigo)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("savedLink.briefSendableToggle")
+
+            Text(
+                link.isSendableByUser
+                    ? "开启后可在「专题简报」中主动勾选此摘录；关闭后会保留原收藏，并立即隐去简报中引用此摘录的段落。"
+                    : "已关闭用于专题简报；原收藏完整保留，引用此摘录的简报段落已隐去且不再允许选入新简报。"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("savedLink.briefSendableNote")
+        }
+        .placeSectionCard()
     }
 
     private func deleteCard(_ link: SavedLink) -> some View {
@@ -579,6 +626,7 @@ struct SavedLinkDetailScreen: View {
                 }
             } trailing: {
                 Button {
+                    viewModel.clearError()
                     excerptDraft = link.combinedExcerptText
                     isEditingExcerpt = true
                 } label: {
@@ -603,6 +651,16 @@ struct SavedLinkDetailScreen: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let citedSourceVersion, link.excerptVersion != citedSourceVersion {
+                        Label(
+                            "该引用来自第 \(citedSourceVersion) 版摘录，当前已更新为第 \(link.excerptVersion) 版",
+                            systemImage: "exclamationmark.triangle"
+                        )
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("savedLink.citationVersionMismatchNotice")
+                    }
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -642,9 +700,31 @@ struct SavedLinkDetailScreen: View {
             return Text(SharedLinkPresentation.missingExcerptText).foregroundColor(.secondary)
         }
         let fullText = link.combinedExcerptText
-        guard let quote = highlightedQuote,
-              !quote.isEmpty,
-              let range = fullText.range(of: quote) else {
+        guard let quote = highlightedQuote, !quote.isEmpty else {
+            return Text(fullText).foregroundColor(.primary)
+        }
+        if let citedSourceVersion, link.excerptVersion != citedSourceVersion {
+            return Text(fullText).foregroundColor(.primary)
+        }
+        let resolvedRange: Range<String.Index>?
+        if let location = highlightedUTF16Location,
+           let length = highlightedUTF16Length {
+            let span = BriefCitationSpan(
+                savedLinkId: link.id,
+                sourceVersion: citedSourceVersion ?? link.excerptVersion,
+                quotedSpan: quote,
+                utf16Location: location,
+                utf16Length: length
+            )
+            if span.validatedSubstring(in: fullText) != nil {
+                resolvedRange = span.stringRange(in: fullText)
+            } else {
+                resolvedRange = nil
+            }
+        } else {
+            resolvedRange = fullText.range(of: quote)
+        }
+        guard let range = resolvedRange else {
             return Text(fullText).foregroundColor(.primary)
         }
         var attributed = AttributedString(fullText)

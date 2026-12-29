@@ -101,7 +101,7 @@ struct DebugBriefSynthesisChannel: BriefSynthesisChannel {
             let body = "根据「\(excerpt.sourceLabel)」第 \(excerpt.sourceVersion) 版摘录：\(primaryFact)。"
             paragraphs.append(
                 BriefChannelParagraph(
-                    paragraphKey: "src-\(idx + 1)-\(excerpt.savedLinkId.uuidString.prefix(8))",
+                    paragraphKey: "src-\(excerpt.savedLinkId.uuidString.prefix(8))",
                     bodyText: body,
                     citations: [span]
                 )

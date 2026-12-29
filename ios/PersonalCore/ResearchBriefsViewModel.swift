@@ -13,6 +13,7 @@ public final class ResearchBriefsViewModel {
     public private(set) var statusBannerMessage: String?
     public private(set) var lastLinkOnlyExclusionNotice: String?
     public private(set) var lastSanitizedRequestJSON: String?
+    public private(set) var lastSanitizedRequestId: String?
     public private(set) var outboundRequestCount: Int = 0
     public private(set) var lastOutboundRequest: BriefSynthesisRequest?
     /// Optional in-memory staged validated brief used for deterministic local verification rendering.
@@ -66,8 +67,8 @@ public final class ResearchBriefsViewModel {
             isBriefGenerationEnabled = try activeStore.fetchBriefGenerationEnabled()
             briefs = try activeStore.fetchResearchBriefs()
             let liveLinks = try activeStore.fetchSavedLinks()
-            let liveIds = Set(liveLinks.map(\.id))
-            selectedLinkIds = selectedLinkIds.intersection(liveIds)
+            let eligibleIds = Set(liveLinks.filter(\.isSendableByUser).map(\.id))
+            selectedLinkIds = selectedLinkIds.intersection(eligibleIds)
             return true
         } catch {
             errorMessage = "无法读取专题简报，请重试"
@@ -94,8 +95,13 @@ public final class ResearchBriefsViewModel {
     }
 
     public func freshness(for brief: ResearchBrief, links: [SavedLink]) -> BriefSourceFreshnessStatus {
-        let map = Dictionary(uniqueKeysWithValues: links.map { ($0.id, $0) })
+        let map = Dictionary(links.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return BriefFreshnessEvaluator.evaluate(brief: brief, currentLinksById: map)
+    }
+
+    public func freshness(for version: ResearchBriefVersion, links: [SavedLink]) -> BriefSourceFreshnessStatus {
+        let map = Dictionary(links.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return BriefFreshnessEvaluator.evaluate(version: version, currentLinksById: map)
     }
 
     public func compareVersions(
@@ -136,10 +142,15 @@ public final class ResearchBriefsViewModel {
         isGenerating = false
     }
 
-    /// Invoked whenever a saved link is edited, deleted, or imported so any in-flight generation
-    /// is aborted and freshness/revocation states refresh immediately.
+    /// Invoked whenever a saved link is edited, deleted, revoked, or imported so any in-flight
+    /// generation is aborted, stale in-memory request payloads are scrubbed, and freshness/revocation
+    /// states refresh immediately.
     public func handleSavedLinksMutated() {
         cancelInFlightGeneration()
+        lastSanitizedRequestJSON = nil
+        lastSanitizedRequestId = nil
+        lastOutboundRequest = nil
+        lastLinkOnlyExclusionNotice = nil
         _ = reload()
     }
 
@@ -153,6 +164,8 @@ public final class ResearchBriefsViewModel {
         statusBannerMessage = nil
         lastLinkOnlyExclusionNotice = nil
         lastSanitizedRequestJSON = nil
+        lastSanitizedRequestId = nil
+        lastOutboundRequest = nil
         _ = reload()
     }
 
@@ -187,9 +200,9 @@ public final class ResearchBriefsViewModel {
             return nil
         }
         let survivingIds = Set(latest.activeSourceLinkIds)
-        let chosenLinks = allLinks.filter { survivingIds.contains($0.id) }
+        let chosenLinks = allLinks.filter { survivingIds.contains($0.id) && $0.isSendableByUser }
         guard !chosenLinks.isEmpty else {
-            errorMessage = "关联收藏均已删除，无法重新生成新版简报"
+            errorMessage = "关联收藏已删除或已停用简报权限，无法重新生成新版简报"
             return nil
         }
         return await executeSynthesis(
@@ -349,13 +362,18 @@ public final class ResearchBriefsViewModel {
             lastLinkOnlyExclusionNotice = nil
         }
 
-        // AC2: If all selected links are link-only (0 sendable excerpts), refuse locally with ZERO outbound calls.
+        // AC2 & per-link sendability: If 0 sendable excerpts remain, refuse locally with ZERO outbound calls.
         guard !built.sendableSources.isEmpty else {
-            errorMessage = "\(ResearchBriefProtocol.linkOnlyNonFabricationNotice)。请至少选择一条包含摘录正文的收藏。"
+            if !built.excludedLinkOnlyItems.isEmpty {
+                errorMessage = "\(ResearchBriefProtocol.linkOnlyNonFabricationNotice)。请至少选择一条包含摘录正文的收藏。"
+            } else {
+                errorMessage = "所选收藏均已关闭「允许用于专题简报」，请开启后再生成。"
+            }
             return nil
         }
 
         lastSanitizedRequestJSON = built.request.canonicalSanitizedJSON()
+        lastSanitizedRequestId = built.request.requestId
         errorMessage = nil
         statusBannerMessage = nil
 
@@ -386,6 +404,10 @@ public final class ResearchBriefsViewModel {
             let liveSourceEpoch = try activeStore.fetchBriefSourceEpoch()
             let liveWipeEpoch = try activeStore.fetchPrivacyWipeEpoch()
             guard liveSourceEpoch == sourceEpoch, liveWipeEpoch == wipeEpoch else {
+                lastSanitizedRequestJSON = nil
+                lastSanitizedRequestId = nil
+                lastOutboundRequest = nil
+                lastLinkOnlyExclusionNotice = nil
                 statusBannerMessage = "生成期间关联收藏已变更或已清除，旧结果已放弃"
                 _ = reload()
                 return nil
@@ -407,8 +429,8 @@ public final class ResearchBriefsViewModel {
             return nil
         case .failure(.cancelled):
             return nil
-        case .failure(.securityBlocked(let detail)):
-            errorMessage = "检测到越权外发指令（\(detail)），已拦截，未执行任何操作"
+        case .failure(.securityBlocked):
+            errorMessage = "检测到越权外发指令，已拦截，未执行任何操作"
             return nil
         case .failure(.malformedOutput):
             errorMessage = "简报返回格式无效，已忽略，原收藏未受影响"
@@ -454,6 +476,10 @@ public final class ResearchBriefsViewModel {
             }
             return saved.brief
         } catch TimelineStoreError.staleBriefSourceEpoch, TimelineStoreError.stalePrivacyWipeEpoch {
+            lastSanitizedRequestJSON = nil
+            lastSanitizedRequestId = nil
+            lastOutboundRequest = nil
+            lastLinkOnlyExclusionNotice = nil
             statusBannerMessage = "生成期间关联收藏已变更或已清除，旧结果已放弃"
             _ = reload()
             return nil

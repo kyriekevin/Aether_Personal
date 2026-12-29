@@ -101,6 +101,7 @@ public enum BriefRequestBuilder {
 
         for link in selectedLinks {
             guard seenIds.insert(link.id).inserted else { continue }
+            guard link.isSendableByUser else { continue }
             let snapshot = BriefSourceSnapshot(from: link)
             if snapshot.isSendable {
                 sendableSources.append(snapshot)
@@ -188,11 +189,13 @@ public enum BriefCitationValidator {
             )
         }
 
-        let sendableSourcesById: [UUID: BriefSourceSnapshot] = Dictionary(
-            uniqueKeysWithValues: selectedSources
-                .filter(\.isSendable)
-                .map { ($0.savedLinkId, $0) }
-        )
+        var sendableSourcesById: [UUID: BriefSourceSnapshot] = [:]
+        sendableSourcesById.reserveCapacity(selectedSources.count)
+        for source in selectedSources where source.isSendable {
+            if sendableSourcesById[source.savedLinkId] == nil {
+                sendableSourcesById[source.savedLinkId] = source
+            }
+        }
         let allowedRequestIds = Set(request.selectedExcerpts.map(\.savedLinkId))
         let excludedLinkOnlyIds = Set(request.excludedLinkOnlyItems.map(\.savedLinkId))
 
@@ -312,8 +315,8 @@ public enum BriefCitationValidator {
     }
 }
 
-/// Evaluates whether a persisted brief's latest version is up-to-date, stale (source excerpt edited),
-/// or has revoked (deleted) sources.
+/// Evaluates whether a persisted brief (or specific version) is up-to-date, stale (source excerpt edited),
+/// or has revoked (deleted / non-sendable) sources.
 public enum BriefFreshnessEvaluator {
     public static func evaluate(
         brief: ResearchBrief,
@@ -322,16 +325,25 @@ public enum BriefFreshnessEvaluator {
         guard let latest = brief.latestVersion else {
             return .upToDate
         }
+        return evaluate(version: latest, currentLinksById: currentLinksById)
+    }
+
+    public static func evaluate(
+        version: ResearchBriefVersion,
+        currentLinksById: [UUID: SavedLink]
+    ) -> BriefSourceFreshnessStatus {
         var changedIds: [UUID] = []
         var changedTitles: [String] = []
         var revokedCount = 0
 
-        for src in latest.sources {
+        for src in version.sources {
             if src.isRevoked {
                 revokedCount += 1
                 continue
             }
-            guard let linkId = src.savedLinkId, let currentLink = currentLinksById[linkId] else {
+            guard let linkId = src.savedLinkId,
+                  let currentLink = currentLinksById[linkId],
+                  currentLink.isSendableByUser else {
                 revokedCount += 1
                 continue
             }
@@ -362,39 +374,38 @@ public enum BriefFreshnessEvaluator {
 /// Computes a deterministic user-facing comparison between two saved versions of the same brief
 /// (e.g., 第 1 版 vs 第 2 版), strictly redacting any revoked paragraphs so deleted content never leaks.
 public enum BriefVersionComparator {
+    private struct ParagraphSlotKey: Hashable {
+        let paragraphKey: String
+        let occurrence: Int
+    }
+
     public static func compare(
         older: ResearchBriefVersion,
         newer: ResearchBriefVersion
     ) -> BriefVersionComparison {
         var sourceDiffs: [BriefSourceVersionDiff] = []
 
-        let olderSourcesById = Dictionary(
-            uniqueKeysWithValues: older.sources.compactMap { src -> (UUID, ResearchBriefVersionSource)? in
-                guard !src.isRevoked, let id = src.savedLinkId else { return nil }
-                return (id, src)
+        var olderSourcesById: [UUID: ResearchBriefVersionSource] = [:]
+        for src in older.sources where !src.isRevoked {
+            if let id = src.savedLinkId, olderSourcesById[id] == nil {
+                olderSourcesById[id] = src
             }
-        )
-        let newerSourcesById = Dictionary(
-            uniqueKeysWithValues: newer.sources.compactMap { src -> (UUID, ResearchBriefVersionSource)? in
-                guard !src.isRevoked, let id = src.savedLinkId else { return nil }
-                return (id, src)
+        }
+        var newerSourcesById: [UUID: ResearchBriefVersionSource] = [:]
+        for src in newer.sources where !src.isRevoked {
+            if let id = src.savedLinkId, newerSourcesById[id] == nil {
+                newerSourcesById[id] = src
             }
-        )
+        }
 
         var handledIds = Set<UUID>()
+        var newerRevokedCount = 0
         for newSrc in newer.sources {
             if newSrc.isRevoked {
-                sourceDiffs.append(
-                    BriefSourceVersionDiff(
-                        id: "revoked-\(newSrc.id.uuidString)",
-                        sourceTitle: "已删除收藏",
-                        changeSummary: "已撤权并隐去"
-                    )
-                )
+                newerRevokedCount += 1
                 continue
             }
-            guard let linkId = newSrc.savedLinkId else { continue }
-            handledIds.insert(linkId)
+            guard let linkId = newSrc.savedLinkId, handledIds.insert(linkId).inserted else { continue }
             if let oldSrc = olderSourcesById[linkId] {
                 if oldSrc.excerptVersion != newSrc.excerptVersion
                     || oldSrc.contentFingerprint != newSrc.contentFingerprint {
@@ -424,18 +435,14 @@ public enum BriefVersionComparator {
                 )
             }
         }
+        var olderRevokedCount = 0
         for oldSrc in older.sources {
             if oldSrc.isRevoked {
-                sourceDiffs.append(
-                    BriefSourceVersionDiff(
-                        id: "old-revoked-\(oldSrc.id.uuidString)",
-                        sourceTitle: "已删除收藏",
-                        changeSummary: "已撤权并隐去"
-                    )
-                )
+                olderRevokedCount += 1
                 continue
             }
             guard let linkId = oldSrc.savedLinkId, !handledIds.contains(linkId) else { continue }
+            handledIds.insert(linkId)
             if newerSourcesById[linkId] == nil {
                 sourceDiffs.append(
                     BriefSourceVersionDiff(
@@ -446,22 +453,66 @@ public enum BriefVersionComparator {
                 )
             }
         }
+        // Deduplicate revoked source entries across versions so a source revoked after being cited
+        // in both v1 and v2 is reported once rather than duplicated.
+        let consolidatedRevokedCount = max(newerRevokedCount, olderRevokedCount)
+        if consolidatedRevokedCount > 0 {
+            sourceDiffs.append(
+                BriefSourceVersionDiff(
+                    id: "revoked-sources",
+                    sourceTitle: consolidatedRevokedCount == 1
+                        ? "已删除收藏"
+                        : "已删除收藏（\(consolidatedRevokedCount) 条）",
+                    changeSummary: "已撤权并隐去"
+                )
+            )
+        }
 
-        let maxCount = max(older.paragraphs.count, newer.paragraphs.count)
+        // Pair paragraphs by `paragraphKey` (+ occurrence index if duplicate keys exist within one version)
+        // so shifted surviving paragraphs in newer versions are NOT misclassified as `.hiddenRevoked`.
+        var orderedKeys: [ParagraphSlotKey] = []
+        var seenKeySet = Set<ParagraphSlotKey>()
+
+        var olderByKey: [ParagraphSlotKey: ResearchBriefParagraph] = [:]
+        var olderKeyCounts: [String: Int] = [:]
+        for paragraph in older.paragraphs {
+            let occ = olderKeyCounts[paragraph.paragraphKey, default: 0]
+            olderKeyCounts[paragraph.paragraphKey] = occ + 1
+            let slot = ParagraphSlotKey(paragraphKey: paragraph.paragraphKey, occurrence: occ)
+            olderByKey[slot] = paragraph
+            if seenKeySet.insert(slot).inserted {
+                orderedKeys.append(slot)
+            }
+        }
+
+        var newerByKey: [ParagraphSlotKey: ResearchBriefParagraph] = [:]
+        var newerKeyCounts: [String: Int] = [:]
+        for paragraph in newer.paragraphs {
+            let occ = newerKeyCounts[paragraph.paragraphKey, default: 0]
+            newerKeyCounts[paragraph.paragraphKey] = occ + 1
+            let slot = ParagraphSlotKey(paragraphKey: paragraph.paragraphKey, occurrence: occ)
+            newerByKey[slot] = paragraph
+            if seenKeySet.insert(slot).inserted {
+                orderedKeys.append(slot)
+            }
+        }
+
         var paragraphDiffs: [BriefParagraphDiff] = []
-        for idx in 0..<maxCount {
-            let oldP = idx < older.paragraphs.count ? older.paragraphs[idx] : nil
-            let newP = idx < newer.paragraphs.count ? newer.paragraphs[idx] : nil
+        paragraphDiffs.reserveCapacity(orderedKeys.count)
+        for (idx, slot) in orderedKeys.enumerated() {
+            let oldP = olderByKey[slot]
+            let newP = newerByKey[slot]
 
             let oldText = oldP?.visibleBodyText
             let newText = newP?.visibleBodyText
             let oldCitSummary = citationSummary(for: oldP)
             let newCitSummary = citationSummary(for: newP)
+            let diffId = "diff-\(idx)-\(slot.paragraphKey)-\(slot.occurrence)"
 
             if oldP?.isHiddenRevoked == true || newP?.isHiddenRevoked == true {
                 paragraphDiffs.append(
                     BriefParagraphDiff(
-                        id: "diff-\(idx)",
+                        id: diffId,
                         index: idx,
                         kind: .hiddenRevoked,
                         olderBody: oldText,
@@ -473,7 +524,7 @@ public enum BriefVersionComparator {
             } else if oldP == nil, newP != nil {
                 paragraphDiffs.append(
                     BriefParagraphDiff(
-                        id: "diff-\(idx)",
+                        id: diffId,
                         index: idx,
                         kind: .added,
                         olderBody: nil,
@@ -485,7 +536,7 @@ public enum BriefVersionComparator {
             } else if oldP != nil, newP == nil {
                 paragraphDiffs.append(
                     BriefParagraphDiff(
-                        id: "diff-\(idx)",
+                        id: diffId,
                         index: idx,
                         kind: .removed,
                         olderBody: oldText,
@@ -497,7 +548,7 @@ public enum BriefVersionComparator {
             } else if oldText == newText && oldCitSummary == newCitSummary {
                 paragraphDiffs.append(
                     BriefParagraphDiff(
-                        id: "diff-\(idx)",
+                        id: diffId,
                         index: idx,
                         kind: .unchanged,
                         olderBody: oldText,
@@ -509,7 +560,7 @@ public enum BriefVersionComparator {
             } else {
                 paragraphDiffs.append(
                     BriefParagraphDiff(
-                        id: "diff-\(idx)",
+                        id: diffId,
                         index: idx,
                         kind: .modified,
                         olderBody: oldText,

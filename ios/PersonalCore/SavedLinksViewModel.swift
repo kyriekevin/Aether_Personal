@@ -90,6 +90,25 @@ public final class SavedLinksViewModel {
         }
     }
 
+    public func clearError() {
+        errorMessage = nil
+    }
+
+    @discardableResult
+    public func setSavedLinkBriefSendable(id: UUID, sendable: Bool) -> SavedLink? {
+        guard let activeStore = ensureStore() else { return nil }
+        do {
+            let updated = try activeStore.setSavedLinkBriefSendable(id: id, sendable: sendable)
+            errorMessage = nil
+            _ = reloadLinks(from: activeStore)
+            onDidMutateLinks?()
+            return updated
+        } catch {
+            errorMessage = "无法更新该收藏的简报发送权限，请重试"
+            return nil
+        }
+    }
+
     @discardableResult
     public func deleteLink(id: UUID) -> Bool {
         guard let activeStore = ensureStore() else { return false }

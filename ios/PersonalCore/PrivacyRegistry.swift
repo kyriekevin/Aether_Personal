@@ -413,7 +413,7 @@ public enum PrivacyDataRegistry {
             ownership: .derivedLocalCacheAndPending,
             exportInclusion: .excluded,
             deletionScopes: [],
-            ownershipNote: "仅记录本机清除版本号以阻止旧异步响应回写，不含个人内容"
+            ownershipNote: "仅记录本机清除代次、来源版本代次与简报生成停用开关（brief_generation_enabled）以阻止旧异步响应回写，不含个人内容"
         ),
 
         // MARK: File-backed local storage

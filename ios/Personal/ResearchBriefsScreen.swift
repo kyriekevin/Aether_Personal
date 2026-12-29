@@ -28,20 +28,20 @@ struct ResearchBriefsScreen: View {
                 }
 
                 if let notice = viewModel.lastLinkOnlyExclusionNotice {
-                    infoBanner(
+                    BriefInfoBanner(
                         message: notice,
                         systemImage: "exclamationmark.triangle.fill",
                         tint: .orange,
-                        identifier: "briefs.linkOnlyExclusionNotice"
+                        accessibilityIdentifier: "briefs.linkOnlyExclusionNotice"
                     )
                 }
 
                 if let status = viewModel.statusBannerMessage {
-                    infoBanner(
+                    BriefInfoBanner(
                         message: status,
                         systemImage: "checkmark.circle.fill",
                         tint: .indigo,
-                        identifier: "briefs.statusBanner"
+                        accessibilityIdentifier: "briefs.statusBanner"
                     )
                 }
 
@@ -165,9 +165,12 @@ struct ResearchBriefsScreen: View {
                     }
                     Text(viewModel.isGenerating ? "正在整理并校验引用…" : "生成专题简报")
                         .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.horizontal, 12)
+                .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
             .tint(.indigo)
@@ -182,22 +185,34 @@ struct ResearchBriefsScreen: View {
 
     private func selectableLinkRow(link: SavedLink, index: Int) -> some View {
         let isSelected = viewModel.selectedLinkIds.contains(link.id)
+        let isRevokedByUser = !link.isSendableByUser
         return Button {
+            guard !isRevokedByUser else { return }
             viewModel.toggleLinkSelection(link.id)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
                     HStack(alignment: .center, spacing: 8) {
-                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        Image(systemName: isRevokedByUser ? "eye.slash" : (isSelected ? "checkmark.circle.fill" : "circle"))
                             .font(.title3)
                             .foregroundStyle(isSelected ? Color.indigo : Color.secondary)
                         Text(link.sourceDisplayText)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(isRevokedByUser ? .secondary : .primary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } trailing: {
-                    if link.isSendableForBrief {
+                    if isRevokedByUser {
+                        Label("已停用简报", systemImage: "eye.slash")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(Color.secondary.opacity(0.14))
+                            )
+                    } else if link.isSendableForBrief {
                         Text("第 \(link.excerptVersion) 版摘录")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.indigo)
@@ -220,7 +235,13 @@ struct ResearchBriefsScreen: View {
                     }
                 }
 
-                if link.isSendableForBrief {
+                if isRevokedByUser {
+                    Text("已关闭「允许用于专题简报」，不会发送到简报生成。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if link.isSendableForBrief {
                     Text(link.combinedExcerptText)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -247,9 +268,10 @@ struct ResearchBriefsScreen: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(isRevokedByUser)
         .accessibilityIdentifier("briefs.selectLink.\(index)")
-        .accessibilityLabel("\(link.sourceDisplayText)，\(isSelected ? "已选中" : "未选中")")
-        .accessibilityValue(link.isSendableForBrief ? link.combinedExcerptText : ResearchBriefProtocol.linkOnlyNonFabricationNotice)
+        .accessibilityLabel("\(link.sourceDisplayText)，\(isRevokedByUser ? "已停用简报" : (isSelected ? "已选中" : "未选中"))")
+        .accessibilityValue(isRevokedByUser ? "已停用简报" : (link.isSendableForBrief ? link.combinedExcerptText : ResearchBriefProtocol.linkOnlyNonFabricationNotice))
     }
 
     // MARK: - Existing Briefs List
@@ -324,7 +346,10 @@ struct ResearchBriefsScreen: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                freshnessBadgeView(freshness)
+                BriefFreshnessBadgeView(
+                    freshness: freshness,
+                    accessibilityIdentifier: "briefs.row.freshness"
+                )
             }
             .placeSectionCard(minHeight: 44)
             .contentShape(Rectangle())
@@ -333,45 +358,64 @@ struct ResearchBriefsScreen: View {
         .accessibilityIdentifier("briefs.row")
         .accessibilityLabel("\(brief.title)，第 \(brief.currentVersionNumber) 版，\(freshness.badgeTitle)")
     }
+}
 
-    private func freshnessBadgeView(_ freshness: BriefSourceFreshnessStatus) -> some View {
-        let icon: String
-        let tint: Color
+// MARK: - Shared PA-22 UI Components
+
+private struct BriefFreshnessBadgeView: View {
+    let freshness: BriefSourceFreshnessStatus
+    let accessibilityIdentifier: String
+
+    private var iconName: String {
         switch freshness {
         case .upToDate:
-            icon = "checkmark.seal"
-            tint = .indigo
+            return "checkmark.seal"
         case .stale, .staleAndRevoked:
-            icon = "arrow.triangle.2.circlepath"
-            tint = .orange
+            return "arrow.triangle.2.circlepath"
         case .hasRevokedSources:
-            icon = "eye.slash"
-            tint = .secondary
+            return "eye.slash"
         }
-        return Label(freshness.badgeTitle, systemImage: icon)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(tint)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("briefs.row.freshness")
     }
 
-    private func infoBanner(
-        message: String,
-        systemImage: String,
-        tint: Color,
-        identifier: String
-    ) -> some View {
+    private var tintColor: Color {
+        switch freshness {
+        case .upToDate:
+            return .indigo
+        case .stale, .staleAndRevoked:
+            return .orange
+        case .hasRevokedSources:
+            return .secondary
+        }
+    }
+
+    var body: some View {
+        Label(freshness.badgeTitle, systemImage: iconName)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(tintColor)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+private struct BriefInfoBanner: View {
+    let message: String
+    let systemImage: String
+    let tint: Color
+    let accessibilityIdentifier: String
+    var fillOpacity: Double = 0.12
+
+    var body: some View {
         Label(message, systemImage: systemImage)
             .font(.subheadline)
             .foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(12)
+            .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(tint.opacity(0.12))
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(tint.opacity(fillOpacity))
             )
-            .accessibilityIdentifier(identifier)
+            .accessibilityIdentifier(accessibilityIdentifier)
     }
 }
 
@@ -381,7 +425,10 @@ struct ResearchBriefDetailScreen: View {
     private struct CitationJumpTarget: Identifiable, Hashable {
         let linkId: UUID
         let quotedSpan: String
-        var id: String { "\(linkId.uuidString)-\(quotedSpan)" }
+        let utf16Location: Int
+        let utf16Length: Int
+        let sourceVersion: Int
+        var id: String { "\(linkId.uuidString)-\(sourceVersion)-\(utf16Location)-\(utf16Length)" }
     }
 
     @Bindable var viewModel: ResearchBriefsViewModel
@@ -421,33 +468,41 @@ struct ResearchBriefDetailScreen: View {
     var body: some View {
         ScrollView {
             if let brief, let version = displayedVersion {
-                let freshness = viewModel.freshness(for: brief, links: savedLinksViewModel.links)
+                let displayedFreshness = viewModel.freshness(for: version, links: savedLinksViewModel.links)
+                let latestFreshness = viewModel.freshness(for: brief, links: savedLinksViewModel.links)
                 VStack(alignment: .leading, spacing: 12) {
                     if let error = viewModel.errorMessage {
                         SharedLinkErrorCard(message: error, accessibilityIdentifier: "briefDetail.error")
                     }
 
                     if let status = viewModel.statusBannerMessage {
-                        Label(status, systemImage: "checkmark.circle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(Color.indigo.opacity(0.10))
-                            )
-                            .accessibilityIdentifier("briefDetail.statusBanner")
+                        BriefInfoBanner(
+                            message: status,
+                            systemImage: "checkmark.circle.fill",
+                            tint: .indigo,
+                            accessibilityIdentifier: "briefDetail.statusBanner",
+                            fillOpacity: 0.10
+                        )
                     }
 
-                    headerSummaryCard(brief: brief, version: version, freshness: freshness)
+                    headerSummaryCard(brief: brief, version: version, freshness: displayedFreshness)
 
-                    if freshness.isStale {
-                        staleRefreshCard(brief: brief, freshness: freshness)
+                    if version.versionNumber == brief.currentVersionNumber {
+                        if displayedFreshness.isStale {
+                            staleRefreshCard(brief: brief, freshness: displayedFreshness)
+                        }
+                    } else if latestFreshness.isStale {
+                        staleRefreshCard(brief: brief, freshness: latestFreshness)
+                    } else if displayedFreshness.isStale {
+                        BriefInfoBanner(
+                            message: "当前查看的是历史第 \(version.versionNumber) 版，其关联摘录已更新；最新第 \(brief.currentVersionNumber) 版已同步。",
+                            systemImage: "clock.arrow.circlepath",
+                            tint: .orange,
+                            accessibilityIdentifier: "briefDetail.historicalStaleBanner"
+                        )
                     }
 
-                    if freshness.hasRevoked {
+                    if displayedFreshness.hasRevoked {
                         revokedNoticeCard
                     }
 
@@ -488,7 +543,10 @@ struct ResearchBriefDetailScreen: View {
                 viewModel: savedLinksViewModel,
                 linkId: target.linkId,
                 placesViewModel: placesViewModel,
-                highlightedQuote: target.quotedSpan
+                highlightedQuote: target.quotedSpan,
+                highlightedUTF16Location: target.utf16Location,
+                highlightedUTF16Length: target.utf16Length,
+                citedSourceVersion: target.sourceVersion
             )
         }
     }
@@ -523,11 +581,10 @@ struct ResearchBriefDetailScreen: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Label(freshness.badgeTitle, systemImage: freshness.isStale ? "arrow.triangle.2.circlepath" : "checkmark.seal")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(freshness.isStale ? .orange : .indigo)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("briefDetail.freshnessLabel")
+            BriefFreshnessBadgeView(
+                freshness: freshness,
+                accessibilityIdentifier: "briefDetail.freshnessLabel"
+            )
         }
         .placeSectionCard()
     }
@@ -589,17 +646,13 @@ struct ResearchBriefDetailScreen: View {
     }
 
     private var revokedNoticeCard: some View {
-        Label("部分关联收藏已删除，相关段落与引用已立即隐去且不再显示原摘录内容。", systemImage: "eye.slash")
-            .font(.subheadline)
-            .foregroundStyle(.primary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.secondary.opacity(0.14))
-            )
-            .accessibilityIdentifier("briefDetail.revokedBanner")
+        BriefInfoBanner(
+            message: "部分关联收藏已删除，相关段落与引用已立即隐去且不再显示原摘录内容。",
+            systemImage: "eye.slash",
+            tint: .secondary,
+            accessibilityIdentifier: "briefDetail.revokedBanner",
+            fillOpacity: 0.14
+        )
     }
 
     private func linkOnlyExclusionCard(_ excluded: [BriefLinkOnlyExclusion]) -> some View {
@@ -774,7 +827,10 @@ struct ResearchBriefDetailScreen: View {
                             if let linkId = citation.savedLinkId {
                                 jumpTarget = CitationJumpTarget(
                                     linkId: linkId,
-                                    quotedSpan: citation.quotedSpan
+                                    quotedSpan: citation.quotedSpan,
+                                    utf16Location: citation.utf16Location,
+                                    utf16Length: citation.utf16Length,
+                                    sourceVersion: citation.sourceVersion
                                 )
                             }
                         } label: {
@@ -826,7 +882,8 @@ struct ResearchBriefDetailScreen: View {
                     .font(.caption)
                 Text("请求编号：\(version.requestId)")
                     .font(.caption.monospacedDigit())
-                if let payload = viewModel.lastSanitizedRequestJSON {
+                if let payload = viewModel.lastSanitizedRequestJSON,
+                   viewModel.lastSanitizedRequestId == version.requestId {
                     Text(payload)
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
