@@ -23,6 +23,7 @@ struct PersonalApp: App {
     @State private var noteParseViewModel: NoteParseViewModel
     @State private var matterViewModel: MatterViewModel
     @State private var spendViewModel: SpendViewModel
+    @State private var spendAskViewModel: SpendAskViewModel
     @State private var experimentViewModel: ExperimentViewModel
     @State private var devicesViewModel: DevicesViewModel
     @State private var screenshotViewModel: ScreenshotViewModel
@@ -56,6 +57,8 @@ struct PersonalApp: App {
         let photoLibrary: any PhotoLibraryProviding = Self.resolvePhotoLibrary(arguments: args)
         let parseChannel: any NoteParseChannel = Self.resolveNoteParseChannel(arguments: args)
         let parseTimeout: Duration = Self.resolveNoteParseTimeout(arguments: args)
+        let askChannel: any SpendAskIntentChannel = Self.resolveSpendAskChannel(arguments: args)
+        let askTimeout: Duration = Self.resolveSpendAskTimeout(arguments: args)
         #else
         let storeURLResult = Self.resolvePrimaryStoreURL()
         let faultInjector = WriteFaultInjector()
@@ -64,6 +67,8 @@ struct PersonalApp: App {
         let photoLibrary: any PhotoLibraryProviding = PhotoKitPhotoLibrary()
         let parseChannel: any NoteParseChannel = UnavailableNoteParseChannel()
         let parseTimeout: Duration = .seconds(NoteParseProtocol.defaultTimeoutSeconds)
+        let askChannel: any SpendAskIntentChannel = UnavailableSpendAskIntentChannel()
+        let askTimeout: Duration = .seconds(SpendAskProtocol.defaultTimeoutSeconds)
         #endif
 
         let makeStore: @Sendable () throws -> SQLiteTimelineStore = {
@@ -140,6 +145,14 @@ struct PersonalApp: App {
         let spendVM = SpendViewModel(storeFactory: makeStore)
         spendVM.reload()
 
+        let spendAskVM = SpendAskViewModel(
+            storeFactory: makeStore,
+            channel: askChannel,
+            clock: clock,
+            timeoutDuration: askTimeout
+        )
+        spendAskVM.reload()
+
         let experimentVM = ExperimentViewModel(
             storeFactory: makeStore,
             clock: clock
@@ -170,6 +183,14 @@ struct PersonalApp: App {
         )
         todayVM.reload()
 
+        spacesVM.onDidMutateSources = {
+            _ = spendVM.reload()
+            spendAskVM.handleSourcesMutated()
+            _ = experimentVM.reload()
+            _ = devicesVM.reload()
+            _ = todayVM.reload()
+        }
+
         let privacyVM = PrivacyViewModel(
             storeFactory: makeStore,
             shareQueue: shareQueue,
@@ -181,6 +202,7 @@ struct PersonalApp: App {
                     _ = spacesVM.loadSources()
                     photoReviewVM.resetAfterPrivacyWipe()
                     _ = spendVM.reload()
+                    spendAskVM.resetAfterPrivacyWipe()
                     experimentVM.resetAfterPrivacyWipe()
                     devicesVM.resetAfterPrivacyWipe()
                     _ = todayVM.reload()
@@ -194,6 +216,7 @@ struct PersonalApp: App {
                     _ = quickCoffeeVM.loadLogs()
                     _ = matterVM.loadMatters()
                     _ = spendVM.reload()
+                    spendAskVM.resetAfterPrivacyWipe()
                     experimentVM.resetAfterPrivacyWipe()
                     devicesVM.resetAfterPrivacyWipe()
                     screenshotVM.resetSession()
@@ -210,6 +233,7 @@ struct PersonalApp: App {
                     _ = quickCoffeeVM.loadLogs()
                     _ = matterVM.loadMatters()
                     _ = spendVM.reload()
+                    spendAskVM.resetAfterPrivacyWipe()
                     experimentVM.resetAfterPrivacyWipe()
                     devicesVM.resetAfterPrivacyWipe()
                     screenshotVM.resetSession()
@@ -230,6 +254,7 @@ struct PersonalApp: App {
         _noteParseViewModel = State(initialValue: noteParseVM)
         _matterViewModel = State(initialValue: matterVM)
         _spendViewModel = State(initialValue: spendVM)
+        _spendAskViewModel = State(initialValue: spendAskVM)
         _experimentViewModel = State(initialValue: experimentVM)
         _devicesViewModel = State(initialValue: devicesVM)
         _screenshotViewModel = State(initialValue: screenshotVM)
@@ -260,6 +285,8 @@ struct PersonalApp: App {
                 matterViewModel.loadMatters()
                 // Refresh read-only spend reconciliation view on foreground.
                 spendViewModel.reload()
+                // Refresh persisted spend ask history and revocation invalidation on foreground.
+                spendAskViewModel.reload()
                 // Refresh late-coffee vs next-day sleep experiment comparison on foreground.
                 experimentViewModel.reload()
                 // Refresh digital device repair follow-ups & companion days on foreground.
@@ -296,6 +323,7 @@ struct PersonalApp: App {
             noteParseViewModel: noteParseViewModel,
             matterViewModel: matterViewModel,
             spendViewModel: spendViewModel,
+            spendAskViewModel: spendAskViewModel,
             experimentViewModel: experimentViewModel,
             devicesViewModel: devicesViewModel,
             screenshotViewModel: screenshotViewModel,
@@ -316,6 +344,7 @@ struct PersonalApp: App {
             noteParseViewModel: noteParseViewModel,
             matterViewModel: matterViewModel,
             spendViewModel: spendViewModel,
+            spendAskViewModel: spendAskViewModel,
             experimentViewModel: experimentViewModel,
             devicesViewModel: devicesViewModel,
             screenshotViewModel: screenshotViewModel,
@@ -390,6 +419,21 @@ struct PersonalApp: App {
             return .milliseconds(ms)
         }
         return .seconds(NoteParseProtocol.defaultTimeoutSeconds)
+    }
+
+    private static func resolveSpendAskChannel(arguments: [String]) -> any SpendAskIntentChannel {
+        if let modeRaw = stringValue(after: "--personal-ask-mode", in: arguments),
+           let mode = DebugSpendAskMode(rawValue: modeRaw) {
+            return DebugSpendAskChannel(mode: mode)
+        }
+        return UnavailableSpendAskIntentChannel()
+    }
+
+    private static func resolveSpendAskTimeout(arguments: [String]) -> Duration {
+        if let ms = intValue(after: "--personal-ask-timeout-ms", in: arguments), ms > 0 {
+            return .milliseconds(ms)
+        }
+        return .seconds(SpendAskProtocol.defaultTimeoutSeconds)
     }
 
     private static func resolveClock(arguments: [String]) -> any TimelineClock {

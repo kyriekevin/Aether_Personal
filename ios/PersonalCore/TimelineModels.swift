@@ -491,6 +491,8 @@ public enum TimelineStoreError: Error, Sendable, Equatable {
     case deviceNotFound
     case deviceBindingNotFound
     case invalidDeviceAsset(String)
+    case invalidSpendAsk(String)
+    case spendAskSourceRevoked
 }
 
 public protocol TimelineClock: Sendable {

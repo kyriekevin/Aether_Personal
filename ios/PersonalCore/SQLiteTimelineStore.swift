@@ -167,6 +167,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createTodayTablesIfNeeded()
         try createExperimentTablesIfNeeded()
         try createDeviceAssetsTablesIfNeeded()
+        try createSpendAskTablesIfNeeded()
         try createPrivacyMetaTablesIfNeeded()
     }
 
@@ -2148,13 +2149,16 @@ extension SQLiteTimelineStore: PersonalStore {
         }
 
         let replacedExisting: Bool
+        let contentChanged: Bool
         if let existing = try querySourceObservedAt(id: package.sourceId) {
             if observedAtMs < existing.observedAtMs {
                 return .rejectedOlderVersion(sourceId: package.sourceId, existingObservedAt: existing.observedAtText)
             }
             replacedExisting = true
+            contentChanged = existing.contentFingerprint != package.contentFingerprint
         } else {
             replacedExisting = false
+            contentChanged = false
         }
 
         try exec("BEGIN IMMEDIATE TRANSACTION;")
@@ -2217,6 +2221,9 @@ extension SQLiteTimelineStore: PersonalStore {
             }
             if replacedExisting {
                 try reconcileDeviceAssetsAfterSourceRefreshLocked(sourceId: package.sourceId, nowMs: nowMs)
+                if contentChanged {
+                    try reconcileSpendAskRecordsAfterSourceRefreshLocked(sourceId: package.sourceId, nowMs: nowMs)
+                }
             }
             try exec("COMMIT TRANSACTION;")
         } catch {
@@ -2230,17 +2237,17 @@ extension SQLiteTimelineStore: PersonalStore {
         return .imported(sourceId: package.sourceId, entryCount: package.entries.count, replacedExisting: replacedExisting)
     }
 
-    private func querySourceObservedAt(id: String) throws -> (observedAtMs: Int64, observedAtText: String)? {
+    private func querySourceObservedAt(id: String) throws -> (observedAtMs: Int64, observedAtText: String, contentFingerprint: String)? {
         guard let db else { throw SpaceStoreError.storageFailed("Database closed") }
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT observed_at_ms, observed_at_text FROM space_sources WHERE id = ? LIMIT 1;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+        guard sqlite3_prepare_v2(db, "SELECT observed_at_ms, observed_at_text, content_fingerprint FROM space_sources WHERE id = ? LIMIT 1;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
             throw SpaceStoreError.storageFailed(lastErrorMessage())
         }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
         let step = sqlite3_step(stmt)
         if step == SQLITE_ROW {
-            return (sqlite3_column_int64(stmt, 0), columnText(stmt, 1) ?? "")
+            return (sqlite3_column_int64(stmt, 0), columnText(stmt, 1) ?? "", columnText(stmt, 2) ?? "")
         }
         if step == SQLITE_DONE {
             return nil
@@ -2357,6 +2364,11 @@ extension SQLiteTimelineStore: PersonalStore {
             try detachSpendLinksForRevokedSourcesLocked(sourceIds: ids, nowMs: revokeNowMs)
             try detachExperimentCoffeeLinksForRevokedSourcesLocked(sourceIds: ids, nowMs: revokeNowMs)
             try detachDeviceRepairBindingsForRevokedSourcesLocked(sourceIds: ids, nowMs: revokeNowMs)
+            try invalidateSpendAskRecordsForSourcesLocked(
+                sourceIds: ids,
+                reason: "对应外部账源已撤权，历史金额与凭证已清除",
+                nowMs: revokeNowMs
+            )
             try deleteSourceRows(ids: ids)
             try exec("COMMIT TRANSACTION;")
         } catch {

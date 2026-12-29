@@ -26,6 +26,8 @@ struct TimelineScreen: View {
     let matterViewModel: MatterViewModel?
     // Optional only so pre-PA-10 harnesses/tests can mount the timeline without spend reconciliation.
     let spendViewModel: SpendViewModel?
+    // Optional only so pre-PA-15 harnesses/tests can mount the timeline without spend ask.
+    let spendAskViewModel: SpendAskViewModel?
     // Optional only so pre-PA-17 harnesses/tests can mount the timeline without late-coffee vs sleep comparison.
     let experimentViewModel: ExperimentViewModel?
     // Optional only so pre-PA-18 harnesses/tests can mount the timeline without digital device repairs.
@@ -44,6 +46,7 @@ struct TimelineScreen: View {
     #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isComposerFocused: Bool
+    @State private var isAskModeActive = false
     @State private var isOccurrenceSheetPresented = false
     @State private var isMonthYearJumpPresented = false
     @State private var isCalendarPhotoReplacePresented = false
@@ -59,6 +62,7 @@ struct TimelineScreen: View {
         noteParseViewModel: NoteParseViewModel? = nil,
         matterViewModel: MatterViewModel? = nil,
         spendViewModel: SpendViewModel? = nil,
+        spendAskViewModel: SpendAskViewModel? = nil,
         experimentViewModel: ExperimentViewModel? = nil,
         devicesViewModel: DevicesViewModel? = nil,
         screenshotViewModel: ScreenshotViewModel? = nil,
@@ -77,6 +81,7 @@ struct TimelineScreen: View {
         self.noteParseViewModel = noteParseViewModel
         self.matterViewModel = matterViewModel
         self.spendViewModel = spendViewModel
+        self.spendAskViewModel = spendAskViewModel
         self.experimentViewModel = experimentViewModel
         self.devicesViewModel = devicesViewModel
         self.screenshotViewModel = screenshotViewModel
@@ -97,6 +102,7 @@ struct TimelineScreen: View {
         noteParseViewModel: NoteParseViewModel? = nil,
         matterViewModel: MatterViewModel? = nil,
         spendViewModel: SpendViewModel? = nil,
+        spendAskViewModel: SpendAskViewModel? = nil,
         experimentViewModel: ExperimentViewModel? = nil,
         devicesViewModel: DevicesViewModel? = nil,
         screenshotViewModel: ScreenshotViewModel? = nil,
@@ -113,6 +119,7 @@ struct TimelineScreen: View {
         self.noteParseViewModel = noteParseViewModel
         self.matterViewModel = matterViewModel
         self.spendViewModel = spendViewModel
+        self.spendAskViewModel = spendAskViewModel
         self.experimentViewModel = experimentViewModel
         self.devicesViewModel = devicesViewModel
         self.screenshotViewModel = screenshotViewModel
@@ -128,6 +135,10 @@ struct TimelineScreen: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         composerCard
+
+                        if isAskModeActive, let spendAskViewModel {
+                            SpendAskWorkspaceSection(viewModel: spendAskViewModel)
+                        }
 
                         if photoReviewViewModel != nil || screenshotViewModel != nil {
                             secondaryEntryRow
@@ -318,6 +329,9 @@ struct TimelineScreen: View {
                     dayEntries: viewModel.entries(for: viewModel.selectedDay)
                 )
             }
+            .onAppear {
+                spendAskViewModel?.reload()
+            }
         }
     }
 
@@ -467,9 +481,120 @@ struct TimelineScreen: View {
 
     private var composerCard: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if isAskModeActive, let spendAskViewModel {
+                composerModeSwitch
+                askComposerContent(spendAskViewModel)
+            } else {
+                ZStack(alignment: .topLeading) {
+                    if viewModel.draftText.isEmpty {
+                        Text("记下此刻发生的事…")
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 12)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+
+                    TextEditor(text: $viewModel.draftText)
+                        .font(.body)
+                        .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? 110 : 88)
+                        .scrollContentBackground(.hidden)
+                        .padding(4)
+                        .focused($isComposerFocused)
+                        .accessibilityIdentifier("timeline.composer.input")
+                        .accessibilityLabel("记录输入框")
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(.tertiarySystemGroupedBackground))
+                )
+
+                occurrencePickerButton
+
+                composerActionRow
+
+                if let errorMessage = viewModel.saveErrorMessage {
+                    errorBanner(message: errorMessage)
+                }
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+    }
+
+    @ViewBuilder
+    private var composerModeSwitch: some View {
+        let captureButton = modeSwitchButton(
+            title: "随手记",
+            systemImage: "square.and.pencil",
+            isSelected: !isAskModeActive,
+            identifier: "timeline.composer.mode.capture"
+        ) {
+            isComposerFocused = false
+            isAskModeActive = false
+        }
+        let askButton = modeSwitchButton(
+            title: "提问",
+            systemImage: "questionmark.bubble",
+            isSelected: isAskModeActive,
+            identifier: "timeline.composer.mode.ask"
+        ) {
+            isComposerFocused = false
+            isAskModeActive = true
+            spendAskViewModel?.reload()
+        }
+
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                captureButton
+                askButton
+            }
+        } else {
+            HStack(spacing: 8) {
+                captureButton
+                askButton
+            }
+        }
+    }
+
+    private func modeSwitchButton(
+        title: String,
+        systemImage: String,
+        isSelected: Bool,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(isSelected ? Color.white : Color.indigo)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isSelected ? Color.indigo : Color.indigo.opacity(0.10))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func askComposerContent(_ askViewModel: SpendAskViewModel) -> some View {
+        @Bindable var bindableAsk = askViewModel
+        return VStack(alignment: .leading, spacing: 12) {
             ZStack(alignment: .topLeading) {
-                if viewModel.draftText.isEmpty {
-                    Text("记下此刻发生的事…")
+                if bindableAsk.questionDraft.isEmpty {
+                    Text("问消费，例如：本周花了多少")
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
@@ -478,33 +603,44 @@ struct TimelineScreen: View {
                         .accessibilityHidden(true)
                 }
 
-                TextEditor(text: $viewModel.draftText)
+                TextEditor(text: $bindableAsk.questionDraft)
                     .font(.body)
-                    .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? 110 : 88)
+                    .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? 96 : 68)
                     .scrollContentBackground(.hidden)
                     .padding(4)
                     .focused($isComposerFocused)
-                    .accessibilityIdentifier("timeline.composer.input")
-                    .accessibilityLabel("记录输入框")
+                    .accessibilityIdentifier("timeline.ask.input")
+                    .accessibilityLabel("消费提问输入框")
             }
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(Color(.tertiarySystemGroupedBackground))
             )
 
-            occurrencePickerButton
-
-            composerActionRow
-
-            if let errorMessage = viewModel.saveErrorMessage {
-                errorBanner(message: errorMessage)
+            AdaptiveRow(horizontalSpacing: 12, verticalSpacing: 10) {
+                Label("只按本机口径统计，不新增消费记录", systemImage: "checkmark.shield")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } trailing: {
+                Button {
+                    isComposerFocused = false
+                    Task {
+                        _ = await askViewModel.submitQuestion()
+                    }
+                } label: {
+                    Text(askViewModel.isProcessing ? "查询中…" : "提问")
+                        .font(.headline)
+                        .frame(minWidth: 84, minHeight: 44)
+                        .padding(.horizontal, 12)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.indigo)
+                .disabled(!askViewModel.canSubmitQuestion)
+                .accessibilityIdentifier("timeline.ask.submitButton")
+                .accessibilityLabel("提问")
             }
         }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
     }
 
     private var occurrencePickerButton: some View {
@@ -540,26 +676,65 @@ struct TimelineScreen: View {
     }
 
     private var composerActionRow: some View {
-        AdaptiveRow(horizontalSpacing: 12, verticalSpacing: 10) {
-            Label("离线也会立刻存到本机", systemImage: "internaldrive")
+        AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 10) {
+            Label(spendAskViewModel == nil ? "离线也会立刻存到本机" : "离线存本机", systemImage: "internaldrive")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: true)
         } trailing: {
-            Button {
-                handleSubmit()
-            } label: {
-                Text("保存")
-                    .font(.headline)
-                    .frame(minWidth: 84, minHeight: 44)
-                    .padding(.horizontal, 12)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    if spendAskViewModel != nil {
+                        askEntryButton
+                    }
+                    captureSaveButton
+                }
+            } else {
+                HStack(spacing: 8) {
+                    if spendAskViewModel != nil {
+                        askEntryButton
+                    }
+                    captureSaveButton
+                }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.indigo)
-            .disabled(!viewModel.canSubmit)
-            .accessibilityIdentifier("timeline.composer.saveButton")
-            .accessibilityLabel("保存")
-            .accessibilityHint(viewModel.canSubmit ? "立即保存到本机" : "输入内容后可保存")
         }
+    }
+
+    private var askEntryButton: some View {
+        Button {
+            isComposerFocused = false
+            isAskModeActive = true
+            spendAskViewModel?.reload()
+        } label: {
+            Label("提问", systemImage: "questionmark.bubble")
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: true, vertical: true)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 10)
+        }
+        .buttonStyle(.bordered)
+        .tint(.indigo)
+        .accessibilityIdentifier("timeline.composer.mode.ask")
+        .accessibilityLabel("提问")
+        .accessibilityHint("切换到消费提问模式，不新增消费记录")
+    }
+
+    private var captureSaveButton: some View {
+        Button {
+            handleSubmit()
+        } label: {
+            Text("保存")
+                .font(.headline)
+                .frame(minWidth: 72, minHeight: 44)
+                .padding(.horizontal, 10)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.indigo)
+        .disabled(!viewModel.canSubmit)
+        .accessibilityIdentifier("timeline.composer.saveButton")
+        .accessibilityLabel("保存")
+        .accessibilityHint(viewModel.canSubmit ? "立即保存到本机" : "输入内容后可保存")
     }
 
     private var calendarToggleTitle: String {

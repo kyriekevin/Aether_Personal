@@ -32,6 +32,7 @@ public final class SpacesViewModel {
     private var store: (any PersonalStore)?
     private let storeFactory: (@Sendable () throws -> any PersonalStore)?
     private let clock: any TimelineClock
+    public var onDidMutateSources: (@MainActor () -> Void)?
 
     public init(store: any PersonalStore, clock: any TimelineClock = SystemTimelineClock()) {
         self.store = store
@@ -170,6 +171,7 @@ public final class SpacesViewModel {
                 _ = loadSources()
                 openSource(id: sourceId)
                 performSearch()
+                onDidMutateSources?()
             case .rejectedOlderVersion(_, let existingObservedAt):
                 importErrorMessage = "已拒绝旧版文件：当前内容采集时间更新（\(formatObserved(existingObservedAt))），已保留当前内容"
                 _ = loadSources()
@@ -231,6 +233,7 @@ public final class SpacesViewModel {
             navigationTarget = nil
         }
         performSearch()
+        onDidMutateSources?()
     }
 
     public func performSearch() {
