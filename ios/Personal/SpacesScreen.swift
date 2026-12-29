@@ -11,6 +11,7 @@ struct SpacesScreen: View {
     let timelineViewModel: TimelineViewModel?
     let noteParseViewModel: NoteParseViewModel?
     let stageReviewViewModel: StageReviewViewModel?
+    let pairedExchangeViewModel: PairedExchangeViewModel?
     @State private var isPickerPresented = false
     @State private var revokeCandidate: ImportedSpaceSource?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -23,7 +24,8 @@ struct SpacesScreen: View {
         devicesViewModel: DevicesViewModel? = nil,
         timelineViewModel: TimelineViewModel? = nil,
         noteParseViewModel: NoteParseViewModel? = nil,
-        stageReviewViewModel: StageReviewViewModel? = nil
+        stageReviewViewModel: StageReviewViewModel? = nil,
+        pairedExchangeViewModel: PairedExchangeViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.matterViewModel = matterViewModel
@@ -33,6 +35,7 @@ struct SpacesScreen: View {
         self.timelineViewModel = timelineViewModel
         self.noteParseViewModel = noteParseViewModel
         self.stageReviewViewModel = stageReviewViewModel
+        self.pairedExchangeViewModel = pairedExchangeViewModel
     }
 
     var body: some View {
@@ -49,6 +52,9 @@ struct SpacesScreen: View {
                 }
                 if let devicesViewModel {
                     devicesEntryCard(devicesViewModel)
+                }
+                if let pairedExchangeViewModel {
+                    pairedExchangeEntryCard(pairedExchangeViewModel)
                 }
 
                 headerCard
@@ -80,6 +86,7 @@ struct SpacesScreen: View {
             _ = spendViewModel?.reload()
             _ = experimentViewModel?.reload()
             _ = devicesViewModel?.reload()
+            _ = pairedExchangeViewModel?.reload()
         }
         .navigationDestination(item: $viewModel.navigationTarget) { _ in
             SourceDetailScreen(viewModel: viewModel)
@@ -381,6 +388,69 @@ struct SpacesScreen: View {
         .accessibilityIdentifier("spaces.devices.openButton")
         .accessibilityLabel("数码设备与维修，\(badgeText)，\(summaryText)")
         .accessibilityHint("轻点查看已导入数码设备、维修跟进与陪伴天数")
+    }
+
+    private func pairedExchangeEntryCard(_ exchangeVM: PairedExchangeViewModel) -> some View {
+        let badge = exchangeVM.statusBadge
+
+        let summaryText: String
+        if !exchangeVM.isFeatureEnabled {
+            summaryText = "配对刷新已关闭 · 可继续使用下方文件手动导入"
+        } else if let preview = exchangeVM.pendingPreview {
+            summaryText = "来自「\(preview.trustedSenderDisplayName)」· \(preview.header.categoryName) 第 \(preview.header.packageVersion) 版（\(preview.header.entryCount) 条）等待确认"
+        } else if let active = exchangeVM.activeDevice {
+            if let latest = exchangeVM.latestAppliedTransfer {
+                summaryText = "\(active.displayName) · 最近刷新 \(latest.categoryName) 第 \(latest.packageVersion) 版（\(latest.entryCount) 条）"
+            } else {
+                summaryText = "已配对 \(active.displayName) · 核对码 \(active.verificationCode)"
+            }
+        } else {
+            summaryText = "配对 Mac 后用加密单分类刷新替代手搬文件，可随时断开并清空缓存"
+        }
+
+        return NavigationLink {
+            PairedExchangeScreen(
+                viewModel: exchangeVM,
+                spacesViewModel: viewModel
+            )
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
+                    Label("配对设备刷新", systemImage: "laptopcomputer.and.iphone")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                } trailing: {
+                    Label(badge.text, systemImage: badge.systemImage)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(badge.isProminent ? Color.white : Color.indigo)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(badge.isProminent ? Color.indigo : Color.indigo.opacity(0.12))
+                        )
+                        .accessibilityIdentifier("spaces.exchange.badge")
+                }
+
+                Text(summaryText)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("spaces.exchange.summary")
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("spaces.exchange.openButton")
+        .accessibilityLabel("配对设备刷新，\(badge.text)，\(summaryText)")
+        .accessibilityHint("轻点查看已配对 Mac、单分类填写项预览与断开设置")
     }
 
     private var headerCard: some View {

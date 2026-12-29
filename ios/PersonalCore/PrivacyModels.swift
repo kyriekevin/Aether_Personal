@@ -1224,6 +1224,28 @@ public struct ExportedResearchBrief: Codable, Sendable, Equatable {
     }
 }
 
+public struct ExportedPairedExchangeDeviceMetadata: Codable, Sendable, Equatable {
+    public let peerDeviceId: String
+    public let displayName: String
+    public let state: String
+    public let pairedAtMs: Int64
+    public let revokedAtMs: Int64?
+
+    public init(
+        peerDeviceId: String,
+        displayName: String,
+        state: String,
+        pairedAtMs: Int64,
+        revokedAtMs: Int64?
+    ) {
+        self.peerDeviceId = peerDeviceId
+        self.displayName = displayName
+        self.state = state
+        self.pairedAtMs = pairedAtMs
+        self.revokedAtMs = revokedAtMs
+    }
+}
+
 public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
 
@@ -1249,6 +1271,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public let spendAskMetadata: [ExportedSpendAskMetadata]
     public let personalPreferences: [ExportedPersonalPreference]
     public let researchBriefs: [ExportedResearchBrief]
+    public let pairedExchangeDevices: [ExportedPairedExchangeDeviceMetadata]
 
     public init(
         schemaVersion: Int = PersonalArchiveExport.currentSchemaVersion,
@@ -1276,7 +1299,8 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         deviceAssets: ExportedDeviceAssetsData = ExportedDeviceAssetsData(),
         spendAskMetadata: [ExportedSpendAskMetadata] = [],
         personalPreferences: [ExportedPersonalPreference] = [],
-        researchBriefs: [ExportedResearchBrief] = []
+        researchBriefs: [ExportedResearchBrief] = [],
+        pairedExchangeDevices: [ExportedPairedExchangeDeviceMetadata] = []
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
@@ -1300,6 +1324,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         self.spendAskMetadata = spendAskMetadata
         self.personalPreferences = personalPreferences
         self.researchBriefs = researchBriefs
+        self.pairedExchangeDevices = pairedExchangeDevices
     }
 
     public var totalOwnRecordCount: Int {
@@ -1320,6 +1345,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
             + spendAskMetadata.count
             + personalPreferences.count
             + researchBriefs.count
+            + pairedExchangeDevices.count
     }
 }
 

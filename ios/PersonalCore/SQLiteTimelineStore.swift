@@ -170,6 +170,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createSpendAskTablesIfNeeded()
         try createPreferenceMemoryTablesIfNeeded()
         try createResearchBriefTablesIfNeeded()
+        try createPairedExchangeTablesIfNeeded()
         try createPrivacyMetaTablesIfNeeded()
     }
 
@@ -2323,7 +2324,7 @@ extension SQLiteTimelineStore: PersonalStore {
         applyFileProtection()
     }
 
-    private func deleteSourceRows(ids: [String]) throws {
+    func deleteSourceRows(ids: [String]) throws {
         for id in ids {
             try runStatement("DELETE FROM space_search_index WHERE source_id = ?;") { stmt in
                 sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
@@ -2408,6 +2409,11 @@ extension SQLiteTimelineStore: PersonalStore {
                 nowMs: revokeNowMs
             )
             try deleteSourceRows(ids: ids)
+            for sid in ids {
+                try runStatement("DELETE FROM paired_exchange_transfers WHERE source_id = ?;") { stmt in
+                    sqlite3_bind_text(stmt, 1, sid, -1, sqliteTransient)
+                }
+            }
             try exec("COMMIT TRANSACTION;")
         } catch {
             try? exec("ROLLBACK TRANSACTION;")
@@ -2607,7 +2613,7 @@ extension SQLiteTimelineStore: PersonalStore {
         )
     }
 
-    private static func makeSearchHaystack(entry: SpacePackageEntry) -> String {
+    static func makeSearchHaystack(entry: SpacePackageEntry) -> String {
         var parts: [String] = [entry.title, entry.status]
         for key in entry.values.keys.sorted() {
             parts.append(key)
