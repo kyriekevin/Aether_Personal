@@ -29,6 +29,7 @@ struct PersonalApp: App {
     @State private var screenshotViewModel: ScreenshotViewModel
     @State private var placesViewModel: PlacesViewModel
     @State private var privacyViewModel: PrivacyViewModel
+    @State private var preferenceMemoryViewModel: PreferenceMemoryViewModel
     @State private var todayViewModel: TodayViewModel
     #if DEBUG
     private let screenshotFixtureProvider: DebugScreenshotFixtureProvider?
@@ -59,6 +60,8 @@ struct PersonalApp: App {
         let parseTimeout: Duration = Self.resolveNoteParseTimeout(arguments: args)
         let askChannel: any SpendAskIntentChannel = Self.resolveSpendAskChannel(arguments: args)
         let askTimeout: Duration = Self.resolveSpendAskTimeout(arguments: args)
+        let memoryChannel: any PreferenceSuggestionChannel = Self.resolveMemorySuggestionChannel(arguments: args)
+        let memoryTimeout: Duration = Self.resolveMemorySuggestionTimeout(arguments: args)
         #else
         let storeURLResult = Self.resolvePrimaryStoreURL()
         let faultInjector = WriteFaultInjector()
@@ -69,6 +72,8 @@ struct PersonalApp: App {
         let parseTimeout: Duration = .seconds(NoteParseProtocol.defaultTimeoutSeconds)
         let askChannel: any SpendAskIntentChannel = UnavailableSpendAskIntentChannel()
         let askTimeout: Duration = .seconds(SpendAskProtocol.defaultTimeoutSeconds)
+        let memoryChannel: any PreferenceSuggestionChannel = UnavailablePreferenceSuggestionChannel()
+        let memoryTimeout: Duration = .seconds(PreferenceMemoryProtocol.defaultTimeoutSeconds)
         #endif
 
         let makeStore: @Sendable () throws -> SQLiteTimelineStore = {
@@ -177,6 +182,14 @@ struct PersonalApp: App {
         )
         placesVM.loadPlaces()
 
+        let preferenceMemoryVM = PreferenceMemoryViewModel(
+            storeFactory: makeStore,
+            channel: memoryChannel,
+            clock: clock,
+            timeoutDuration: memoryTimeout
+        )
+        preferenceMemoryVM.reload()
+
         let todayVM = TodayViewModel(
             storeFactory: makeStore,
             clock: clock
@@ -205,6 +218,7 @@ struct PersonalApp: App {
                     spendAskVM.resetAfterPrivacyWipe()
                     experimentVM.resetAfterPrivacyWipe()
                     devicesVM.resetAfterPrivacyWipe()
+                    preferenceMemoryVM.resetAfterPrivacyWipe()
                     _ = todayVM.reload()
                 case .ownPersonalData:
                     noteParseVM.clearAllInMemoryState()
@@ -222,6 +236,7 @@ struct PersonalApp: App {
                     screenshotVM.resetSession()
                     _ = screenshotVM.loadExtractions()
                     _ = placesVM.loadPlaces()
+                    preferenceMemoryVM.resetAfterPrivacyWipe()
                     todayVM.resetAfterPrivacyWipe()
                 case .allLocalData:
                     noteParseVM.clearAllInMemoryState()
@@ -239,6 +254,7 @@ struct PersonalApp: App {
                     screenshotVM.resetSession()
                     _ = screenshotVM.loadExtractions()
                     _ = placesVM.loadPlaces()
+                    preferenceMemoryVM.resetAfterPrivacyWipe()
                     todayVM.resetAfterPrivacyWipe()
                 }
             }
@@ -260,6 +276,7 @@ struct PersonalApp: App {
         _screenshotViewModel = State(initialValue: screenshotVM)
         _placesViewModel = State(initialValue: placesVM)
         _privacyViewModel = State(initialValue: privacyVM)
+        _preferenceMemoryViewModel = State(initialValue: preferenceMemoryVM)
         _todayViewModel = State(initialValue: todayVM)
         #if DEBUG
         self.screenshotFixtureProvider = Self.resolveScreenshotFixtureProvider(arguments: args)
@@ -297,6 +314,8 @@ struct PersonalApp: App {
                 placesViewModel.loadPlaces()
                 // Refresh live privacy ownership counts on foreground.
                 privacyViewModel.loadInventory()
+                // Refresh scoped personal preferences & local-day expiration checks on foreground.
+                preferenceMemoryViewModel.reload()
                 // Refresh Today due matters, pinned cards & 「那年今日」 on foreground.
                 todayViewModel.reload()
             }
@@ -329,6 +348,7 @@ struct PersonalApp: App {
             screenshotViewModel: screenshotViewModel,
             placesViewModel: placesViewModel,
             privacyViewModel: privacyViewModel,
+            preferenceMemoryViewModel: preferenceMemoryViewModel,
             todayViewModel: todayViewModel,
             screenshotFixtureProvider: screenshotFixtureProvider,
             privacyDebugExportDirectory: privacyDebugExportDirectory
@@ -350,6 +370,7 @@ struct PersonalApp: App {
             screenshotViewModel: screenshotViewModel,
             placesViewModel: placesViewModel,
             privacyViewModel: privacyViewModel,
+            preferenceMemoryViewModel: preferenceMemoryViewModel,
             todayViewModel: todayViewModel
         )
         #endif
@@ -434,6 +455,21 @@ struct PersonalApp: App {
             return .milliseconds(ms)
         }
         return .seconds(SpendAskProtocol.defaultTimeoutSeconds)
+    }
+
+    private static func resolveMemorySuggestionChannel(arguments: [String]) -> any PreferenceSuggestionChannel {
+        if let modeRaw = stringValue(after: "--personal-memory-mode", in: arguments),
+           let mode = DebugPreferenceSuggestionMode(rawValue: modeRaw) {
+            return DebugPreferenceSuggestionChannel(mode: mode)
+        }
+        return UnavailablePreferenceSuggestionChannel()
+    }
+
+    private static func resolveMemorySuggestionTimeout(arguments: [String]) -> Duration {
+        if let ms = intValue(after: "--personal-memory-timeout-ms", in: arguments), ms > 0 {
+            return .milliseconds(ms)
+        }
+        return .seconds(PreferenceMemoryProtocol.defaultTimeoutSeconds)
     }
 
     private static func resolveClock(arguments: [String]) -> any TimelineClock {

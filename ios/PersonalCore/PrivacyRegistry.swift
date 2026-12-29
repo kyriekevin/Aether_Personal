@@ -249,6 +249,24 @@ public enum PrivacyDataRegistry {
             deletionScopes: [.ownPersonalData, .allLocalData],
             ownershipNote: "仅保存你提出的问题、时间窗与状态元数据；个人导出严禁包含外部金额、商户标题与凭证，撤权或清除外来来源时立即清空所有金额与明细"
         ),
+        PrivacyRegisteredModule(
+            id: "personal_preferences",
+            storageKind: .sqliteTable,
+            displayName: "个人偏好",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "经你明确确认的个人偏好、适用范围与有效期；已忘记的偏好会立即彻底移除，严禁混入个人导出"
+        ),
+        PrivacyRegisteredModule(
+            id: "preference_revisions",
+            storageKind: .sqliteTable,
+            displayName: "偏好修改记录",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "在用偏好的确认与修改记录；忘记偏好时随主记录一并清除"
+        ),
 
         // MARK: Imported external read-only source copies
         PrivacyRegisteredModule(
@@ -315,6 +333,33 @@ public enum PrivacyDataRegistry {
             exportInclusion: .excluded,
             deletionScopes: [.importedSourcesAndCaches, .ownPersonalData, .allLocalData],
             ownershipNote: "仅用于来源撤权或更新时立即令历史消费提问失效的本机依赖索引，不混入个人导出"
+        ),
+        PrivacyRegisteredModule(
+            id: "preference_scope_index",
+            storageKind: .sqliteTable,
+            displayName: "个人偏好范围索引",
+            ownership: .derivedLocalCacheAndPending,
+            exportInclusion: .excluded,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "仅加速按范围筛选已确认偏好的本机派生索引，忘记时立即清除"
+        ),
+        PrivacyRegisteredModule(
+            id: "preference_context_cache",
+            storageKind: .sqliteTable,
+            displayName: "偏好脱敏请求预览缓存",
+            ownership: .derivedLocalCacheAndPending,
+            exportInclusion: .excluded,
+            deletionScopes: [.importedSourcesAndCaches, .ownPersonalData, .allLocalData],
+            ownershipNote: "按范围组装的脱敏请求对比与本地预览缓存，修改或忘记偏好时立即清空"
+        ),
+        PrivacyRegisteredModule(
+            id: "preference_suppressions",
+            storageKind: .sqliteTable,
+            displayName: "已忘记偏好防复活指纹",
+            ownership: .derivedLocalCacheAndPending,
+            exportInclusion: .excluded,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "仅存单向哈希指纹以阻止旧随手记重新复活已忘记偏好，不含明文偏好内容，不混入个人导出"
         ),
         PrivacyRegisteredModule(
             id: "privacy_meta",

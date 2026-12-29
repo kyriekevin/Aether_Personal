@@ -38,6 +38,8 @@ struct TimelineScreen: View {
     let placesViewModel: PlacesViewModel?
     // Optional only so pre-PA-21 harnesses/tests can mount the timeline without the 我的 privacy screen.
     let privacyViewModel: PrivacyViewModel?
+    // Optional only so pre-PA-20 harnesses/tests can mount the timeline without personal preferences.
+    let preferenceMemoryViewModel: PreferenceMemoryViewModel?
     // Optional only so pre-PA-09 harnesses/tests can mount the timeline without the 今日 screen.
     let todayViewModel: TodayViewModel?
     #if DEBUG
@@ -68,6 +70,7 @@ struct TimelineScreen: View {
         screenshotViewModel: ScreenshotViewModel? = nil,
         placesViewModel: PlacesViewModel? = nil,
         privacyViewModel: PrivacyViewModel? = nil,
+        preferenceMemoryViewModel: PreferenceMemoryViewModel? = nil,
         todayViewModel: TodayViewModel? = nil,
         screenshotFixtureProvider: DebugScreenshotFixtureProvider? = nil,
         privacyDebugExportDirectory: URL? = nil
@@ -87,6 +90,7 @@ struct TimelineScreen: View {
         self.screenshotViewModel = screenshotViewModel
         self.placesViewModel = placesViewModel
         self.privacyViewModel = privacyViewModel
+        self.preferenceMemoryViewModel = preferenceMemoryViewModel
         self.todayViewModel = todayViewModel
         self.screenshotFixtureProvider = screenshotFixtureProvider
         self.privacyDebugExportDirectory = privacyDebugExportDirectory
@@ -108,6 +112,7 @@ struct TimelineScreen: View {
         screenshotViewModel: ScreenshotViewModel? = nil,
         placesViewModel: PlacesViewModel? = nil,
         privacyViewModel: PrivacyViewModel? = nil,
+        preferenceMemoryViewModel: PreferenceMemoryViewModel? = nil,
         todayViewModel: TodayViewModel? = nil
     ) {
         self.viewModel = viewModel
@@ -125,6 +130,7 @@ struct TimelineScreen: View {
         self.screenshotViewModel = screenshotViewModel
         self.placesViewModel = placesViewModel
         self.privacyViewModel = privacyViewModel
+        self.preferenceMemoryViewModel = preferenceMemoryViewModel
         self.todayViewModel = todayViewModel
     }
     #endif
@@ -224,10 +230,22 @@ struct TimelineScreen: View {
                             #if DEBUG
                             PrivacyScreen(
                                 viewModel: privacyViewModel,
+                                preferenceMemoryViewModel: preferenceMemoryViewModel,
+                                timelineViewModel: viewModel,
+                                noteParseViewModel: noteParseViewModel,
+                                matterViewModel: matterViewModel,
+                                stageReviewViewModel: stageReviewViewModel,
                                 debugExportDirectory: privacyDebugExportDirectory
                             )
                             #else
-                            PrivacyScreen(viewModel: privacyViewModel)
+                            PrivacyScreen(
+                                viewModel: privacyViewModel,
+                                preferenceMemoryViewModel: preferenceMemoryViewModel,
+                                timelineViewModel: viewModel,
+                                noteParseViewModel: noteParseViewModel,
+                                matterViewModel: matterViewModel,
+                                stageReviewViewModel: stageReviewViewModel
+                            )
                             #endif
                         } label: {
                             Label("我的", systemImage: "person.crop.circle")

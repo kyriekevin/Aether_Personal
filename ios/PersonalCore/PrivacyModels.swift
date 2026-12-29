@@ -1014,6 +1014,88 @@ public struct ExportedSpendAskMetadata: Codable, Sendable, Equatable {
     }
 }
 
+/// Strictly exports currently approved personal preferences and their revisions.
+/// Forgotten preferences are deleted from disk and NEVER appear in personal archive exports.
+public struct ExportedPreferenceRevision: Codable, Sendable, Equatable {
+    public let id: String
+    public let revisionNumber: Int
+    public let kind: String
+    public let previousValue: String?
+    public let newValue: String?
+    public let previousScope: String?
+    public let newScope: String?
+    public let previousExpiresOnDay: String?
+    public let newExpiresOnDay: String?
+    public let note: String
+    public let createdAtMs: Int64
+
+    public init(
+        id: String,
+        revisionNumber: Int,
+        kind: String,
+        previousValue: String?,
+        newValue: String?,
+        previousScope: String?,
+        newScope: String?,
+        previousExpiresOnDay: String?,
+        newExpiresOnDay: String?,
+        note: String,
+        createdAtMs: Int64
+    ) {
+        self.id = id
+        self.revisionNumber = revisionNumber
+        self.kind = kind
+        self.previousValue = previousValue
+        self.newValue = newValue
+        self.previousScope = previousScope
+        self.newScope = newScope
+        self.previousExpiresOnDay = previousExpiresOnDay
+        self.newExpiresOnDay = newExpiresOnDay
+        self.note = note
+        self.createdAtMs = createdAtMs
+    }
+}
+
+public struct ExportedPersonalPreference: Codable, Sendable, Equatable {
+    public let id: String
+    public let valueText: String
+    public let scope: String
+    public let sourceOrigin: String
+    public let sourceEntryId: String?
+    public let sourceQuote: String?
+    public let expiresOnDay: String?
+    public let revision: Int
+    public let createdAtMs: Int64
+    public let updatedAtMs: Int64
+    public let revisions: [ExportedPreferenceRevision]
+
+    public init(
+        id: String,
+        valueText: String,
+        scope: String,
+        sourceOrigin: String,
+        sourceEntryId: String?,
+        sourceQuote: String?,
+        expiresOnDay: String?,
+        revision: Int,
+        createdAtMs: Int64,
+        updatedAtMs: Int64,
+        revisions: [ExportedPreferenceRevision]
+    ) {
+        self.id = id
+        self.valueText = valueText
+        self.scope = scope
+        self.sourceOrigin = sourceOrigin
+        self.sourceEntryId = sourceEntryId
+        self.sourceQuote = sourceQuote
+        self.expiresOnDay = expiresOnDay
+        self.revision = revision
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+        self.revisions = revisions
+    }
+}
+
 public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
 
@@ -1037,6 +1119,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public let experimentPreferences: ExportedExperimentPreferences
     public let deviceAssets: ExportedDeviceAssetsData
     public let spendAskMetadata: [ExportedSpendAskMetadata]
+    public let personalPreferences: [ExportedPersonalPreference]
 
     public init(
         schemaVersion: Int = PersonalArchiveExport.currentSchemaVersion,
@@ -1062,7 +1145,8 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         todayPreferences: ExportedTodayPreferences = ExportedTodayPreferences(),
         experimentPreferences: ExportedExperimentPreferences = ExportedExperimentPreferences(),
         deviceAssets: ExportedDeviceAssetsData = ExportedDeviceAssetsData(),
-        spendAskMetadata: [ExportedSpendAskMetadata] = []
+        spendAskMetadata: [ExportedSpendAskMetadata] = [],
+        personalPreferences: [ExportedPersonalPreference] = []
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
@@ -1084,6 +1168,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         self.experimentPreferences = experimentPreferences
         self.deviceAssets = deviceAssets
         self.spendAskMetadata = spendAskMetadata
+        self.personalPreferences = personalPreferences
     }
 
     public var totalOwnRecordCount: Int {
@@ -1102,6 +1187,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
             + experimentPreferences.recordCount
             + deviceAssets.recordCount
             + spendAskMetadata.count
+            + personalPreferences.count
     }
 }
 

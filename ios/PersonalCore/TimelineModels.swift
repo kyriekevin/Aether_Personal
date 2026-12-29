@@ -493,6 +493,10 @@ public enum TimelineStoreError: Error, Sendable, Equatable {
     case invalidDeviceAsset(String)
     case invalidSpendAsk(String)
     case spendAskSourceRevoked
+    case preferenceNotFound
+    case stalePreferenceRevision
+    case stalePreferenceMemoryEpoch
+    case invalidPreference(String)
 }
 
 public protocol TimelineClock: Sendable {
