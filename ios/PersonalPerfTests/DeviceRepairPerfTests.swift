@@ -227,7 +227,10 @@ final class DeviceRepairPerfTests: XCTestCase {
                         let screen = DevicesScreen(viewModel: vm)
                         let hostingVC = UIHostingController(rootView: NavigationStack { screen })
                         window.rootViewController = hostingVC
-                        let matched = screen.performLookupAndRender(query: targetQuery, filter: .all)
+                        _ = vm.reload()
+                        vm.selectedFilter = .all
+                        vm.searchQuery = targetQuery
+                        let matched = vm.visibleDevices
                         hostingVC.view.setNeedsLayout()
                         window.layoutIfNeeded()
                         CATransaction.flush()

@@ -333,7 +333,7 @@ struct SpacesScreen: View {
         let summaryText = snap.hasDeviceSpaceImported
             ? "在用 \(snap.activeDeviceCount) 台 · 跟进维修 \(repairCount) 项 · 已停用 \(snap.retiredDeviceCount) 台"
             : (snap.detachedRepairs.isEmpty
-               ? "导入数码只读空间后按唯一设备 ID 跟进维修与陪伴天数"
+               ? "导入数码只读空间后为单台设备跟进维修进度与陪伴天数"
                : "原设备来源已撤销 · 保留本人独立维修事项 \(snap.detachedRepairs.count) 项")
 
         return NavigationLink {

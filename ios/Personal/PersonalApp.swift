@@ -182,7 +182,7 @@ struct PersonalApp: App {
                     photoReviewVM.resetAfterPrivacyWipe()
                     _ = spendVM.reload()
                     experimentVM.resetAfterPrivacyWipe()
-                    _ = devicesVM.reload()
+                    devicesVM.resetAfterPrivacyWipe()
                     _ = todayVM.reload()
                 case .ownPersonalData:
                     noteParseVM.clearAllInMemoryState()

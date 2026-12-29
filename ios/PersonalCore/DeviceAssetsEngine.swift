@@ -1,7 +1,7 @@
 import Foundation
 
 public enum DeviceAssetsEngine {
-    public static let relevantCategoryKeys: Set<String> = ["device", "asset", "hardware"]
+    public static let relevantCategoryKeys: Set<String> = ["device"]
 
     public static func isDeviceSource(_ source: ImportedSpaceSource) -> Bool {
         source.categories.contains { relevantCategoryKeys.contains($0.categoryKey.lowercased()) }
@@ -9,13 +9,19 @@ public enum DeviceAssetsEngine {
 
     /// Computes half-open local calendar day count `[startDay, endDay)`.
     /// Pure calendar day arithmetic — never fabricates hours, minutes, or timestamps.
+    /// Future `retiredDay > today` is clamped to `today` so unelapsed future days are never counted.
     public static func companionDays(
         startDay: EventCalendarDay?,
         retiredDay: EventCalendarDay?,
         today: EventCalendarDay
     ) -> Int? {
         guard let startDay else { return nil }
-        let endDay = retiredDay ?? today
+        let endDay: EventCalendarDay
+        if let retiredDay, retiredDay <= today {
+            endDay = retiredDay
+        } else {
+            endDay = today
+        }
         return max(0, startDay.days(until: endDay))
     }
 
@@ -43,17 +49,36 @@ public enum DeviceAssetsEngine {
             datesByIdentity[row.identity] = row
         }
 
+        let entryIdentities = Set(entries.map(\.identity))
+
         // Bind repairs strictly by unique `(sourceId, sourceEntryId)` identity — NEVER by title or model.
+        // Any `.bound` binding whose target device entry is absent from `entries` is defensively surfaced
+        // in `detachedRepairs` with zero leaked derived title so a repair can never silently vanish.
         var boundRepairsByIdentity: [DeviceSourceIdentity: [DeviceRepairRecord]] = [:]
         var detachedRepairs: [DeviceRepairRecord] = []
 
         for binding in bindings {
             guard let matter = mattersById[binding.matterId] else { continue }
-            let record = DeviceRepairRecord(binding: binding, matter: matter)
             if let identity = binding.boundIdentity {
-                boundRepairsByIdentity[identity, default: []].append(record)
+                if entryIdentities.contains(identity) {
+                    boundRepairsByIdentity[identity, default: []].append(
+                        DeviceRepairRecord(binding: binding, matter: matter)
+                    )
+                } else {
+                    let sanitized = DeviceRepairBinding(
+                        matterId: binding.matterId,
+                        sourceId: nil,
+                        sourceEntryId: nil,
+                        derivedDeviceTitle: nil,
+                        state: .sourceRevoked,
+                        revision: binding.revision,
+                        createdAt: binding.createdAt,
+                        updatedAt: binding.updatedAt
+                    )
+                    detachedRepairs.append(DeviceRepairRecord(binding: sanitized, matter: matter))
+                }
             } else {
-                detachedRepairs.append(record)
+                detachedRepairs.append(DeviceRepairRecord(binding: binding, matter: matter))
             }
         }
 
@@ -81,6 +106,8 @@ public enum DeviceAssetsEngine {
                 hasManualDates = false
             }
 
+            let hasElapsedRetiredDay = retiredDay.map { $0 <= today } ?? false
+            let isRetired = hasElapsedRetiredDay || entry.isSourceMarkedRetired
             let days = companionDays(startDay: startDay, retiredDay: retiredDay, today: today)
             let matched = (boundRepairsByIdentity[entry.identity] ?? []).sorted(by: repairOrdering)
 
@@ -89,6 +116,7 @@ public enum DeviceAssetsEngine {
                 startDay: startDay,
                 retiredDay: retiredDay,
                 hasManualDates: hasManualDates,
+                isRetired: isRetired,
                 companionDays: days,
                 repairs: matched
             ))

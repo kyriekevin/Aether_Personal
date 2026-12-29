@@ -129,6 +129,9 @@ public struct DeviceSourceEntryRecord: Identifiable, Sendable, Equatable {
     public var title: String { entry.title }
     /// Read-only source lifecycle status (e.g. "在用", "闲置", "退役"). Never mutated by Personal.
     public var sourceStatus: String { entry.status }
+    public var isSourceMarkedRetired: Bool {
+        sourceStatus.trimmingCharacters(in: .whitespacesAndNewlines) == "退役"
+    }
     public var observedAt: String { entry.provenance.observedAt }
 
     public var modelText: String? {
@@ -163,11 +166,9 @@ public struct DeviceSourceEntryRecord: Identifiable, Sendable, Equatable {
 
     private static func dayValue(for keys: [String], in values: [String: PackageValue]) -> EventCalendarDay? {
         for key in keys {
-            if case .string(let raw) = values[key] {
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.count == 10, let day = EventCalendarDay(isoString: trimmed) {
-                    return day
-                }
+            if case .string(let raw) = values[key],
+               let day = EventCalendarDay(strictISOString: raw) {
+                return day
             }
         }
         return nil
@@ -199,7 +200,9 @@ public struct DeviceAssetItem: Identifiable, Sendable, Equatable {
     public let startDay: EventCalendarDay?
     public let retiredDay: EventCalendarDay?
     public let hasManualDates: Bool
-    /// Half-open local calendar day count `[startDay, retiredDay ?? today)`.
+    /// True when the device has an elapsed `retiredDay <= evaluatedDay` OR its read-only source status is `"退役"`.
+    public let isRetired: Bool
+    /// Half-open local calendar day count `[startDay, effectiveEndDay)`.
     public let companionDays: Int?
     public let repairs: [DeviceRepairRecord]
 
@@ -208,6 +211,7 @@ public struct DeviceAssetItem: Identifiable, Sendable, Equatable {
         startDay: EventCalendarDay?,
         retiredDay: EventCalendarDay?,
         hasManualDates: Bool,
+        isRetired: Bool? = nil,
         companionDays: Int?,
         repairs: [DeviceRepairRecord]
     ) {
@@ -215,6 +219,7 @@ public struct DeviceAssetItem: Identifiable, Sendable, Equatable {
         self.startDay = startDay
         self.retiredDay = retiredDay
         self.hasManualDates = hasManualDates
+        self.isRetired = isRetired ?? (retiredDay != nil || source.isSourceMarkedRetired)
         self.companionDays = companionDays
         self.repairs = repairs
     }
@@ -222,7 +227,6 @@ public struct DeviceAssetItem: Identifiable, Sendable, Equatable {
     public var identity: DeviceSourceIdentity { source.identity }
     public var title: String { source.title }
     public var sourceStatus: String { source.sourceStatus }
-    public var isRetired: Bool { retiredDay != nil }
 
     public var activeRepairs: [DeviceRepairRecord] {
         repairs.filter(\.isActive)
@@ -242,11 +246,19 @@ public struct DeviceAssetItem: Identifiable, Sendable, Equatable {
 
     public var companionSummaryText: String {
         guard let startDay else {
-            return isRetired ? "已停用 · 未填写启用日期" : "未填写启用日期"
+            if isRetired {
+                return retiredDay == nil && source.isSourceMarkedRetired
+                    ? "来源已退役 · 未填写启用日期"
+                    : "已停用 · 未填写启用日期"
+            }
+            return "未填写启用日期"
         }
         let days = companionDays ?? 0
-        if let retiredDay {
-            return "已停用（\(retiredDay.isoString)）· 历史陪伴 \(days) 天"
+        if isRetired {
+            if let retiredDay {
+                return "已停用（\(retiredDay.isoString)）· 历史陪伴 \(days) 天"
+            }
+            return "来源已退役 · 历史陪伴 \(days) 天"
         }
         return "陪伴 \(days) 天 · 启用 \(startDay.isoString)"
     }

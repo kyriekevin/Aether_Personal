@@ -99,7 +99,7 @@ struct DeviceDetailScreen: View {
             }
             .accessibilityIdentifier("device.repair.unbind.cancel")
         } message: { _ in
-            Text("解除绑定只会断开与该设备 ID 的关联，你写下的本机维修事项与完整过程都会保留。")
+            Text("解除绑定只会断开与这台设备的关联，你写下的本机维修事项与完整过程都会保留。")
         }
     }
 
@@ -206,12 +206,12 @@ struct DeviceDetailScreen: View {
 
             detailRow(
                 title: "停用日期",
-                value: device.retiredDay?.isoString ?? "在用中（未停用）",
+                value: retiredDayDisplayText(for: device),
                 identifier: "device.detail.retiredDay",
-                monospaced: true
+                monospaced: device.retiredDay != nil
             )
 
-            Text("按当地日左闭右开计算，不构造时刻；停用后不再计入在用设备，历史天数与维修记录仍完整保留。")
+            Text("按当地日期整天计算（不含停用当天）；停用后不再计入在用设备，历史天数与维修记录仍完整保留。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -273,7 +273,7 @@ struct DeviceDetailScreen: View {
             }
 
             if device.repairs.isEmpty {
-                Text("这台设备目前没有维修跟进记录。发起维修只绑定当前唯一设备 ID，不会挂到同名设备。")
+                Text("这台设备目前没有维修跟进记录。发起维修仅关联所选这一台设备，不会挂到同名设备。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -375,7 +375,7 @@ struct DeviceDetailScreen: View {
                 Button(role: .destructive) {
                     unbindCandidate = record
                 } label: {
-                    Label("解除绑定", systemImage: "link.badge.minus")
+                    Label("解除绑定", systemImage: "minus.circle")
                         .font(.subheadline.weight(.medium))
                         .padding(.horizontal, 12)
                         .frame(minHeight: 44)
@@ -389,6 +389,16 @@ struct DeviceDetailScreen: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("device.repair.row.\(index)")
+    }
+
+    private func retiredDayDisplayText(for device: DeviceAssetItem) -> String {
+        if let retiredDay = device.retiredDay {
+            return retiredDay.isoString
+        }
+        if device.source.isSourceMarkedRetired {
+            return "来源已退役（可补填停用日期）"
+        }
+        return "在用中（未停用）"
     }
 
     private func companionHeadline(for device: DeviceAssetItem) -> String {

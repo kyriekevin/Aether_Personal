@@ -63,6 +63,33 @@ public struct EventCalendarDay: Hashable, Sendable, Comparable, CustomStringConv
         self.day = day
     }
 
+    /// Strictly parses `YYYY-MM-DD` (exact 4-2-2 digits) and verifies the date actually exists on the
+    /// Gregorian calendar (rejecting impossible dates such as `2026-02-31` or `2025-02-29`).
+    public init?(strictISOString: String) {
+        let trimmed = strictISOString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: "-", omittingEmptySubsequences: false)
+        guard trimmed.count == 10,
+              parts.count == 3,
+              parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              parts.allSatisfy({ $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }),
+              let candidate = EventCalendarDay(isoString: trimmed),
+              candidate.isValidCalendarDate else {
+            return nil
+        }
+        self = candidate
+    }
+
+    /// Returns `true` iff `(year, month, day)` is a real Gregorian calendar day (GMT round-trip check).
+    public var isValidCalendarDate: Bool {
+        guard (1...9999).contains(year),
+              (1...12).contains(month),
+              (1...31).contains(day),
+              let gmt = gmtCalendarDate else {
+            return false
+        }
+        return EventCalendarDay(date: gmt, timeZone: .gmt) == self
+    }
+
     public var isoString: String {
         String(format: "%04d-%02d-%02d", year, month, day)
     }
@@ -483,6 +510,13 @@ public final class WriteFaultInjector: @unchecked Sendable {
 
     public init(remainingFailures: Int = 0) {
         self.remainingFailures = max(0, remainingFailures)
+    }
+
+    public func armNextFailure(count: Int = 1) {
+        guard count > 0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        remainingFailures += count
     }
 
     public func consumeFailureIfArmed() -> Bool {

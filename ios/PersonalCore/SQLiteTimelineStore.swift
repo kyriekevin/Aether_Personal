@@ -497,6 +497,23 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
 
         lock.lock()
         defer { lock.unlock() }
+        return try withTransaction {
+            try saveCaptureLocked(rawText: rawText, requestId: requestId, occurrence: occurrence, consumeFault: true)
+        }
+    }
+
+    func saveCaptureLocked(
+        rawText: String,
+        requestId: String,
+        occurrence: EventOccurrence,
+        consumeFault: Bool = true
+    ) throws -> SaveReceipt {
+        guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TimelineStoreError.emptyInput
+        }
+        if let existing = try queryExistingReceipt(requestId: requestId) {
+            return existing
+        }
 
         let now = clock.now()
         let tz = clock.currentTimeZone()
@@ -507,90 +524,83 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         let versionId = UUID()
         let receiptId = UUID()
         let summary = Self.makeSummary(from: rawText)
+        let nextSeq = try queryNextSequence()
 
-        return try withTransaction {
-            if let existing = try queryExistingReceipt(requestId: requestId) {
-                return existing
+        try runStatement(
+            """
+            INSERT INTO captures (id, request_id, raw_text, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?);
+            """,
+            bind: { stmt in
+                sqlite3_bind_text(stmt, 1, captureId.uuidString, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, requestId, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 3, rawText, -1, sqliteTransient)
+                bindOptionalInt64(stmt, 4, values.occurredAtMs)
+                sqlite3_bind_text(stmt, 5, values.timeZone.identifier, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 6, Int64(values.timeZone.utcOffsetSeconds))
+                sqlite3_bind_int64(stmt, 7, receivedAtMs)
             }
+        )
 
-            let nextSeq = try queryNextSequence()
-
-            try runStatement(
-                """
-                INSERT INTO captures (id, request_id, raw_text, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms)
-                VALUES (?, ?, ?, ?, ?, ?, ?);
-                """,
-                bind: { stmt in
-                    sqlite3_bind_text(stmt, 1, captureId.uuidString, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 2, requestId, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 3, rawText, -1, sqliteTransient)
-                    bindOptionalInt64(stmt, 4, values.occurredAtMs)
-                    sqlite3_bind_text(stmt, 5, values.timeZone.identifier, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 6, Int64(values.timeZone.utcOffsetSeconds))
-                    sqlite3_bind_int64(stmt, 7, receivedAtMs)
-                }
-            )
-
-            try runStatement(
-                """
-                INSERT INTO events (id, capture_id, summary, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms, seq, current_version)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1);
-                """,
-                bind: { stmt in
-                    sqlite3_bind_text(stmt, 1, eventId.uuidString, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 2, captureId.uuidString, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 3, summary, -1, sqliteTransient)
-                    bindOptionalInt64(stmt, 4, values.occurredAtMs)
-                    sqlite3_bind_text(stmt, 5, values.timeZone.identifier, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 6, Int64(values.timeZone.utcOffsetSeconds))
-                    sqlite3_bind_int64(stmt, 7, receivedAtMs)
-                    sqlite3_bind_int64(stmt, 8, nextSeq)
-                }
-            )
-
-            try insertVersionRow(
-                versionId: versionId.uuidString,
-                eventId: eventId.uuidString,
-                versionNumber: 1,
-                values: values,
-                createdAtMs: receivedAtMs
-            )
-
-            try runStatement(
-                """
-                INSERT INTO receipts (id, capture_id, event_id, request_id, status, saved_at_ms)
-                VALUES (?, ?, ?, ?, ?, ?);
-                """,
-                bind: { stmt in
-                    sqlite3_bind_text(stmt, 1, receiptId.uuidString, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 2, captureId.uuidString, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 3, eventId.uuidString, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 4, requestId, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 5, ReceiptStatus.savedLocally.rawValue, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 6, receivedAtMs)
-                }
-            )
-
-            if faultInjector.consumeFailureIfArmed() {
-                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+        try runStatement(
+            """
+            INSERT INTO events (id, capture_id, summary, occurred_at_ms, original_tz_id, original_utc_offset_s, received_at_ms, seq, current_version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1);
+            """,
+            bind: { stmt in
+                sqlite3_bind_text(stmt, 1, eventId.uuidString, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, captureId.uuidString, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 3, summary, -1, sqliteTransient)
+                bindOptionalInt64(stmt, 4, values.occurredAtMs)
+                sqlite3_bind_text(stmt, 5, values.timeZone.identifier, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 6, Int64(values.timeZone.utcOffsetSeconds))
+                sqlite3_bind_int64(stmt, 7, receivedAtMs)
+                sqlite3_bind_int64(stmt, 8, nextSeq)
             }
+        )
 
-            let entry = TimelineEntry(
-                id: eventId,
-                captureId: captureId,
-                requestId: requestId,
-                rawText: rawText,
-                summary: summary,
-                occurrence: occurrence,
-                originalOccurrence: occurrence,
-                originalTimeZone: values.timeZone,
-                receivedAt: Self.fromEpochMs(receivedAtMs),
-                receiptStatus: .savedLocally,
-                currentVersionNumber: 1,
-                highestVersionNumber: 1
-            )
-            return SaveReceipt(receiptId: receiptId, entry: entry, wasDeduplicated: false)
+        try insertVersionRow(
+            versionId: versionId.uuidString,
+            eventId: eventId.uuidString,
+            versionNumber: 1,
+            values: values,
+            createdAtMs: receivedAtMs
+        )
+
+        try runStatement(
+            """
+            INSERT INTO receipts (id, capture_id, event_id, request_id, status, saved_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?);
+            """,
+            bind: { stmt in
+                sqlite3_bind_text(stmt, 1, receiptId.uuidString, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, captureId.uuidString, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 3, eventId.uuidString, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 4, requestId, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 5, ReceiptStatus.savedLocally.rawValue, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 6, receivedAtMs)
+            }
+        )
+
+        if consumeFault, faultInjector.consumeFailureIfArmed() {
+            throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
         }
+
+        let entry = TimelineEntry(
+            id: eventId,
+            captureId: captureId,
+            requestId: requestId,
+            rawText: rawText,
+            summary: summary,
+            occurrence: occurrence,
+            originalOccurrence: occurrence,
+            originalTimeZone: values.timeZone,
+            receivedAt: Self.fromEpochMs(receivedAtMs),
+            receiptStatus: .savedLocally,
+            currentVersionNumber: 1,
+            highestVersionNumber: 1
+        )
+        return SaveReceipt(receiptId: receiptId, entry: entry, wasDeduplicated: false)
     }
 
     public func correctEntryDate(id: UUID, occurrence: EventOccurrence) throws -> TimelineEntry {
@@ -672,6 +682,19 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     }
 
     public func addLocalResults(entryId: UUID, drafts: [LocalResultDraft], requestId: String) throws -> LocalResultsAddReceipt {
+        lock.lock()
+        defer { lock.unlock() }
+        return try withTransaction {
+            try addLocalResultsLocked(entryId: entryId, drafts: drafts, requestId: requestId, consumeFault: true)
+        }
+    }
+
+    func addLocalResultsLocked(
+        entryId: UUID,
+        drafts: [LocalResultDraft],
+        requestId: String,
+        consumeFault: Bool = true
+    ) throws -> LocalResultsAddReceipt {
         guard !drafts.isEmpty else {
             throw TimelineStoreError.emptyLocalResultBatch
         }
@@ -685,68 +708,64 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             normalizedKinds.append(normalized)
         }
 
-        lock.lock()
-        defer { lock.unlock() }
-        return try withTransaction {
-            if let existing = try localResultsByAddRequestLocked(requestId: requestId) {
-                return LocalResultsAddReceipt(results: existing, wasDeduplicated: true)
-            }
-            guard let entry = try currentEntryLocked(id: entryId) else {
-                throw TimelineStoreError.entryNotFound
-            }
-            let now = clock.now()
-            let nowMs = Self.toEpochMs(now)
-            var nextSeq = try queryNextLocalResultSequenceLocked()
-            var created: [LocalResult] = []
-            created.reserveCapacity(normalizedKinds.count)
-            for kind in normalizedKinds {
-                let id = UUID()
-                let columns = kind.storageColumns
-                try runStatement(
-                    """
-                    INSERT INTO local_results
-                        (id, entry_id, add_request_id, source_version_number, category, value_cents, cups, promise_text, state, revision, seq, created_at_ms, updated_at_ms)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    bind: { stmt in
-                        sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
-                        sqlite3_bind_text(stmt, 2, entryId.uuidString, -1, sqliteTransient)
-                        sqlite3_bind_text(stmt, 3, requestId, -1, sqliteTransient)
-                        sqlite3_bind_int64(stmt, 4, Int64(entry.currentVersionNumber))
-                        sqlite3_bind_text(stmt, 5, columns.category.rawValue, -1, sqliteTransient)
-                        self.bindOptionalInt64(stmt, 6, columns.valueCents)
-                        self.bindOptionalInt64(stmt, 7, columns.cups)
-                        if let promiseText = columns.promiseText {
-                            sqlite3_bind_text(stmt, 8, promiseText, -1, sqliteTransient)
-                        } else {
-                            sqlite3_bind_null(stmt, 8)
-                        }
-                        sqlite3_bind_text(stmt, 9, LocalResultState.suggested.rawValue, -1, sqliteTransient)
-                        sqlite3_bind_int64(stmt, 10, 1)
-                        sqlite3_bind_int64(stmt, 11, nextSeq)
-                        sqlite3_bind_int64(stmt, 12, nowMs)
-                        sqlite3_bind_int64(stmt, 13, nowMs)
-                    }
-                )
-                nextSeq += 1
-                created.append(
-                    LocalResult(
-                        id: id,
-                        entryId: entryId,
-                        sourceVersionNumber: entry.currentVersionNumber,
-                        kind: kind,
-                        state: .suggested,
-                        revision: 1,
-                        createdAt: now,
-                        updatedAt: now
-                    )
-                )
-            }
-            if faultInjector.consumeFailureIfArmed() {
-                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
-            }
-            return LocalResultsAddReceipt(results: created, wasDeduplicated: false)
+        if let existing = try localResultsByAddRequestLocked(requestId: requestId) {
+            return LocalResultsAddReceipt(results: existing, wasDeduplicated: true)
         }
+        guard let entry = try currentEntryLocked(id: entryId) else {
+            throw TimelineStoreError.entryNotFound
+        }
+        let now = clock.now()
+        let nowMs = Self.toEpochMs(now)
+        var nextSeq = try queryNextLocalResultSequenceLocked()
+        var created: [LocalResult] = []
+        created.reserveCapacity(normalizedKinds.count)
+        for kind in normalizedKinds {
+            let id = UUID()
+            let columns = kind.storageColumns
+            try runStatement(
+                """
+                INSERT INTO local_results
+                    (id, entry_id, add_request_id, source_version_number, category, value_cents, cups, promise_text, state, revision, seq, created_at_ms, updated_at_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                bind: { stmt in
+                    sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 2, entryId.uuidString, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 3, requestId, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 4, Int64(entry.currentVersionNumber))
+                    sqlite3_bind_text(stmt, 5, columns.category.rawValue, -1, sqliteTransient)
+                    self.bindOptionalInt64(stmt, 6, columns.valueCents)
+                    self.bindOptionalInt64(stmt, 7, columns.cups)
+                    if let promiseText = columns.promiseText {
+                        sqlite3_bind_text(stmt, 8, promiseText, -1, sqliteTransient)
+                    } else {
+                        sqlite3_bind_null(stmt, 8)
+                    }
+                    sqlite3_bind_text(stmt, 9, LocalResultState.suggested.rawValue, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 10, 1)
+                    sqlite3_bind_int64(stmt, 11, nextSeq)
+                    sqlite3_bind_int64(stmt, 12, nowMs)
+                    sqlite3_bind_int64(stmt, 13, nowMs)
+                }
+            )
+            nextSeq += 1
+            created.append(
+                LocalResult(
+                    id: id,
+                    entryId: entryId,
+                    sourceVersionNumber: entry.currentVersionNumber,
+                    kind: kind,
+                    state: .suggested,
+                    revision: 1,
+                    createdAt: now,
+                    updatedAt: now
+                )
+            )
+        }
+        if consumeFault, faultInjector.consumeFailureIfArmed() {
+            throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+        }
+        return LocalResultsAddReceipt(results: created, wasDeduplicated: false)
     }
 
     public func editLocalResult(_ guardToken: LocalResultGuard, kind: LocalResultKind) throws -> LocalResult {
@@ -822,6 +841,19 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     }
 
     public func confirmLocalResults(entryId: UUID, items: [LocalResultGuard], requestId: String) throws -> LocalConfirmationReceipt {
+        lock.lock()
+        defer { lock.unlock() }
+        return try withTransaction {
+            try confirmLocalResultsLocked(entryId: entryId, items: items, requestId: requestId, consumeFault: true)
+        }
+    }
+
+    func confirmLocalResultsLocked(
+        entryId: UUID,
+        items: [LocalResultGuard],
+        requestId: String,
+        consumeFault: Bool = true
+    ) throws -> LocalConfirmationReceipt {
         guard !items.isEmpty else {
             throw TimelineStoreError.emptyLocalResultBatch
         }
@@ -829,71 +861,67 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             throw TimelineStoreError.invalidLocalResult("确认项不能重复")
         }
 
-        lock.lock()
-        defer { lock.unlock() }
-        return try withTransaction {
-            if let existing = try existingReceiptByRequestLocked(requestId: requestId) {
-                return existing
+        if let existing = try existingReceiptByRequestLocked(requestId: requestId) {
+            return existing
+        }
+        guard try currentEntryLocked(id: entryId) != nil else {
+            throw TimelineStoreError.entryNotFound
+        }
+        var pending: [LocalResult] = []
+        pending.reserveCapacity(items.count)
+        for item in items {
+            guard let result = try localResultLocked(id: item.id), result.entryId == entryId else {
+                throw TimelineStoreError.localResultNotFound
             }
-            guard try currentEntryLocked(id: entryId) != nil else {
-                throw TimelineStoreError.entryNotFound
+            guard result.state == .suggested else {
+                throw TimelineStoreError.localResultNotEditable
             }
-            var pending: [LocalResult] = []
-            pending.reserveCapacity(items.count)
-            for item in items {
-                guard let result = try localResultLocked(id: item.id), result.entryId == entryId else {
-                    throw TimelineStoreError.localResultNotFound
-                }
-                guard result.state == .suggested else {
-                    throw TimelineStoreError.localResultNotEditable
-                }
-                guard result.revision == item.expectedRevision else {
-                    throw TimelineStoreError.staleLocalResultRevision
-                }
-                pending.append(result)
+            guard result.revision == item.expectedRevision else {
+                throw TimelineStoreError.staleLocalResultRevision
             }
-            let now = clock.now()
-            let nowMs = Self.toEpochMs(now)
-            let receiptId = UUID()
-            for result in pending {
-                try runStatement(
-                    "UPDATE local_results SET state = ?, revision = revision + 1, updated_at_ms = ? WHERE id = ?;"
-                ) { stmt in
-                    sqlite3_bind_text(stmt, 1, LocalResultState.confirmed.rawValue, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 2, nowMs)
-                    sqlite3_bind_text(stmt, 3, result.id.uuidString, -1, sqliteTransient)
-                }
-            }
+            pending.append(result)
+        }
+        let now = clock.now()
+        let nowMs = Self.toEpochMs(now)
+        let receiptId = UUID()
+        for result in pending {
             try runStatement(
-                "INSERT INTO local_result_receipts (id, entry_id, request_id, confirmed_at_ms) VALUES (?, ?, ?, ?);"
+                "UPDATE local_results SET state = ?, revision = revision + 1, updated_at_ms = ? WHERE id = ?;"
+            ) { stmt in
+                sqlite3_bind_text(stmt, 1, LocalResultState.confirmed.rawValue, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 2, nowMs)
+                sqlite3_bind_text(stmt, 3, result.id.uuidString, -1, sqliteTransient)
+            }
+        }
+        try runStatement(
+            "INSERT INTO local_result_receipts (id, entry_id, request_id, confirmed_at_ms) VALUES (?, ?, ?, ?);"
+        ) { stmt in
+            sqlite3_bind_text(stmt, 1, receiptId.uuidString, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 2, entryId.uuidString, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 3, requestId, -1, sqliteTransient)
+            sqlite3_bind_int64(stmt, 4, nowMs)
+        }
+        for (index, result) in pending.enumerated() {
+            try runStatement(
+                "INSERT INTO local_result_receipt_items (receipt_id, result_id, seq) VALUES (?, ?, ?);"
             ) { stmt in
                 sqlite3_bind_text(stmt, 1, receiptId.uuidString, -1, sqliteTransient)
-                sqlite3_bind_text(stmt, 2, entryId.uuidString, -1, sqliteTransient)
-                sqlite3_bind_text(stmt, 3, requestId, -1, sqliteTransient)
-                sqlite3_bind_int64(stmt, 4, nowMs)
+                sqlite3_bind_text(stmt, 2, result.id.uuidString, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 3, Int64(index))
             }
-            for (index, result) in pending.enumerated() {
-                try runStatement(
-                    "INSERT INTO local_result_receipt_items (receipt_id, result_id, seq) VALUES (?, ?, ?);"
-                ) { stmt in
-                    sqlite3_bind_text(stmt, 1, receiptId.uuidString, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 2, result.id.uuidString, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 3, Int64(index))
-                }
-            }
-            if faultInjector.consumeFailureIfArmed() {
-                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
-            }
-            let confirmed = try receiptResultsLocked(receiptId: receiptId.uuidString)
-            return LocalConfirmationReceipt(
-                id: receiptId,
-                entryId: entryId,
-                requestId: requestId,
-                confirmedAt: now,
-                confirmedResults: confirmed,
-                wasDeduplicated: false
-            )
         }
+        if consumeFault, faultInjector.consumeFailureIfArmed() {
+            throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+        }
+        let confirmed = try receiptResultsLocked(receiptId: receiptId.uuidString)
+        return LocalConfirmationReceipt(
+            id: receiptId,
+            entryId: entryId,
+            requestId: requestId,
+            confirmedAt: now,
+            confirmedResults: confirmed,
+            wasDeduplicated: false
+        )
     }
 
     public func undoLocalResult(_ guardToken: LocalResultGuard) throws -> LocalResult {
@@ -1623,7 +1651,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         return result
     }
 
-    private func queryExistingReceipt(requestId: String) throws -> SaveReceipt? {
+    func queryExistingReceipt(requestId: String) throws -> SaveReceipt? {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         let sql = """
             SELECT r.id, e.id
@@ -2186,6 +2214,9 @@ extension SQLiteTimelineStore: PersonalStore {
                         sqlite3_bind_text(stmt, 3, haystack, -1, sqliteTransient)
                     }
                 )
+            }
+            if replacedExisting {
+                try reconcileDeviceAssetsAfterSourceRefreshLocked(sourceId: package.sourceId, nowMs: nowMs)
             }
             try exec("COMMIT TRANSACTION;")
         } catch {

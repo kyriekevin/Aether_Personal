@@ -379,16 +379,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     ) { stmt in
                         sqlite3_bind_int64(stmt, 1, nowMs)
                     }
-                    try runStatement(
-                        """
-                        UPDATE device_repair_bindings
-                        SET source_id = NULL, source_entry_id = NULL, derived_device_title = NULL,
-                            state = 'source_revoked', revision = revision + 1, updated_at_ms = ?
-                        WHERE state = 'bound';
-                        """
-                    ) { stmt in
-                        sqlite3_bind_int64(stmt, 1, nowMs)
-                    }
+                    try detachAllBoundDeviceRepairBindingsLocked(nowMs: nowMs)
+                    try deleteAllDeviceLifecycleDatesLocked()
                     try runStatement("DELETE FROM space_search_index;", bind: { _ in })
                     try runStatement("DELETE FROM space_entries;", bind: { _ in })
                     try runStatement("DELETE FROM space_sources;", bind: { _ in })
@@ -698,6 +690,14 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "条",
                     actionSummary: "断开关联并清除来源标题（保留本机事项）"
                 ))
+                let deviceLifecycleDates = try tableRowCountLocked("device_lifecycle_dates")
+                items.append(PrivacyDeletionImpactItem(
+                    id: "own.device_lifecycle_dates.revoke",
+                    displayName: "关联外部设备的启用与停用日期",
+                    count: deviceLifecycleDates,
+                    unit: "条",
+                    actionSummary: "随来源一并清除"
+                ))
             }
         }
 
@@ -706,7 +706,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         switch scope {
         case .importedSourcesAndCaches:
             try appendImportedAndCacheItems(includeSpendDetach: true, includeParseCache: true, photoCacheOnlyAuto: true)
-            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记、今日页布局与那年今日偏好、明确无咖啡日与咖啡判重元数据，以及设备维修关联元数据与启用停用日期。"
+            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记、今日页布局与那年今日偏好、明确无咖啡日与咖啡判重元数据，以及已断开的设备维修关联元数据（关联外部设备的启用与停用日期将随来源一并清除）。"
         case .ownPersonalData:
             try appendOwnItems()
             preservedSummary = "将保留已导入的外来只读 Persona 空间副本与搜索索引。"

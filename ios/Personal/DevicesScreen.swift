@@ -53,19 +53,6 @@ struct DevicesScreen: View {
         }
     }
 
-    /// Single reload + lookup path used by the Release AC5 500-device benchmark and normal screen updates.
-    @MainActor
-    @discardableResult
-    func performLookupAndRender(
-        query: String = "",
-        filter: DeviceListFilter = .all
-    ) -> [DeviceAssetItem] {
-        _ = viewModel.reload()
-        viewModel.selectedFilter = filter
-        viewModel.searchQuery = query
-        return viewModel.visibleDevices
-    }
-
     private var summaryCard: some View {
         let snap = viewModel.snapshot
         return VStack(alignment: .leading, spacing: 10) {
@@ -94,7 +81,7 @@ struct DevicesScreen: View {
                 }
             }
 
-            Text("按设备唯一 ID 绑定本机维修事项，绝不改写原设备状态；已停用设备不计入在用总数，历史陪伴天数与记录完整保留。")
+            Text("仅关联所选这一台设备的本机维修事项，绝不改写原设备状态；已停用设备不计入在用总数，历史陪伴天数与记录完整保留。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -130,7 +117,7 @@ struct DevicesScreen: View {
 
     private var searchAndFilterSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField("搜索设备名、型号、序列号或唯一 ID", text: $viewModel.searchQuery)
+            TextField("搜索设备名、型号、序列号或编号", text: $viewModel.searchQuery)
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
@@ -291,7 +278,7 @@ struct DevicesScreen: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("尚未导入数码设备空间", systemImage: "laptopcomputer.slash")
                 .font(.headline)
-            Text("在「空间」页导入包含设备分类的只读空间包后，即可按唯一设备 ID 跟进维修与计算陪伴天数。")
+            Text("在「空间」页导入包含设备分类的只读空间包后，即可为单台设备跟进维修进度与陪伴天数。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -350,7 +337,10 @@ struct DevicesScreen: View {
                     isDue: record.matter.isActionable(at: viewModel.now)
                 )
             } trailing: {
-                Label(record.binding.state.displayTitle, systemImage: "link.badge.minus")
+                Label(
+                    record.binding.state.displayTitle,
+                    systemImage: record.binding.state == .sourceRevoked ? "exclamationmark.triangle" : "minus.circle"
+                )
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }

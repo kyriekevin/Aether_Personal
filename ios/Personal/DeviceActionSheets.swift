@@ -19,12 +19,12 @@ struct DeviceStartRepairSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(deviceTitle)
                             .font(.headline)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text("唯一标识：\(deviceEntryId) · 仅关联这台设备，不修改来源状态")
+                        Text("设备编号：\(deviceEntryId) · 仅关联所选这一台设备，不修改来源状态")
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -32,7 +32,7 @@ struct DeviceStartRepairSheet: View {
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(Color(.secondarySystemGroupedBackground))
                     )
 
@@ -94,7 +94,7 @@ struct DeviceStartRepairSheet: View {
                         }
                         .padding(12)
                         .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
                                 .fill(Color(.secondarySystemGroupedBackground))
                         )
                     }
@@ -111,7 +111,7 @@ struct DeviceStartRepairSheet: View {
                             .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
                                     .fill(Color(.systemOrange).opacity(0.14))
                             )
                             .accessibilityIdentifier("device.startRepair.error")
@@ -203,21 +203,24 @@ struct DeviceLifecycleDatesSheet: View {
     }
 
     private var parsedStart: EventCalendarDay? {
-        parseStrictDay(startText)
+        EventCalendarDay(strictISOString: startText)
     }
 
     private var parsedRetired: EventCalendarDay? {
-        parseStrictDay(retiredText)
+        EventCalendarDay(strictISOString: retiredText)
     }
 
     private var previewCompanionText: String {
         let trimmedStart = startText.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedRetired = retiredText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedStart.isEmpty && parsedStart == nil {
-            return "启用日期格式应为 YYYY-MM-DD"
+            return "启用日期请按 YYYY-MM-DD 填写有效日期"
         }
         if !trimmedRetired.isEmpty && parsedRetired == nil {
-            return "停用日期格式应为 YYYY-MM-DD"
+            return "停用日期请按 YYYY-MM-DD 填写有效日期"
+        }
+        if let r = parsedRetired, r > today {
+            return "停用日期不能晚于今天（\(today.isoString)）"
         }
         if let s = parsedStart, let r = parsedRetired, r < s {
             return "停用日期不能早于启用日期"
@@ -227,7 +230,7 @@ struct DeviceLifecycleDatesSheet: View {
             retiredDay: parsedRetired,
             today: today
         ) else {
-            return "填写启用日期后自动按当地日计算陪伴天数"
+            return "填写启用日期后按当地日期整天计算陪伴天数"
         }
         if let r = parsedRetired {
             return "已停用（\(r.isoString)）· 预计历史陪伴 \(days) 天"
@@ -238,7 +241,7 @@ struct DeviceLifecycleDatesSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     Text(deviceTitle)
                         .font(.headline)
                         .fixedSize(horizontal: false, vertical: true)
@@ -316,7 +319,7 @@ struct DeviceLifecycleDatesSheet: View {
                             .foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("device.dates.preview")
-                        Text("按当地日左闭右开 [启用日, 停用日或今日) 计算，不构造时刻；停用后不计入在用设备，历史天数与维修记录保留。")
+                        Text("按当地日期整天计算（不含停用当天）；停用后不再计入在用设备，历史天数与维修记录仍完整保留。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -324,7 +327,7 @@ struct DeviceLifecycleDatesSheet: View {
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(Color(.secondarySystemGroupedBackground))
                     )
 
@@ -335,7 +338,7 @@ struct DeviceLifecycleDatesSheet: View {
                             .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
                                     .fill(Color(.systemOrange).opacity(0.14))
                             )
                             .accessibilityIdentifier("device.dates.error")
@@ -367,17 +370,6 @@ struct DeviceLifecycleDatesSheet: View {
         }
     }
 
-    private func parseStrictDay(_ raw: String) -> EventCalendarDay? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count == 10, let day = EventCalendarDay(isoString: trimmed) else {
-            return nil
-        }
-        // Validate real calendar date (reject 2026-02-31 etc.)
-        guard let gmt = day.gmtCalendarDate else { return nil }
-        let roundTrip = EventCalendarDay(date: gmt, timeZone: .gmt)
-        return roundTrip == day ? day : nil
-    }
-
     private func save() {
         let trimmedStart = startText.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedRetired = retiredText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -385,7 +377,7 @@ struct DeviceLifecycleDatesSheet: View {
         let startDay: EventCalendarDay?
         if trimmedStart.isEmpty {
             startDay = nil
-        } else if let valid = parseStrictDay(trimmedStart) {
+        } else if let valid = EventCalendarDay(strictISOString: trimmedStart) {
             startDay = valid
         } else {
             validationError = "启用日期请按 YYYY-MM-DD 格式填写有效日期"
@@ -395,10 +387,15 @@ struct DeviceLifecycleDatesSheet: View {
         let retiredDay: EventCalendarDay?
         if trimmedRetired.isEmpty {
             retiredDay = nil
-        } else if let valid = parseStrictDay(trimmedRetired) {
+        } else if let valid = EventCalendarDay(strictISOString: trimmedRetired) {
             retiredDay = valid
         } else {
             validationError = "停用日期请按 YYYY-MM-DD 格式填写有效日期"
+            return
+        }
+
+        if let r = retiredDay, r > today {
+            validationError = "停用日期不能晚于今天（\(today.isoString)）"
             return
         }
 

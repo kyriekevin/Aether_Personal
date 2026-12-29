@@ -101,69 +101,86 @@ extension SQLiteTimelineStore: DeviceAssetsStore {
         guard !trimmedNote.isEmpty else {
             throw TimelineStoreError.invalidDeviceAsset("请写下本机维修说明")
         }
-
-        // Verify the exact imported device exists by `(sourceId, sourceEntryId)` BEFORE creating local capture.
-        let targetDevice: DeviceSourceEntryRecord = try lock.withLock {
-            guard let found = try fetchDeviceSourceEntryLocked(
-                sourceId: trimmedSourceId,
-                entryId: trimmedEntryId
-            ) else {
-                throw TimelineStoreError.deviceNotFound
-            }
-            return found
+        if let waitTarget = trimmedWaitingOn, !waitTarget.isEmpty, triggerAt == nil {
+            throw TimelineStoreError.invalidDeviceAsset("设置等回复时必须提供最迟约定时间")
         }
 
-        // Create owner's own local capture, confirmed promise, and PA-08 Matter using the public
-        // write path (so all PA-01/PA-05/PA-08 invariants, versions, receipts, and history stay intact).
-        // Strictly store ONLY the owner's own written `trimmedNote` in capture/promise/matter —
-        // NEVER copy the imported device title into own text so source revocation cannot leak it.
-        let captureReceipt = try saveCapture(
-            rawText: trimmedNote,
-            requestId: "\(requestId)-capture"
-        )
-        let addedResults = try addLocalResults(
-            entryId: captureReceipt.entry.id,
-            drafts: [LocalResultDraft(kind: .promise(text: trimmedNote))],
-            requestId: "\(requestId)-add-promise"
-        )
-        guard let promiseDraft = addedResults.results.first else {
-            throw TimelineStoreError.storageUnavailable("Failed to create promise draft for device repair")
-        }
-        let confirmedReceipt = try confirmLocalResults(
-            entryId: captureReceipt.entry.id,
-            items: [LocalResultGuard(promiseDraft)],
-            requestId: "\(requestId)-confirm-promise"
-        )
-        guard let confirmedPromise = confirmedReceipt.confirmedResults.first else {
-            throw TimelineStoreError.storageUnavailable("Failed to confirm promise for device repair")
-        }
+        let captureRequestId = "\(requestId)-capture"
+        let addPromiseRequestId = "\(requestId)-add-promise"
+        let confirmPromiseRequestId = "\(requestId)-confirm-promise"
 
-        let resolvedNextStep = (trimmedNextStep?.isEmpty == false) ? trimmedNextStep : trimmedNote
-        let promoted = try promotePromise(
-            localResultId: confirmedPromise.id,
-            nextStep: resolvedNextStep,
-            triggerAt: triggerAt
-        )
-
-        var finalMatter = promoted.matter
-        if let waitTarget = trimmedWaitingOn, !waitTarget.isEmpty, let deadline = triggerAt {
-            finalMatter = try setMatterWaiting(
-                MatterGuard(finalMatter),
-                waitingOn: waitTarget,
-                triggerAt: deadline,
-                nextStep: resolvedNextStep
-            )
-        }
-
-        // Bind the Matter strictly to `(sourceId, sourceEntryId)` in `device_repair_bindings`.
-        let binding: DeviceRepairBinding = try lock.withLock {
+        // Execute the ENTIRE repair creation & device binding inside ONE locked `BEGIN IMMEDIATE`
+        // transaction so any error (fault injection, concurrent revoke, invalid waiting deadline)
+        // rolls back completely with ZERO orphaned capture/promise/matter/binding rows.
+        return try lock.withLock {
             try withTransaction {
-                // Re-verify the exact source entry is still present at binding commit time.
+                // Idempotent `requestId` replay: if this request already created a repair,
+                // cleanly return the existing receipt without duplicating rows or violating PK.
+                if let existingCapture = try queryExistingReceipt(requestId: captureRequestId),
+                   let existingPromise = try localResultsByAddRequestLocked(requestId: addPromiseRequestId)?.first,
+                   let existingMatter = try matterBySourceLocalResultLocked(localResultId: existingPromise.id),
+                   let existingBinding = try deviceRepairBindingLocked(matterId: existingMatter.id) {
+                    return DeviceRepairFollowUpReceipt(
+                        binding: existingBinding,
+                        matter: existingMatter,
+                        entry: existingCapture.entry,
+                        localResult: existingPromise
+                    )
+                }
+
+                // Verify the exact imported device exists by `(sourceId, sourceEntryId)` inside the transaction.
                 guard let currentDevice = try fetchDeviceSourceEntryLocked(
                     sourceId: trimmedSourceId,
                     entryId: trimmedEntryId
                 ) else {
                     throw TimelineStoreError.deviceNotFound
+                }
+
+                // Strictly store ONLY the owner's own written `trimmedNote` in capture/promise/matter —
+                // NEVER copy the imported device title into own text so source revocation cannot leak it.
+                let now = clock.now()
+                let captureReceipt = try saveCaptureLocked(
+                    rawText: trimmedNote,
+                    requestId: captureRequestId,
+                    occurrence: .instant(now),
+                    consumeFault: false
+                )
+                let addedResults = try addLocalResultsLocked(
+                    entryId: captureReceipt.entry.id,
+                    drafts: [LocalResultDraft(kind: .promise(text: trimmedNote))],
+                    requestId: addPromiseRequestId,
+                    consumeFault: false
+                )
+                guard let promiseDraft = addedResults.results.first else {
+                    throw TimelineStoreError.storageUnavailable("Failed to create promise draft for device repair")
+                }
+                let confirmedReceipt = try confirmLocalResultsLocked(
+                    entryId: captureReceipt.entry.id,
+                    items: [LocalResultGuard(promiseDraft)],
+                    requestId: confirmPromiseRequestId,
+                    consumeFault: false
+                )
+                guard let confirmedPromise = confirmedReceipt.confirmedResults.first else {
+                    throw TimelineStoreError.storageUnavailable("Failed to confirm promise for device repair")
+                }
+
+                let resolvedNextStep = (trimmedNextStep?.isEmpty == false) ? trimmedNextStep : trimmedNote
+                let promoted = try promotePromiseLocked(
+                    localResultId: confirmedPromise.id,
+                    nextStep: resolvedNextStep,
+                    triggerAt: triggerAt,
+                    consumeFault: false
+                )
+
+                var finalMatter = promoted.matter
+                if let waitTarget = trimmedWaitingOn, !waitTarget.isEmpty, let deadline = triggerAt {
+                    finalMatter = try setMatterWaitingLocked(
+                        MatterGuard(finalMatter),
+                        waitingOn: waitTarget,
+                        triggerAt: deadline,
+                        nextStep: resolvedNextStep,
+                        consumeFault: false
+                    )
                 }
 
                 let nowMs = Self.toEpochMs(clock.now())
@@ -177,7 +194,7 @@ extension SQLiteTimelineStore: DeviceAssetsStore {
                     sqlite3_bind_text(stmt, 1, finalMatter.id.uuidString, -1, sqliteTransient)
                     sqlite3_bind_text(stmt, 2, currentDevice.sourceId, -1, sqliteTransient)
                     sqlite3_bind_text(stmt, 3, currentDevice.sourceEntryId, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 4, targetDevice.title, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 4, currentDevice.title, -1, sqliteTransient)
                     sqlite3_bind_int64(stmt, 5, nowMs)
                     sqlite3_bind_int64(stmt, 6, nowMs)
                 }
@@ -186,19 +203,17 @@ extension SQLiteTimelineStore: DeviceAssetsStore {
                     throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
                 }
 
-                guard let saved = try deviceRepairBindingLocked(matterId: finalMatter.id) else {
+                guard let savedBinding = try deviceRepairBindingLocked(matterId: finalMatter.id) else {
                     throw TimelineStoreError.storageUnavailable("Corrupt device repair binding row")
                 }
-                return saved
+                return DeviceRepairFollowUpReceipt(
+                    binding: savedBinding,
+                    matter: finalMatter,
+                    entry: captureReceipt.entry,
+                    localResult: confirmedPromise
+                )
             }
         }
-
-        return DeviceRepairFollowUpReceipt(
-            binding: binding,
-            matter: finalMatter,
-            entry: captureReceipt.entry,
-            localResult: confirmedPromise
-        )
     }
 
     public func unbindDeviceRepair(matterId: UUID) throws -> DeviceRepairBinding {
@@ -244,6 +259,16 @@ extension SQLiteTimelineStore: DeviceAssetsStore {
         guard !trimmedSourceId.isEmpty, !trimmedEntryId.isEmpty else {
             throw TimelineStoreError.invalidDeviceAsset("必须指定明确的设备来源 ID")
         }
+        if let startDay {
+            guard EventCalendarDay(strictISOString: startDay.isoString) != nil else {
+                throw TimelineStoreError.invalidDeviceAsset("启用日期不是有效的公历日期")
+            }
+        }
+        if let retiredDay {
+            guard EventCalendarDay(strictISOString: retiredDay.isoString) != nil else {
+                throw TimelineStoreError.invalidDeviceAsset("停用日期不是有效的公历日期")
+            }
+        }
         if let startDay, let retiredDay, retiredDay < startDay {
             throw TimelineStoreError.invalidDeviceAsset("停用日期不能早于启用日期")
         }
@@ -251,7 +276,19 @@ extension SQLiteTimelineStore: DeviceAssetsStore {
         lock.lock()
         defer { lock.unlock() }
         return try withTransaction {
-            let nowMs = Self.toEpochMs(clock.now())
+            let now = clock.now()
+            let today = EventCalendarDay(date: now, timeZone: clock.currentTimeZone())
+            if let retiredDay, retiredDay > today {
+                throw TimelineStoreError.invalidDeviceAsset("停用日期不能晚于今天（\(today.isoString)）")
+            }
+            guard try fetchDeviceSourceEntryLocked(
+                sourceId: trimmedSourceId,
+                entryId: trimmedEntryId
+            ) != nil else {
+                throw TimelineStoreError.deviceNotFound
+            }
+
+            let nowMs = Self.toEpochMs(now)
             try runStatement(
                 """
                 INSERT INTO device_lifecycle_dates
@@ -291,8 +328,9 @@ extension SQLiteTimelineStore: DeviceAssetsStore {
     }
 
     /// Called atomically inside `revokeSource` so revoked device sources IMMEDIATELY clear
-    /// `source_id`, `source_entry_id`, and `derived_device_title`, while preserving the owner's
-    /// own local `matters` & `matter_history` intact and preventing future same-name re-binding.
+    /// `source_id`, `source_entry_id`, and `derived_device_title`, delete `device_lifecycle_dates`
+    /// referencing revoked external `(source_id, source_entry_id)` identifiers, and preserve the
+    /// owner's own local `matters` & `matter_history` intact while preventing same-name re-binding.
     func detachDeviceRepairBindingsForRevokedSourcesLocked(sourceIds: [String], nowMs: Int64) throws {
         for sourceId in sourceIds {
             try runStatement(
@@ -305,6 +343,75 @@ extension SQLiteTimelineStore: DeviceAssetsStore {
             ) { stmt in
                 sqlite3_bind_int64(stmt, 1, nowMs)
                 sqlite3_bind_text(stmt, 2, sourceId, -1, sqliteTransient)
+            }
+            try runStatement("DELETE FROM device_lifecycle_dates WHERE source_id = ?;") { stmt in
+                sqlite3_bind_text(stmt, 1, sourceId, -1, sqliteTransient)
+            }
+        }
+    }
+
+    /// Detaches every `.bound` device repair binding when all imported sources are wiped (PA-21).
+    func detachAllBoundDeviceRepairBindingsLocked(nowMs: Int64) throws {
+        try runStatement(
+            """
+            UPDATE device_repair_bindings
+            SET source_id = NULL, source_entry_id = NULL, derived_device_title = NULL,
+                state = 'source_revoked', revision = revision + 1, updated_at_ms = ?
+            WHERE state = 'bound';
+            """
+        ) { stmt in
+            sqlite3_bind_int64(stmt, 1, nowMs)
+        }
+    }
+
+    /// Clears all `device_lifecycle_dates` rows referencing external sources (PA-21 imported wipe).
+    func deleteAllDeviceLifecycleDatesLocked() throws {
+        try runStatement("DELETE FROM device_lifecycle_dates;", bind: { _ in })
+    }
+
+    /// Called atomically inside `applyPackage` when replacing an existing source so any device
+    /// entry removed by the refreshed snapshot detaches its bound repairs (clearing derived title)
+    /// and cleans up orphaned `device_lifecycle_dates` rows.
+    func reconcileDeviceAssetsAfterSourceRefreshLocked(sourceId: String, nowMs: Int64) throws {
+        let allowedKeys = DeviceAssetsEngine.relevantCategoryKeys.sorted()
+        let placeholders = Array(repeating: "?", count: allowedKeys.count).joined(separator: ", ")
+
+        try runStatement(
+            """
+            UPDATE device_repair_bindings
+            SET source_id = NULL, source_entry_id = NULL, derived_device_title = NULL,
+                state = 'source_revoked', revision = revision + 1, updated_at_ms = ?
+            WHERE source_id = ? AND state = 'bound'
+              AND NOT EXISTS (
+                  SELECT 1 FROM space_entries e
+                  WHERE e.source_id = device_repair_bindings.source_id
+                    AND e.entry_id = device_repair_bindings.source_entry_id
+                    AND lower(e.category_key) IN (\(placeholders))
+              );
+            """
+        ) { stmt in
+            sqlite3_bind_int64(stmt, 1, nowMs)
+            sqlite3_bind_text(stmt, 2, sourceId, -1, sqliteTransient)
+            for (idx, key) in allowedKeys.enumerated() {
+                sqlite3_bind_text(stmt, Int32(idx + 3), key, -1, sqliteTransient)
+            }
+        }
+
+        try runStatement(
+            """
+            DELETE FROM device_lifecycle_dates
+            WHERE source_id = ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM space_entries e
+                  WHERE e.source_id = device_lifecycle_dates.source_id
+                    AND e.entry_id = device_lifecycle_dates.source_entry_id
+                    AND lower(e.category_key) IN (\(placeholders))
+              );
+            """
+        ) { stmt in
+            sqlite3_bind_text(stmt, 1, sourceId, -1, sqliteTransient)
+            for (idx, key) in allowedKeys.enumerated() {
+                sqlite3_bind_text(stmt, Int32(idx + 2), key, -1, sqliteTransient)
             }
         }
     }
@@ -493,8 +600,8 @@ extension SQLiteTimelineStore: DeviceAssetsStore {
                       let sourceEntryId = columnText(stmt, 1) else {
                     throw TimelineStoreError.storageUnavailable("Corrupt device lifecycle dates row")
                 }
-                let startDay = columnText(stmt, 2).flatMap(EventCalendarDay.init(isoString:))
-                let retiredDay = columnText(stmt, 3).flatMap(EventCalendarDay.init(isoString:))
+                let startDay = columnText(stmt, 2).flatMap(EventCalendarDay.init(strictISOString:))
+                let retiredDay = columnText(stmt, 3).flatMap(EventCalendarDay.init(strictISOString:))
                 rows.append(DeviceLifecycleDates(
                     sourceId: sourceId,
                     sourceEntryId: sourceEntryId,

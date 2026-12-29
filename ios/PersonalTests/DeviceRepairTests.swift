@@ -57,11 +57,13 @@ final class DeviceRepairTests: XCTestCase {
 
     private func makeStore(
         fileName: String = "personal-pa18.sqlite",
-        clock: AssetsMutableClock
+        clock: AssetsMutableClock,
+        faultInjector: WriteFaultInjector = WriteFaultInjector()
     ) throws -> SQLiteTimelineStore {
         try SQLiteTimelineStore(
             storageURL: tempDir.appendingPathComponent(fileName),
-            clock: clock
+            clock: clock,
+            faultInjector: faultInjector
         )
     }
 
@@ -86,7 +88,7 @@ final class DeviceRepairTests: XCTestCase {
         var fpEntryValues: [PackageValue] = []
         var fieldSet: Set<String> = ["model", "serial"]
 
-        for spec in devices {
+        for spec in devices.sorted(by: { $0.id < $1.id }) {
             var values: [String: PackageValue] = [
                 "model": .string(spec.model),
                 "serial": .string(spec.serial)
@@ -542,12 +544,524 @@ final class DeviceRepairTests: XCTestCase {
         // PA-21 selective deletion (.importedSourcesAndCaches) & full deletion (.allLocalData) with FK=ON
         _ = try store.confirmDeletion(scope: .importedSourcesAndCaches, shareQueue: nil)
         XCTAssertNotNil(try store.fetchMatter(id: receipt.matter.id), "Own matter survives imported-source wipe")
-        XCTAssertEqual(try store.fetchDeviceLifecycleDates().count, 1, "Own lifecycle dates survive imported-source wipe")
+        XCTAssertTrue(
+            try store.fetchDeviceLifecycleDates().isEmpty,
+            "Device lifecycle dates referencing wiped external sources must be cleared on imported-source wipe"
+        )
 
         _ = try store.confirmDeletion(scope: .allLocalData, shareQueue: nil)
         XCTAssertTrue(try store.fetchDeviceRepairBindings().isEmpty)
         XCTAssertTrue(try store.fetchDeviceLifecycleDates().isEmpty)
         XCTAssertTrue(try store.fetchMatters().isEmpty)
+    }
+
+    // MARK: - Review Fix 1: Atomic startDeviceRepair fault rollback, requestId replay idempotency, waitingOn validation
+
+    func testStartUnbindAndDatesFaultRollbackAndCleanRetry() throws {
+        let clock = AssetsMutableClock(date: fixedDate, timeZone: shanghaiTZ)
+        let faultInjector = WriteFaultInjector()
+        let store = try makeStore(fileName: "fault-rollback.sqlite", clock: clock, faultInjector: faultInjector)
+
+        let pkg = try makeDevicePackage(devices: [
+            SynthDeviceSpec(
+                id: "dev-fault-1",
+                title: "MacBook Pro 14",
+                status: "在用",
+                model: "MacBook Pro 14 M4",
+                serial: "SN-FLT-01",
+                startDate: "2025-12-26",
+                retiredDate: nil
+            )
+        ])
+        _ = try store.applyPackage(pkg)
+
+        // 1. Fault during startDeviceRepair must roll back EVERY table (0 orphaned captures/results/matters/bindings)
+        faultInjector.armNextFailure()
+        XCTAssertThrowsError(
+            try store.startDeviceRepair(
+                sourceId: pkg.sourceId,
+                sourceEntryId: "dev-fault-1",
+                repairNote: "扬声器破音送检",
+                nextStep: "确认检测报价",
+                triggerAt: try makeLocalDate(2026, 12, 29, 12, 34),
+                waitingOn: "授权服务中心",
+                requestId: "req-atomic-1"
+            )
+        ) { error in
+            guard case TimelineStoreError.diskWriteFailed = error else {
+                XCTFail("Expected diskWriteFailed, got \(error)")
+                return
+            }
+        }
+        XCTAssertTrue(try store.fetchEntries().isEmpty, "Zero orphaned captures/events after startDeviceRepair fault")
+        XCTAssertTrue(try store.fetchMatters().isEmpty, "Zero orphaned matters after startDeviceRepair fault")
+        XCTAssertTrue(try store.fetchDeviceRepairBindings().isEmpty, "Zero orphaned bindings after startDeviceRepair fault")
+
+        // Clean retry with the SAME requestId succeeds cleanly
+        let receipt = try store.startDeviceRepair(
+            sourceId: pkg.sourceId,
+            sourceEntryId: "dev-fault-1",
+            repairNote: "扬声器破音送检",
+            nextStep: "确认检测报价",
+            triggerAt: try makeLocalDate(2026, 12, 29, 12, 34),
+            waitingOn: "授权服务中心",
+            requestId: "req-atomic-1"
+        )
+        XCTAssertEqual(try store.fetchEntries().count, 1)
+        XCTAssertEqual(try store.fetchMatters().count, 1)
+        XCTAssertEqual(try store.fetchDeviceRepairBindings().count, 1)
+        XCTAssertEqual(receipt.matter.state, .waitingForReply)
+        XCTAssertEqual(receipt.binding.derivedDeviceTitle, "MacBook Pro 14")
+
+        // 2. Fault during setDeviceLifecycleDates leaves zero rows, retry succeeds
+        faultInjector.armNextFailure()
+        XCTAssertThrowsError(
+            try store.setDeviceLifecycleDates(
+                sourceId: pkg.sourceId,
+                sourceEntryId: "dev-fault-1",
+                startDay: EventCalendarDay(year: 2025, month: 1, day: 10),
+                retiredDay: nil
+            )
+        )
+        XCTAssertTrue(try store.fetchDeviceLifecycleDates().isEmpty, "Zero lifecycle date rows after fault rollback")
+        let savedDates = try store.setDeviceLifecycleDates(
+            sourceId: pkg.sourceId,
+            sourceEntryId: "dev-fault-1",
+            startDay: EventCalendarDay(year: 2025, month: 1, day: 10),
+            retiredDay: nil
+        )
+        XCTAssertEqual(savedDates.startDay, EventCalendarDay(year: 2025, month: 1, day: 10))
+
+        // 3. Fault during unbindDeviceRepair keeps binding bound at revision 1, retry succeeds cleanly
+        faultInjector.armNextFailure()
+        XCTAssertThrowsError(try store.unbindDeviceRepair(matterId: receipt.matter.id))
+        let stillBound = try XCTUnwrap(try store.fetchDeviceRepairBindings().first)
+        XCTAssertEqual(stillBound.state, .bound)
+        XCTAssertEqual(stillBound.revision, 1)
+
+        let unbound = try store.unbindDeviceRepair(matterId: receipt.matter.id)
+        XCTAssertEqual(unbound.state, .unbound)
+        XCTAssertEqual(unbound.revision, 2)
+        XCTAssertNil(unbound.derivedDeviceTitle)
+    }
+
+    func testStartDeviceRepairRequestIdReplayIdempotencyAndWaitingOnValidation() throws {
+        let clock = AssetsMutableClock(date: fixedDate, timeZone: shanghaiTZ)
+        let store = try makeStore(fileName: "replay-waiting.sqlite", clock: clock)
+
+        let pkg = try makeDevicePackage(devices: [
+            SynthDeviceSpec(
+                id: "dev-rep-1",
+                title: "iPad Pro 13",
+                status: "在用",
+                model: "iPad Pro 13 M4",
+                serial: "SN-IPAD-01",
+                startDate: "2025-05-01",
+                retiredDate: nil
+            )
+        ])
+        _ = try store.applyPackage(pkg)
+
+        // Reject non-empty waitingOn when triggerAt == nil (zero orphaned rows)
+        XCTAssertThrowsError(
+            try store.startDeviceRepair(
+                sourceId: pkg.sourceId,
+                sourceEntryId: "dev-rep-1",
+                repairNote: "屏幕边缘漏光检测",
+                nextStep: "确认是否换机",
+                triggerAt: nil,
+                waitingOn: "授权服务中心",
+                requestId: "req-invalid-wait"
+            )
+        ) { error in
+            XCTAssertEqual(error as? TimelineStoreError, .invalidDeviceAsset("设置等回复时必须提供最迟约定时间"))
+        }
+        XCTAssertTrue(try store.fetchEntries().isEmpty)
+        XCTAssertTrue(try store.fetchMatters().isEmpty)
+        XCTAssertTrue(try store.fetchDeviceRepairBindings().isEmpty)
+
+        // First call succeeds
+        let first = try store.startDeviceRepair(
+            sourceId: pkg.sourceId,
+            sourceEntryId: "dev-rep-1",
+            repairNote: "屏幕边缘漏光检测",
+            nextStep: "确认是否换机",
+            triggerAt: try makeLocalDate(2026, 12, 28, 18, 0),
+            waitingOn: "授权服务中心",
+            requestId: "req-idempotent-1"
+        )
+        // Replaying same requestId returns identical receipt and creates zero duplicates
+        let replay = try store.startDeviceRepair(
+            sourceId: pkg.sourceId,
+            sourceEntryId: "dev-rep-1",
+            repairNote: "屏幕边缘漏光检测",
+            nextStep: "确认是否换机",
+            triggerAt: try makeLocalDate(2026, 12, 28, 18, 0),
+            waitingOn: "授权服务中心",
+            requestId: "req-idempotent-1"
+        )
+        XCTAssertEqual(replay.binding.matterId, first.binding.matterId)
+        XCTAssertEqual(replay.matter.id, first.matter.id)
+        XCTAssertEqual(replay.entry.id, first.entry.id)
+        XCTAssertEqual(replay.localResult.id, first.localResult.id)
+        XCTAssertEqual(try store.fetchEntries().count, 1)
+        XCTAssertEqual(try store.fetchMatters().count, 1)
+        XCTAssertEqual(try store.fetchDeviceRepairBindings().count, 1)
+    }
+
+    // MARK: - Review Fix 2: applyPackage refresh removing bound device detaches repair & clears orphaned lifecycle dates
+
+    @MainActor
+    func testApplyPackageRefreshRemovingBoundDeviceDetachesRepairAndClearsDerivedTitle() throws {
+        let clock = AssetsMutableClock(date: fixedDate, timeZone: shanghaiTZ)
+        let store = try makeStore(fileName: "refresh-detach.sqlite", clock: clock)
+
+        let secretTitle = "MacBook Pro 14 (旧包私密标题-4412)"
+        let pkgV1 = try makeDevicePackage(
+            sourceInstance: "spaces-mcp/0.8.0/tech-refresh",
+            spaceId: "tech",
+            observedAt: "2026-12-26T04:34:00Z",
+            devices: [
+                SynthDeviceSpec(
+                    id: "dev-a",
+                    title: secretTitle,
+                    status: "在用",
+                    model: "MacBook Pro 14 M4",
+                    serial: "SN-RF-A",
+                    startDate: "2025-10-01",
+                    retiredDate: nil
+                ),
+                SynthDeviceSpec(
+                    id: "dev-b",
+                    title: "iPhone 16 Pro",
+                    status: "在用",
+                    model: "iPhone 16 Pro",
+                    serial: "SN-RF-B",
+                    startDate: "2026-01-01",
+                    retiredDate: nil
+                )
+            ]
+        )
+        _ = try store.applyPackage(pkgV1)
+
+        let ownerNote = "自己记录的维修内容：充电口接触不良"
+        _ = try store.startDeviceRepair(
+            sourceId: pkgV1.sourceId,
+            sourceEntryId: "dev-a",
+            repairNote: ownerNote,
+            nextStep: "取回后复测充电",
+            requestId: "req-refresh-1"
+        )
+        _ = try store.setDeviceLifecycleDates(
+            sourceId: pkgV1.sourceId,
+            sourceEntryId: "dev-a",
+            startDay: EventCalendarDay(year: 2025, month: 10, day: 1),
+            retiredDay: nil
+        )
+        _ = try store.setDeviceLifecycleDates(
+            sourceId: pkgV1.sourceId,
+            sourceEntryId: "dev-b",
+            startDay: EventCalendarDay(year: 2026, month: 1, day: 1),
+            retiredDay: nil
+        )
+
+        // Newer snapshot of the SAME source removes `dev-a` while keeping `dev-b`.
+        let pkgV2 = try makeDevicePackage(
+            sourceInstance: "spaces-mcp/0.8.0/tech-refresh",
+            spaceId: "tech",
+            observedAt: "2026-12-26T06:00:00Z",
+            devices: [
+                SynthDeviceSpec(
+                    id: "dev-b",
+                    title: "iPhone 16 Pro",
+                    status: "在用",
+                    model: "iPhone 16 Pro",
+                    serial: "SN-RF-B",
+                    startDate: "2026-01-01",
+                    retiredDate: nil
+                )
+            ]
+        )
+        _ = try store.applyPackage(pkgV2)
+
+        // Verify persisted binding detached cleanly with zero derived title
+        let bindings = try store.fetchDeviceRepairBindings()
+        XCTAssertEqual(bindings.count, 1)
+        let detached = try XCTUnwrap(bindings.first)
+        XCTAssertEqual(detached.state, .sourceRevoked)
+        XCTAssertNil(detached.sourceId)
+        XCTAssertNil(detached.sourceEntryId)
+        XCTAssertNil(detached.derivedDeviceTitle)
+        XCTAssertEqual(detached.revision, 2)
+
+        // Orphaned lifecycle dates for removed `dev-a` deleted; surviving `dev-b` dates preserved
+        let remainingDates = try store.fetchDeviceLifecycleDates()
+        XCTAssertEqual(remainingDates.map(\.sourceEntryId), ["dev-b"])
+
+        // Snapshot shows repair in `detachedRepairs`, accurate activeRepairCount, and zero leaked title
+        let vm = DevicesViewModel(store: store, clock: clock)
+        let snap = vm.reload()
+        XCTAssertEqual(snap.devices.count, 1)
+        XCTAssertEqual(snap.detachedRepairs.count, 1)
+        XCTAssertEqual(snap.activeRepairCount, 1)
+        XCTAssertEqual(snap.detachedRepairs.first?.matter.title, ownerNote)
+        XCTAssertNil(snap.detachedRepairs.first?.binding.derivedDeviceTitle)
+
+        // Defensive engine check: even if a stale `.bound` binding has no matching entry in `entries`,
+        // `DeviceAssetsEngine.buildSnapshot` surfaces it in `detachedRepairs` with nil derived title.
+        let matter = try XCTUnwrap(try store.fetchMatters().first)
+        let syntheticStaleBinding = DeviceRepairBinding(
+            matterId: matter.id,
+            sourceId: "missing-src",
+            sourceEntryId: "missing-entry",
+            derivedDeviceTitle: "不应泄露的标题",
+            state: .bound,
+            revision: 1,
+            createdAt: fixedDate,
+            updatedAt: fixedDate
+        )
+        let defensiveSnap = DeviceAssetsEngine.buildSnapshot(
+            sources: [],
+            entries: [],
+            bindings: [syntheticStaleBinding],
+            lifecycleDates: [],
+            matters: [matter],
+            now: fixedDate,
+            timeZone: shanghaiTZ
+        )
+        XCTAssertEqual(defensiveSnap.detachedRepairs.count, 1)
+        XCTAssertEqual(defensiveSnap.activeRepairCount, 1)
+        XCTAssertNil(defensiveSnap.detachedRepairs.first?.binding.derivedDeviceTitle)
+        XCTAssertEqual(defensiveSnap.detachedRepairs.first?.binding.state, .sourceRevoked)
+    }
+
+    // MARK: - Review Fix 3: revokeSource lifecycle dates cleanup, existence check & .ownPersonalData wipe
+
+    func testRevokeDeletesLifecycleDatesExistenceGuardAndOwnPersonalDataWipePreservesImportedSpaces() throws {
+        let clock = AssetsMutableClock(date: fixedDate, timeZone: shanghaiTZ)
+        let store = try makeStore(fileName: "lifecycle-privacy.sqlite", clock: clock)
+
+        let pkg = try makeDevicePackage(devices: [
+            SynthDeviceSpec(
+                id: "dev-own-1",
+                title: "Sony A7C II",
+                status: "在用",
+                model: "ILCE-7CM2",
+                serial: "SN-SONY-01",
+                startDate: "2025-03-01",
+                retiredDate: nil
+            )
+        ])
+        _ = try store.applyPackage(pkg)
+
+        // Reject setting lifecycle dates on a nonexistent device entry
+        XCTAssertThrowsError(
+            try store.setDeviceLifecycleDates(
+                sourceId: pkg.sourceId,
+                sourceEntryId: "dev-does-not-exist",
+                startDay: EventCalendarDay(year: 2025, month: 3, day: 1),
+                retiredDay: nil
+            )
+        ) { error in
+            XCTAssertEqual(error as? TimelineStoreError, .deviceNotFound)
+        }
+
+        _ = try store.startDeviceRepair(
+            sourceId: pkg.sourceId,
+            sourceEntryId: "dev-own-1",
+            repairNote: "CMOS 清洁送检",
+            requestId: "req-own-1"
+        )
+        _ = try store.setDeviceLifecycleDates(
+            sourceId: pkg.sourceId,
+            sourceEntryId: "dev-own-1",
+            startDay: EventCalendarDay(year: 2025, month: 3, day: 1),
+            retiredDay: nil
+        )
+        XCTAssertEqual(try store.fetchDeviceLifecycleDates().count, 1)
+
+        // .ownPersonalData wipe clears device_repair_bindings & device_lifecycle_dates while keeping space_entries!
+        _ = try store.confirmDeletion(scope: .ownPersonalData, shareQueue: nil)
+        XCTAssertTrue(try store.fetchDeviceRepairBindings().isEmpty, ".ownPersonalData wipe must clear device_repair_bindings")
+        XCTAssertTrue(try store.fetchDeviceLifecycleDates().isEmpty, ".ownPersonalData wipe must clear device_lifecycle_dates")
+        XCTAssertTrue(try store.fetchMatters().isEmpty)
+        XCTAssertEqual(try store.fetchDeviceSourceEntries().count, 1, ".ownPersonalData wipe must preserve imported space_entries")
+
+        // Re-add lifecycle dates and revoke the source -> lifecycle dates must be deleted on revokeSource!
+        _ = try store.setDeviceLifecycleDates(
+            sourceId: pkg.sourceId,
+            sourceEntryId: "dev-own-1",
+            startDay: EventCalendarDay(year: 2025, month: 3, day: 1),
+            retiredDay: nil
+        )
+        try store.revokeSource(id: pkg.sourceId)
+        XCTAssertTrue(
+            try store.fetchDeviceLifecycleDates().isEmpty,
+            "revokeSource must delete device_lifecycle_dates referencing revoked source_id"
+        )
+        // Setting dates on a revoked source is rejected with deviceNotFound
+        XCTAssertThrowsError(
+            try store.setDeviceLifecycleDates(
+                sourceId: pkg.sourceId,
+                sourceEntryId: "dev-own-1",
+                startDay: EventCalendarDay(year: 2025, month: 3, day: 1),
+                retiredDay: nil
+            )
+        ) { error in
+            XCTAssertEqual(error as? TimelineStoreError, .deviceNotFound)
+        }
+    }
+
+    // MARK: - Review Fix 4: Strict calendar dates, future retiredDay, source "退役" status, and category scope
+
+    @MainActor
+    func testStrictDatesFutureRetiredDaySourceRetiredStatusAndStrictDeviceCategoryScope() throws {
+        // Strict calendar date validation
+        XCTAssertNil(EventCalendarDay(strictISOString: "2026-02-31"))
+        XCTAssertNil(EventCalendarDay(strictISOString: "2025-02-29"))
+        XCTAssertNotNil(EventCalendarDay(strictISOString: "2024-02-29"))
+        XCTAssertEqual(DeviceAssetsEngine.relevantCategoryKeys, ["device"])
+
+        let clock = AssetsMutableClock(date: fixedDate, timeZone: shanghaiTZ) // 2026-12-26
+        let store = try makeStore(fileName: "strict-dates-status.sqlite", clock: clock)
+
+        let pkg = try makeDevicePackage(devices: [
+            SynthDeviceSpec(
+                id: "dev-retired-status",
+                title: "旧款 iPhone 12",
+                status: "退役",
+                model: "iPhone 12",
+                serial: "SN-OLD-12",
+                startDate: "2021-10-01",
+                retiredDate: nil
+            ),
+            SynthDeviceSpec(
+                id: "dev-future-retire",
+                title: "测试设备（未来停用日）",
+                status: "在用",
+                model: "Test Pad",
+                serial: "SN-FUT-01",
+                startDate: "2026-12-20",
+                retiredDate: "2027-01-10"
+            ),
+            SynthDeviceSpec(
+                id: "dev-bad-date",
+                title: "测试设备（非法导入日期）",
+                status: "在用",
+                model: "Test Watch",
+                serial: "SN-BAD-01",
+                startDate: "2026-02-31",
+                retiredDate: nil
+            )
+        ])
+        _ = try store.applyPackage(pkg)
+
+        // Reject impossible manual date (2026-02-31) in store
+        XCTAssertThrowsError(
+            try store.setDeviceLifecycleDates(
+                sourceId: pkg.sourceId,
+                sourceEntryId: "dev-bad-date",
+                startDay: EventCalendarDay(year: 2026, month: 2, day: 31),
+                retiredDay: nil
+            )
+        ) { error in
+            XCTAssertEqual(error as? TimelineStoreError, .invalidDeviceAsset("启用日期不是有效的公历日期"))
+        }
+
+        // Reject future manual retiredDay > today (2026-12-27 > 2026-12-26)
+        XCTAssertThrowsError(
+            try store.setDeviceLifecycleDates(
+                sourceId: pkg.sourceId,
+                sourceEntryId: "dev-future-retire",
+                startDay: EventCalendarDay(year: 2026, month: 12, day: 20),
+                retiredDay: EventCalendarDay(year: 2026, month: 12, day: 27)
+            )
+        ) { error in
+            XCTAssertEqual(error as? TimelineStoreError, .invalidDeviceAsset("停用日期不能晚于今天（2026-12-26）"))
+        }
+
+        let vm = DevicesViewModel(store: store, clock: clock)
+        let snap = vm.reload()
+
+        // Source status == "退役" (without retired_date) MUST NOT count as active or be labeled "在用中"
+        let retiredByStatus = try XCTUnwrap(snap.device(identity: DeviceSourceIdentity(sourceId: pkg.sourceId, sourceEntryId: "dev-retired-status")))
+        XCTAssertTrue(retiredByStatus.isRetired)
+        XCTAssertFalse(retiredByStatus.companionSummaryText.contains("在用"))
+        XCTAssertEqual(snap.retiredDeviceCount, 1)
+        XCTAssertEqual(snap.activeDeviceCount, 2)
+
+        // Future imported retiredDay (2027-01-10 > today 2026-12-26) is clamped to today -> 6 days, not 21 days!
+        let futureRetireDevice = try XCTUnwrap(snap.device(identity: DeviceSourceIdentity(sourceId: pkg.sourceId, sourceEntryId: "dev-future-retire")))
+        XCTAssertFalse(futureRetireDevice.isRetired, "Future retiredDay must not mark device retired before that date")
+        XCTAssertEqual(futureRetireDevice.companionDays, 6, "Future retiredDay must clamp to today [2026-12-20, 2026-12-26) = 6 days")
+
+        // Impossible imported date "2026-02-31" is ignored cleanly
+        let badDateDevice = try XCTUnwrap(snap.device(identity: DeviceSourceIdentity(sourceId: pkg.sourceId, sourceEntryId: "dev-bad-date")))
+        XCTAssertNil(badDateDevice.startDay)
+        XCTAssertNil(badDateDevice.companionDays)
+
+        // Category scope: financial "asset" space must NOT be treated as a digital device space!
+        let observedAt = "2026-12-26T04:34:00Z"
+        let fp = spaceSHA256Hex("asset|fin-1")
+        let entryObj = PackageValue.object([
+            "category_key": .string("asset"),
+            "created": .string(observedAt),
+            "fingerprint": .string(fp),
+            "id": .string("fin-1"),
+            "phase": .string("doing"),
+            "space_id": .string("finance-assets"),
+            "status": .string("持有"),
+            "title": .string("定期存款账户"),
+            "updated": .string(observedAt),
+            "values": .object(["currency": .string("CNY")])
+        ])
+        let fpPayload = PackageValue.object([
+            "entry_count": .int(1),
+            "entries": .array([entryObj]),
+            "observed_at": .string(observedAt),
+            "source_instance": .string("spaces-mcp/0.8.0/finance-asset"),
+            "space_id": .string("finance-assets")
+        ])
+        let finRoot = PackageValue.object([
+            "package_version": .int(1),
+            "kind": .string(SpacePackage.expectedKind),
+            "source_instance": .string("spaces-mcp/0.8.0/finance-asset"),
+            "space": .object(["id": .string("finance-assets"), "name": .string("个人资产")]),
+            "observed_at": .string(observedAt),
+            "scope": .object([
+                "complete": .bool(true),
+                "categories": .array([
+                    .object([
+                        "space_id": .string("finance-assets"),
+                        "category_key": .string("asset"),
+                        "category_name": .string("金融资产"),
+                        "kind": .string("business"),
+                        "fields": .array([.string("currency")])
+                    ])
+                ])
+            ]),
+            "entry_count": .int(1),
+            "content_fingerprint": .string(spaceSHA256Hex(fpPayload.canonicalJSONString())),
+            "entries": .array([
+                .object([
+                    "id": .string("fin-1"),
+                    "space_id": .string("finance-assets"),
+                    "category_key": .string("asset"),
+                    "title": .string("定期存款账户"),
+                    "status": .string("持有"),
+                    "phase": .string("doing"),
+                    "values": .object(["currency": .string("CNY")]),
+                    "created": .string(observedAt),
+                    "updated": .string(observedAt),
+                    "fingerprint": .string(fp),
+                    "observed_at": .string(observedAt)
+                ])
+            ])
+        ])
+        let finPkg = try SpacePackageValidator.parse(Data(finRoot.canonicalJSONString().utf8))
+        _ = try store.applyPackage(finPkg)
+        XCTAssertEqual(try store.fetchDeviceSources().count, 1, "Financial 'asset' category must not be matched as a device source")
+        XCTAssertEqual(try store.fetchDeviceSourceEntries().count, 3, "Financial 'asset' entries must not leak into device list")
     }
 
     // MARK: - Free-Exploration Counterexample: Leap-year & future-start companion days + different device family

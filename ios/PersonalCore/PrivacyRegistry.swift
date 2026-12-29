@@ -237,8 +237,8 @@ public enum PrivacyDataRegistry {
             displayName: "设备启用与停用日期",
             ownership: .ownPersonal,
             exportInclusion: .included,
-            deletionScopes: [.ownPersonalData, .allLocalData],
-            ownershipNote: "你为设备记录的纯当地启用与停用日期，不含外来正文"
+            deletionScopes: [.importedSourcesAndCaches, .ownPersonalData, .allLocalData],
+            ownershipNote: "你为已导入设备记录的纯当地启用与停用日期，随对应来源撤权或清除一并移除，不含外来正文"
         ),
 
         // MARK: Imported external read-only source copies
