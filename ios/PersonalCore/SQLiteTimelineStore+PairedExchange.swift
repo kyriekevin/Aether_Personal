@@ -75,7 +75,7 @@ extension SQLiteTimelineStore: PairedExchangeStore {
         }
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_step(stmt) == SQLITE_ROW else {
-            return true
+            return false
         }
         return sqlite3_column_int64(stmt, 0) != 0
     }
@@ -141,7 +141,8 @@ extension SQLiteTimelineStore: PairedExchangeStore {
                         state = 'active',
                         paired_at_ms = excluded.paired_at_ms,
                         revoked_at_ms = NULL,
-                        revocation_notice = NULL;
+                        revocation_notice = NULL,
+                        last_synced_at_ms = NULL;
                     """
                 ) { stmt in
                     sqlite3_bind_text(stmt, 1, trimmedPeer, -1, sqliteTransient)
@@ -150,6 +151,11 @@ extension SQLiteTimelineStore: PairedExchangeStore {
                     sqlite3_bind_text(stmt, 4, code, -1, sqliteTransient)
                     sqlite3_bind_text(stmt, 5, normalizedSecret, -1, sqliteTransient)
                     sqlite3_bind_int64(stmt, 6, nowMs)
+                }
+                // Clear prior transfer history for this peer on fresh/re-pairing so fresh v1
+                // transfers and re-sent batches are never blocked by stale history.
+                try runStatement("DELETE FROM paired_exchange_transfers WHERE peer_device_id = ?;") { stmt in
+                    sqlite3_bind_text(stmt, 1, trimmedPeer, -1, sqliteTransient)
                 }
                 if faultInjector.consumeFailureIfArmed() {
                     throw PairedExchangeError.storageFailed("保存配对信息失败（模拟故障）")
@@ -280,16 +286,30 @@ extension SQLiteTimelineStore: PairedExchangeStore {
                 peerDeviceId: header.senderDeviceId,
                 categoryKey: header.categoryKey
             )
-            if !alreadyApplied, let latestVersion, header.packageVersion < latestVersion {
-                throw PairedExchangeError.versionDowngradeRejected(
-                    incomingVersion: header.packageVersion,
-                    currentVersion: latestVersion
-                )
+            let latestObservedAt = try latestObservedAtForPeerCategoryLocked(
+                peerDeviceId: header.senderDeviceId,
+                categoryKey: header.categoryKey
+            )
+            let incomingObservedAtMs = Self.toEpochMs(package.observedAtDate)
+            if !alreadyApplied {
+                if let latestVersion, header.packageVersion < latestVersion {
+                    throw PairedExchangeError.versionDowngradeRejected(
+                        incomingVersion: header.packageVersion,
+                        currentVersion: latestVersion
+                    )
+                }
+                if let latestObservedAt, incomingObservedAtMs < latestObservedAt.ms {
+                    throw PairedExchangeError.observedAtDowngradeRejected(
+                        incomingObservedAt: package.observedAt,
+                        currentObservedAt: latestObservedAt.text
+                    )
+                }
             }
 
             return PendingPairedExchangePreview(
                 header: header,
                 package: package,
+                trustedSenderDisplayName: credentials.displayName,
                 currentAppliedVersion: latestVersion,
                 isDuplicateAlreadyApplied: alreadyApplied
             )
@@ -328,6 +348,9 @@ extension SQLiteTimelineStore: PairedExchangeStore {
                 )
             }
 
+            let nowMs = Self.toEpochMs(clock.now())
+            let observedAtMs = Self.toEpochMs(package.observedAtDate)
+
             if let latestVersion = try latestAppliedPackageVersionLocked(
                 peerDeviceId: header.senderDeviceId,
                 categoryKey: header.categoryKey
@@ -337,9 +360,16 @@ extension SQLiteTimelineStore: PairedExchangeStore {
                     currentVersion: latestVersion
                 )
             }
+            if let latestObservedAt = try latestObservedAtForPeerCategoryLocked(
+                peerDeviceId: header.senderDeviceId,
+                categoryKey: header.categoryKey
+            ), observedAtMs < latestObservedAt.ms {
+                throw PairedExchangeError.observedAtDowngradeRejected(
+                    incomingObservedAt: package.observedAt,
+                    currentObservedAt: latestObservedAt.text
+                )
+            }
 
-            let nowMs = Self.toEpochMs(clock.now())
-            let observedAtMs = Self.toEpochMs(package.observedAtDate)
             let categoriesJSON = String(decoding: try JSONEncoder().encode(package.categories), as: UTF8.self)
             let allowedFieldsJSON = String(decoding: try JSONEncoder().encode(header.allowedFields.sorted()), as: UTF8.self)
 
@@ -348,12 +378,20 @@ extension SQLiteTimelineStore: PairedExchangeStore {
                 categoryNames[category.categoryKey] = category.categoryName
             }
 
-            let existingSource = try queryPairedSourceStateLocked(id: package.sourceId)
-            let replacedExisting = existingSource != nil
-            let contentChanged = existingSource.map { $0.contentFingerprint != package.contentFingerprint } ?? false
+            let priorSources = try queryPriorSourcesForPeerCategoryLocked(
+                peerDeviceId: header.senderDeviceId,
+                categoryKey: header.categoryKey,
+                includingSourceId: package.sourceId
+            )
+            let replacedExisting = !priorSources.isEmpty
+            let contentChanged = priorSources.contains {
+                $0.id != package.sourceId || $0.contentFingerprint != package.contentFingerprint
+            }
+            let sourceIdsToDelete = Array(Set(priorSources.map(\.id)).union([package.sourceId])).sorted()
+            let sourceIdsToReconcile = Array(Set(priorSources.map(\.id)).union([package.sourceId])).sorted()
 
             try withTransaction {
-                try deletePairedSourceRowsLocked(ids: [package.sourceId])
+                try deleteSourceRows(ids: sourceIdsToDelete)
                 try runStatement(
                     """
                     INSERT INTO space_sources (
@@ -403,7 +441,7 @@ extension SQLiteTimelineStore: PairedExchangeStore {
                         sqlite3_bind_text(stmt, 10, entry.observedAt, -1, sqliteTransient)
                         sqlite3_bind_int64(stmt, 11, Int64(index))
                     }
-                    let haystack = Self.makePairedSearchHaystack(entry: entry)
+                    let haystack = Self.makeSearchHaystack(entry: entry)
                     try runStatement(
                         "INSERT INTO space_search_index (source_id, entry_id, haystack) VALUES (?, ?, ?);"
                     ) { stmt in
@@ -414,9 +452,11 @@ extension SQLiteTimelineStore: PairedExchangeStore {
                 }
 
                 if replacedExisting {
-                    try reconcileDeviceAssetsAfterSourceRefreshLocked(sourceId: package.sourceId, nowMs: nowMs)
-                    if contentChanged {
-                        try reconcileSpendAskRecordsAfterSourceRefreshLocked(sourceId: package.sourceId, nowMs: nowMs)
+                    for sid in sourceIdsToReconcile {
+                        try reconcileDeviceAssetsAfterSourceRefreshLocked(sourceId: sid, nowMs: nowMs)
+                        if contentChanged {
+                            try reconcileSpendAskRecordsAfterSourceRefreshLocked(sourceId: sid, nowMs: nowMs)
+                        }
                     }
                 }
 
@@ -493,15 +533,13 @@ extension SQLiteTimelineStore: PairedExchangeStore {
                     sqlite3_bind_text(stmt, 3, peerDeviceId, -1, sqliteTransient)
                 }
 
-                // 2. Find every space source imported from this paired Mac and expand across matching scopes.
+                // 2. Find ONLY space sources imported by this specific paired peer_device_id
+                // (never touching another paired Mac's or manual PA-03's sources).
                 let directSourceIds = try queryDistinctSourceIdsForPeerLocked(peerDeviceId: peerDeviceId)
-                var allSourceIds: Set<String> = Set(directSourceIds)
-                for sid in directSourceIds {
-                    for expanded in try pairedSourceScopeRowIdsLocked(for: sid) {
-                        allSourceIds.insert(expanded)
-                    }
-                }
-                let sortedSourceIds = allSourceIds.sorted()
+                let peerBoundSourceIds = try querySourceIdsBySourceInstanceLocked(
+                    sourceInstance: PairedExchangeProtocol.pairedSourceInstance(for: peerDeviceId)
+                )
+                let sortedSourceIds = Array(Set(directSourceIds).union(peerBoundSourceIds)).sorted()
 
                 var totalEntriesCleared = 0
                 for sid in sortedSourceIds {
@@ -517,7 +555,12 @@ extension SQLiteTimelineStore: PairedExchangeStore {
                         reason: "对应配对 Mac 已断开，历史金额与凭证已清除",
                         nowMs: nowMs
                     )
-                    try deletePairedSourceRowsLocked(ids: sortedSourceIds)
+                    try deleteSourceRows(ids: sortedSourceIds)
+                }
+
+                // 3. Clear prior transfer records for this peer so future re-pairing starts fresh.
+                try runStatement("DELETE FROM paired_exchange_transfers WHERE peer_device_id = ?;") { stmt in
+                    sqlite3_bind_text(stmt, 1, peerDeviceId, -1, sqliteTransient)
                 }
 
                 if faultInjector.consumeFailureIfArmed() {
@@ -541,9 +584,17 @@ extension SQLiteTimelineStore: PairedExchangeStore {
     // MARK: - Private Locked SQLite Helpers
 
     private struct PairedDeviceCredentials {
+        let displayName: String
         let recipientDeviceId: String
         let state: PairedDeviceState
         let pairingSecretHex: String?
+    }
+
+    private struct ExistingPairedSourceRow {
+        let id: String
+        let observedAtMs: Int64
+        let observedAtText: String
+        let contentFingerprint: String
     }
 
     private func queryPairedDevicesLocked(peerDeviceId: String?) throws -> [PairedExchangeDevice] {
@@ -616,7 +667,7 @@ extension SQLiteTimelineStore: PairedExchangeStore {
     private func queryPairedDeviceCredentialsLocked(peerDeviceId: String) throws -> PairedDeviceCredentials? {
         guard let db else { throw PairedExchangeError.storageFailed("Database closed") }
         let sql = """
-            SELECT recipient_device_id, state, pairing_secret_hex
+            SELECT display_name, recipient_device_id, state, pairing_secret_hex
             FROM paired_exchange_devices
             WHERE peer_device_id = ?
             LIMIT 1;
@@ -629,13 +680,19 @@ extension SQLiteTimelineStore: PairedExchangeStore {
         sqlite3_bind_text(stmt, 1, peerDeviceId, -1, sqliteTransient)
         let step = sqlite3_step(stmt)
         if step == SQLITE_ROW {
-            guard let recipient = columnText(stmt, 0),
-                  let stateRaw = columnText(stmt, 1),
+            guard let displayName = columnText(stmt, 0),
+                  let recipient = columnText(stmt, 1),
+                  let stateRaw = columnText(stmt, 2),
                   let state = PairedDeviceState(rawValue: stateRaw) else {
                 return nil
             }
-            let secret = columnText(stmt, 2)
-            return PairedDeviceCredentials(recipientDeviceId: recipient, state: state, pairingSecretHex: secret)
+            let secret = columnText(stmt, 3)
+            return PairedDeviceCredentials(
+                displayName: displayName,
+                recipientDeviceId: recipient,
+                state: state,
+                pairingSecretHex: secret
+            )
         }
         if step == SQLITE_DONE {
             return nil
@@ -686,12 +743,161 @@ extension SQLiteTimelineStore: PairedExchangeStore {
         throw PairedExchangeError.storageFailed(lastErrorMessage())
     }
 
-    private func queryPairedSourceStateLocked(id: String) throws -> (observedAtMs: Int64, contentFingerprint: String)? {
+    private func latestObservedAtForPeerCategoryLocked(
+        peerDeviceId: String,
+        categoryKey: String
+    ) throws -> (ms: Int64, text: String)? {
+        guard let db else { throw PairedExchangeError.storageFailed("Database closed") }
+        var best: (ms: Int64, text: String)?
+
+        // 1. Check applied transfer records for (peerDeviceId, categoryKey)
+        let transferSQL = """
+            SELECT observed_at_text
+            FROM paired_exchange_transfers
+            WHERE peer_device_id = ? AND category_key = ? AND status = 'applied';
+            """
+        var transferStmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, transferSQL, -1, &transferStmt, nil) == SQLITE_OK, let transferStmt else {
+            throw PairedExchangeError.storageFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(transferStmt) }
+        sqlite3_bind_text(transferStmt, 1, peerDeviceId, -1, sqliteTransient)
+        sqlite3_bind_text(transferStmt, 2, categoryKey, -1, sqliteTransient)
+        while true {
+            let step = sqlite3_step(transferStmt)
+            if step == SQLITE_ROW {
+                if let text = columnText(transferStmt, 0),
+                   let date = SpaceDateFormatter.parseISO8601(text) {
+                    let ms = Self.toEpochMs(date)
+                    if best == nil || ms > best!.ms {
+                        best = (ms, text)
+                    }
+                }
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw PairedExchangeError.storageFailed(lastErrorMessage())
+            }
+        }
+
+        // 2. Also check any existing space_sources for this (peerDeviceId, categoryKey)
+        let priorSources = try queryPriorSourcesForPeerCategoryLocked(
+            peerDeviceId: peerDeviceId,
+            categoryKey: categoryKey,
+            includingSourceId: nil
+        )
+        for source in priorSources {
+            if best == nil || source.observedAtMs > best!.ms {
+                best = (source.observedAtMs, source.observedAtText)
+            }
+        }
+        return best
+    }
+
+    private func queryPriorSourcesForPeerCategoryLocked(
+        peerDeviceId: String,
+        categoryKey: String,
+        includingSourceId: String?
+    ) throws -> [ExistingPairedSourceRow] {
+        guard let db else { throw PairedExchangeError.storageFailed("Database closed") }
+        var candidateIds = Set<String>()
+
+        if let includingSourceId {
+            candidateIds.insert(includingSourceId)
+        }
+
+        // 1. Source IDs recorded in paired_exchange_transfers for (peerDeviceId, categoryKey)
+        let transferSQL = """
+            SELECT DISTINCT source_id
+            FROM paired_exchange_transfers
+            WHERE peer_device_id = ? AND category_key = ? AND status = 'applied';
+            """
+        var transferStmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, transferSQL, -1, &transferStmt, nil) == SQLITE_OK, let transferStmt else {
+            throw PairedExchangeError.storageFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(transferStmt) }
+        sqlite3_bind_text(transferStmt, 1, peerDeviceId, -1, sqliteTransient)
+        sqlite3_bind_text(transferStmt, 2, categoryKey, -1, sqliteTransient)
+        while true {
+            let step = sqlite3_step(transferStmt)
+            if step == SQLITE_ROW {
+                if let sid = columnText(transferStmt, 0) {
+                    candidateIds.insert(sid)
+                }
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw PairedExchangeError.storageFailed(lastErrorMessage())
+            }
+        }
+
+        // 2. Any space_sources bound to this peer's source_instance whose single category matches categoryKey
+        let peerSourceInstance = PairedExchangeProtocol.pairedSourceInstance(for: peerDeviceId)
+        var instStmt: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            db,
+            "SELECT id, categories_json FROM space_sources WHERE source_instance = ?;",
+            -1,
+            &instStmt,
+            nil
+        ) == SQLITE_OK, let instStmt else {
+            throw PairedExchangeError.storageFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(instStmt) }
+        sqlite3_bind_text(instStmt, 1, peerSourceInstance, -1, sqliteTransient)
+        while true {
+            let step = sqlite3_step(instStmt)
+            if step == SQLITE_ROW {
+                if let sid = columnText(instStmt, 0),
+                   let catJSON = columnText(instStmt, 1),
+                   let cats = try? JSONDecoder().decode([SpacePackageCategory].self, from: Data(catJSON.utf8)),
+                   cats.count == 1,
+                   cats[0].categoryKey == categoryKey {
+                    candidateIds.insert(sid)
+                }
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw PairedExchangeError.storageFailed(lastErrorMessage())
+            }
+        }
+
+        var rows: [ExistingPairedSourceRow] = []
+        for sid in candidateIds.sorted() {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(
+                db,
+                "SELECT observed_at_ms, observed_at_text, content_fingerprint FROM space_sources WHERE id = ? LIMIT 1;",
+                -1,
+                &stmt,
+                nil
+            ) == SQLITE_OK, let stmt else {
+                throw PairedExchangeError.storageFailed(lastErrorMessage())
+            }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_text(stmt, 1, sid, -1, sqliteTransient)
+            let step = sqlite3_step(stmt)
+            if step == SQLITE_ROW {
+                rows.append(ExistingPairedSourceRow(
+                    id: sid,
+                    observedAtMs: sqlite3_column_int64(stmt, 0),
+                    observedAtText: columnText(stmt, 1) ?? "",
+                    contentFingerprint: columnText(stmt, 2) ?? ""
+                ))
+            } else if step != SQLITE_DONE {
+                throw PairedExchangeError.storageFailed(lastErrorMessage())
+            }
+        }
+        return rows
+    }
+
+    private func querySourceIdsBySourceInstanceLocked(sourceInstance: String) throws -> [String] {
         guard let db else { throw PairedExchangeError.storageFailed("Database closed") }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(
             db,
-            "SELECT observed_at_ms, content_fingerprint FROM space_sources WHERE id = ? LIMIT 1;",
+            "SELECT id FROM space_sources WHERE source_instance = ?;",
             -1,
             &stmt,
             nil
@@ -699,27 +905,19 @@ extension SQLiteTimelineStore: PairedExchangeStore {
             throw PairedExchangeError.storageFailed(lastErrorMessage())
         }
         defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
-        let step = sqlite3_step(stmt)
-        if step == SQLITE_ROW {
-            return (sqlite3_column_int64(stmt, 0), columnText(stmt, 1) ?? "")
-        }
-        if step == SQLITE_DONE { return nil }
-        throw PairedExchangeError.storageFailed(lastErrorMessage())
-    }
-
-    private func deletePairedSourceRowsLocked(ids: [String]) throws {
-        for id in ids {
-            try runStatement("DELETE FROM space_search_index WHERE source_id = ?;") { stmt in
-                sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
-            }
-            try runStatement("DELETE FROM space_entries WHERE source_id = ?;") { stmt in
-                sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
-            }
-            try runStatement("DELETE FROM space_sources WHERE id = ?;") { stmt in
-                sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+        sqlite3_bind_text(stmt, 1, sourceInstance, -1, sqliteTransient)
+        var ids: [String] = []
+        while true {
+            let step = sqlite3_step(stmt)
+            if step == SQLITE_ROW {
+                if let rowId = columnText(stmt, 0) { ids.append(rowId) }
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw PairedExchangeError.storageFailed(lastErrorMessage())
             }
         }
+        return ids
     }
 
     private func queryDistinctSourceIdsForPeerLocked(peerDeviceId: String) throws -> [String] {
@@ -745,54 +943,6 @@ extension SQLiteTimelineStore: PairedExchangeStore {
         return ids
     }
 
-    private func pairedSourceScopeRowIdsLocked(for id: String) throws -> [String] {
-        guard let db else { throw PairedExchangeError.storageFailed("Database closed") }
-        var lookupStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(
-            db,
-            "SELECT source_instance, space_id FROM space_sources WHERE id = ? LIMIT 1;",
-            -1,
-            &lookupStmt,
-            nil
-        ) == SQLITE_OK, let lookupStmt else {
-            throw PairedExchangeError.storageFailed(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(lookupStmt) }
-        sqlite3_bind_text(lookupStmt, 1, id, -1, sqliteTransient)
-        let lookupStep = sqlite3_step(lookupStmt)
-        if lookupStep == SQLITE_DONE { return [id] }
-        guard lookupStep == SQLITE_ROW,
-              let sourceInstance = columnText(lookupStmt, 0),
-              let spaceId = columnText(lookupStmt, 1) else {
-            return [id]
-        }
-        var listStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(
-            db,
-            "SELECT id FROM space_sources WHERE source_instance = ? AND space_id = ?;",
-            -1,
-            &listStmt,
-            nil
-        ) == SQLITE_OK, let listStmt else {
-            throw PairedExchangeError.storageFailed(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(listStmt) }
-        sqlite3_bind_text(listStmt, 1, sourceInstance, -1, sqliteTransient)
-        sqlite3_bind_text(listStmt, 2, spaceId, -1, sqliteTransient)
-        var ids: [String] = []
-        while true {
-            let step = sqlite3_step(listStmt)
-            if step == SQLITE_ROW {
-                if let rowId = columnText(listStmt, 0) { ids.append(rowId) }
-            } else if step == SQLITE_DONE {
-                break
-            } else {
-                throw PairedExchangeError.storageFailed(lastErrorMessage())
-            }
-        }
-        return ids.isEmpty ? [id] : ids
-    }
-
     private func countSpaceEntriesForSourceLocked(sourceId: String) throws -> Int {
         guard let db else { throw PairedExchangeError.storageFailed("Database closed") }
         var stmt: OpaquePointer?
@@ -809,15 +959,5 @@ extension SQLiteTimelineStore: PairedExchangeStore {
         sqlite3_bind_text(stmt, 1, sourceId, -1, sqliteTransient)
         guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
         return Int(sqlite3_column_int64(stmt, 0))
-    }
-
-    private static func makePairedSearchHaystack(entry: SpacePackageEntry) -> String {
-        var parts: [String] = [entry.title, entry.status, entry.categoryKey]
-        for key in entry.values.keys.sorted() {
-            if let value = entry.values[key] {
-                parts.append(value.displayString)
-            }
-        }
-        return parts.joined(separator: " ").lowercased()
     }
 }

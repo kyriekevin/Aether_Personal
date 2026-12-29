@@ -1516,4 +1516,96 @@ final class PrivacyControlTests: XCTestCase {
         XCTAssertNil(intakeVM.lastWatchReceiptTimeText)
         XCTAssertNil(intakeVM.lastIntakeStatusMessage)
     }
+
+    @MainActor
+    func testPA24_OwnPersonalAndAllLocalDeletionClearNonEmptyPairedExchangeTablesAcrossRestart() throws {
+        func seedPairedExchange(in store: SQLiteTimelineStore, peerId: String) throws -> String {
+            try store.setPairedExchangeEnabled(true)
+            let secret = PairedExchangeProtocol.generatePairingSecretHex()
+            _ = try store.pairDevice(
+                peerDeviceId: peerId,
+                displayName: "隐私测试 Mac",
+                recipientDeviceId: "iphone-pa21-pa24",
+                pairingSecretHex: secret
+            )
+            let dataset = PairedExchangeDataset(
+                sourceInstance: "paired-mac/pa24/\(peerId)",
+                spaceId: "life-pa24-priv",
+                spaceName: "合成隐私测试空间",
+                observedAt: "2026-12-26T04:34:00Z",
+                categories: [
+                    PairedExchangeDatasetCategory(
+                        categoryKey: "device",
+                        categoryName: "数码设备",
+                        fields: ["model"]
+                    )
+                ],
+                entries: [
+                    PairedExchangeDatasetEntry(
+                        id: "dev-priv-01",
+                        categoryKey: "device",
+                        title: "MacBook Pro（隐私测试）",
+                        status: "在用",
+                        phase: "doing",
+                        values: ["model": .string("M4 Pro")],
+                        created: "2026-12-26T04:34:00Z",
+                        updated: "2026-12-26T04:34:00Z"
+                    )
+                ]
+            )
+            let env = try PairedExchangeProtocol.sealEnvelope(
+                dataset: dataset,
+                selectedCategoryKey: "device",
+                allowedFields: ["model"],
+                senderDeviceId: peerId,
+                senderDisplayName: "隐私测试 Mac",
+                recipientDeviceId: "iphone-pa21-pa24",
+                pairingSecretHex: secret,
+                packageVersion: 1,
+                transferBatchId: "priv-pa24-batch-\(peerId)"
+            )
+            let preview = try store.stageIncomingEnvelope(env)
+            guard case .applied(let sourceId, _, _, _, _) = try store.confirmPendingExchange(preview) else {
+                XCTFail("Expected paired exchange seed applied")
+                return ""
+            }
+            return sourceId
+        }
+
+        // Case A: `.ownPersonalData` clears non-empty paired_exchange_devices & paired_exchange_transfers
+        // without FK violations while keeping imported space_sources intact.
+        let ownFile = "pa24-wipe-own.sqlite"
+        let storeOwn = try makeStore(fileName: ownFile)
+        let queueOwn = makeShareQueue(name: "pa24-own-q")
+        _ = try seedPairedExchange(in: storeOwn, peerId: "mac-own-wipe")
+        XCTAssertEqual(try storeOwn.fetchPairedDevices().count, 1)
+        XCTAssertEqual(try storeOwn.fetchPairedExchangeTransfers().count, 1)
+        XCTAssertEqual(try storeOwn.fetchSources().count, 1)
+
+        _ = try storeOwn.confirmDeletion(scope: .ownPersonalData, shareQueue: queueOwn)
+        let reopenedOwn = try makeStore(fileName: ownFile)
+        XCTAssertEqual(try reopenedOwn.fetchPairedDevices().count, 0)
+        XCTAssertEqual(try reopenedOwn.fetchPairedExchangeTransfers().count, 0)
+        XCTAssertEqual(try reopenedOwn.fetchSources().count, 1)
+
+        // Case B: `.allLocalData` clears non-empty paired_exchange_devices, paired_exchange_transfers,
+        // AND imported space_sources cleanly across cold restart.
+        let allFile = "pa24-wipe-all.sqlite"
+        let storeAll = try makeStore(fileName: allFile)
+        let queueAll = makeShareQueue(name: "pa24-all-q")
+        _ = try seedPairedExchange(in: storeAll, peerId: "mac-all-wipe")
+        let beforeAllInv = try storeAll.fetchPrivacyInventory(shareQueue: queueAll)
+        XCTAssertEqual(beforeAllInv.categories.first(where: { $0.id == "own.paired_exchange_devices" })?.itemCount, 1)
+        XCTAssertEqual(beforeAllInv.categories.first(where: { $0.id == "derived.paired_exchange_transfers" })?.itemCount, 1)
+
+        _ = try storeAll.confirmDeletion(scope: .allLocalData, shareQueue: queueAll)
+        let reopenedAll = try makeStore(fileName: allFile)
+        XCTAssertEqual(try reopenedAll.fetchPairedDevices().count, 0)
+        XCTAssertEqual(try reopenedAll.fetchPairedExchangeTransfers().count, 0)
+        XCTAssertEqual(try reopenedAll.fetchSources().count, 0)
+        let afterAllInv = try reopenedAll.fetchPrivacyInventory(shareQueue: queueAll)
+        XCTAssertEqual(afterAllInv.ownPersonalTotalCount, 0)
+        XCTAssertEqual(afterAllInv.importedSourceTotalCount, 0)
+        XCTAssertEqual(afterAllInv.derivedCacheAndPendingTotalCount, 0)
+    }
 }

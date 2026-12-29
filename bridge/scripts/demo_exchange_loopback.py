@@ -158,6 +158,7 @@ def main() -> int:
             "2026-12-26T12:34:00+08:00",
             "--personal-fixed-tz",
             "Asia/Shanghai",
+            "--personal-exchange-enable",
             "--personal-exchange-recipient-id",
             recipient_id,
             "--personal-exchange-demo-pair",
@@ -265,6 +266,50 @@ def main() -> int:
             )
             assert rc_pub == 12, f"Expected access_denied (12) for public host, got {rc_pub}"
             print("[STEP 5] Public host (example.com) refused immediately with exit code 12 (access_denied)")
+
+            # 6. Revoke peer on receiver and verify real Mac CLI send is rejected with device_revoked!
+            subprocess.run(["xcrun", "simctl", "terminate", args.sim_udid, args.bundle_id], check=False, capture_output=True)
+            port_revoked = find_free_loopback_port()
+            revoke_launch_cmd = [
+                "xcrun",
+                "simctl",
+                "launch",
+                args.sim_udid,
+                args.bundle_id,
+                "--personal-store-path",
+                store_path,
+                "--personal-fixed-clock",
+                "2026-12-26T12:34:00+08:00",
+                "--personal-fixed-tz",
+                "Asia/Shanghai",
+                "--personal-exchange-enable",
+                "--personal-exchange-recipient-id",
+                recipient_id,
+                "--personal-exchange-demo-revoke",
+                peer_id,
+                "--personal-exchange-listen-port",
+                str(port_revoked),
+            ]
+            subprocess.run(revoke_launch_cmd, check=True, capture_output=True, text=True)
+            assert wait_port_open(port_revoked), f"iOS Simulator app did not reopen on 127.0.0.1:{port_revoked}"
+            rc_rev, out_rev, _ = run_bridge(
+                args.bridge_bin,
+                [
+                    "exchange-send",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port_revoked),
+                    "--envelope",
+                    env_v1,
+                    "--format",
+                    "json",
+                ],
+            )
+            assert rc_rev != 0, f"Revoked device send must fail, got rc=0 out={out_rev}"
+            rev_ack = json.loads(out_rev)
+            assert rev_ack["status"] == "rejected" and rev_ack["code"] == "device_revoked", f"Unexpected revoke ack: {rev_ack}"
+            print(f"[STEP 6] Real Mac pa-bridge -> revoked iOS Simulator cleanly rejected: {json.dumps(rev_ack, ensure_ascii=False)}")
 
             print("PASS PA-24 real Mac pa-bridge CLI <-> iOS Simulator loopback E2E")
             return 0

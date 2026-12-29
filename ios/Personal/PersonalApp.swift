@@ -370,6 +370,9 @@ struct PersonalApp: App {
         #endif
 
         #if DEBUG
+        if args.contains("--personal-exchange-enable") {
+            _ = pairedExchangeVM.setFeatureEnabled(true)
+        }
         if let pairSpec = Self.stringValue(after: "--personal-exchange-demo-pair", in: args) {
             let parts = pairSpec.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
             if parts.count == 3 {
@@ -379,6 +382,10 @@ struct PersonalApp: App {
                     pairingSecretHex: String(parts[2])
                 )
             }
+        }
+        if let revokePeerId = Self.stringValue(after: "--personal-exchange-demo-revoke", in: args),
+           !revokePeerId.isEmpty {
+            _ = pairedExchangeVM.disconnectDevice(peerDeviceId: revokePeerId)
         }
         if let stagePath = Self.stringValue(after: "--personal-exchange-demo-stage", in: args),
            !stagePath.isEmpty,

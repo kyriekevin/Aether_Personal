@@ -44,13 +44,18 @@ final class PairedExchangeTests: XCTestCase {
 
     private func makeStore(
         fileName: String = "pa24.sqlite",
-        faultInjector: WriteFaultInjector = WriteFaultInjector()
+        faultInjector: WriteFaultInjector = WriteFaultInjector(),
+        enablePairedExchange: Bool = true
     ) throws -> SQLiteTimelineStore {
-        try SQLiteTimelineStore(
+        let store = try SQLiteTimelineStore(
             storageURL: tempDir.appendingPathComponent(fileName),
             clock: makeClock(),
             faultInjector: faultInjector
         )
+        if enablePairedExchange {
+            try store.setPairedExchangeEnabled(true)
+        }
+        return store
     }
 
     private func makeMultiCategorySyntheticDataset(
@@ -241,14 +246,14 @@ final class PairedExchangeTests: XCTestCase {
                 .object(["category_key": .string("health"), "created": .string(obs), "fingerprint": .string(healthFP), "id": .string("h1"), "phase": .string("done"), "space_id": .string("s1"), "status": .string("已记"), "title": .string("睡眠"), "updated": .string(obs), "values": .object(healthValues)])
             ]),
             "observed_at": .string(obs),
-            "source_instance": .string("paired-mac/adv"),
+            "source_instance": .string(PairedExchangeProtocol.pairedSourceInstance(for: peerId)),
             "space_id": .string("s1")
         ])
         let contentFP = spaceSHA256Hex(fpPayload.canonicalJSONString())
         let root = PackageValue.object([
             "package_version": .int(1),
             "kind": .string(SpacePackage.expectedKind),
-            "source_instance": .string("paired-mac/adv"),
+            "source_instance": .string(PairedExchangeProtocol.pairedSourceInstance(for: peerId)),
             "space": .object(["id": .string("s1"), "name": .string("合成")]),
             "observed_at": .string(obs),
             "scope": .object([
@@ -298,6 +303,8 @@ final class PairedExchangeTests: XCTestCase {
             clock: makeClock(),
             localRecipientDeviceId: "iphone-ac2-owner"
         )
+        XCTAssertTrue(vm.reload())
+        XCTAssertTrue(vm.isFeatureEnabled)
         XCTAssertNotNil(vm.pairMac(peerDeviceId: peerId, displayName: "工作室 Mac", pairingSecretHex: secret))
         let port = try XCTUnwrap(vm.startLoopbackListener(port: 0))
         defer { vm.stopLoopbackListener() }
@@ -531,7 +538,7 @@ final class PairedExchangeTests: XCTestCase {
         try store.setPairedExchangeEnabled(false)
 
         // Survives cold restart
-        let reopened = try makeStore(fileName: storeFile)
+        let reopened = try makeStore(fileName: storeFile, enablePairedExchange: false)
         XCTAssertFalse(try reopened.isPairedExchangeEnabled())
 
         let env = try PairedExchangeProtocol.sealEnvelope(
@@ -563,11 +570,12 @@ final class PairedExchangeTests: XCTestCase {
     }
 
     func testPublicNetworkHostRefusedAndPA21ExportNeverLeaksPairingSecretOrExternalData() throws {
-        // 1. Out of Scope: public network host refused BEFORE opening any socket
+        // 1. Out of Scope: public network host and IPv6 ::1 (no silent IPv4 mismatch) refused BEFORE opening any socket
         XCTAssertFalse(PairedExchangeProtocol.isStrictLoopbackHost("api.example.com"))
         XCTAssertFalse(PairedExchangeProtocol.isStrictLoopbackHost("8.8.8.8"))
+        XCTAssertFalse(PairedExchangeProtocol.isStrictLoopbackHost("::1"))
         XCTAssertTrue(PairedExchangeProtocol.isStrictLoopbackHost("127.0.0.1"))
-        XCTAssertTrue(PairedExchangeProtocol.isStrictLoopbackHost("::1"))
+        XCTAssertTrue(PairedExchangeProtocol.isStrictLoopbackHost("localhost"))
 
         XCTAssertThrowsError(
             try PairedExchangeLoopbackClient.sendRawFrame(Data("{}".utf8), host: "api.example.com", port: 8443)
@@ -707,6 +715,535 @@ final class PairedExchangeTests: XCTestCase {
         let stored = try store.fetchEntries(sourceId: sourceId)
         XCTAssertEqual(stored.map(\.title), ["设计心理学 📚"])
         XCTAssertEqual(try store.searchSourceEntries(query: "私密消费").count, 0)
+    }
+
+    // MARK: - Review Regression Tests (C1–C7, A1–A3, Standards Hard #1/#2)
+
+    @MainActor
+    func testReview1_DefaultOffFeatureRequiresExplicitOptInOnCleanStore() throws {
+        let cleanStore = try makeStore(fileName: "default-off.sqlite", enablePairedExchange: false)
+        XCTAssertFalse(try cleanStore.isPairedExchangeEnabled(), "paired_exchange_enabled must default OFF on clean store")
+
+        let vm = PairedExchangeViewModel(store: cleanStore, clock: makeClock())
+        XCTAssertFalse(vm.isFeatureEnabled)
+        XCTAssertTrue(vm.reload())
+        XCTAssertFalse(vm.isFeatureEnabled)
+        XCTAssertEqual(vm.statusBadge.text, "已关闭")
+
+        // Attempting to pair while disabled fails with .featureDisabled
+        let secret = PairedExchangeProtocol.generatePairingSecretHex()
+        XCTAssertThrowsError(
+            try cleanStore.pairDevice(
+                peerDeviceId: "mac-off",
+                displayName: "测试 Mac",
+                recipientDeviceId: "iphone-off",
+                pairingSecretHex: secret
+            )
+        ) { error in
+            XCTAssertEqual(error as? PairedExchangeError, .featureDisabled)
+        }
+
+        // Explicit opt-in enables pairing and survives cold restart
+        XCTAssertTrue(vm.setFeatureEnabled(true))
+        XCTAssertTrue(vm.isFeatureEnabled)
+        let reopened = try makeStore(fileName: "default-off.sqlite", enablePairedExchange: false)
+        XCTAssertTrue(try reopened.isPairedExchangeEnabled())
+    }
+
+    func testReview2_ReceiverRejectsSmuggledDisallowedFieldAndErrorsAvoidRawSchemaKeys() throws {
+        let store = try makeStore(fileName: "smuggled-field.sqlite")
+        let secret = PairedExchangeProtocol.generatePairingSecretHex()
+        let peerId = "mac-smuggle-field"
+        let recipientId = "iphone-smuggle-field"
+        _ = try store.pairDevice(
+            peerDeviceId: peerId,
+            displayName: "测试 Mac",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret
+        )
+
+        let obs = "2026-12-26T04:34:00Z"
+        let sourceInstance = PairedExchangeProtocol.pairedSourceInstance(for: peerId)
+        let smuggledValues: [String: PackageValue] = [
+            "model": .string("M4"),
+            "card_last4": .string("9988")
+        ]
+        let entryFP = spaceSHA256Hex("smuggle-entry-1")
+        let fpPayload = PackageValue.object([
+            "entry_count": .int(1),
+            "entries": .array([
+                .object([
+                    "category_key": .string("device"),
+                    "created": .string(obs),
+                    "fingerprint": .string(entryFP),
+                    "id": .string("d1"),
+                    "phase": .string("doing"),
+                    "space_id": .string("s1"),
+                    "status": .string("在用"),
+                    "title": .string("Mac"),
+                    "updated": .string(obs),
+                    "values": .object(smuggledValues)
+                ])
+            ]),
+            "observed_at": .string(obs),
+            "source_instance": .string(sourceInstance),
+            "space_id": .string("s1")
+        ])
+        let contentFP = spaceSHA256Hex(fpPayload.canonicalJSONString())
+        let root = PackageValue.object([
+            "package_version": .int(1),
+            "kind": .string(SpacePackage.expectedKind),
+            "source_instance": .string(sourceInstance),
+            "space": .object(["id": .string("s1"), "name": .string("合成")]),
+            "observed_at": .string(obs),
+            "scope": .object([
+                "complete": .bool(true),
+                "categories": .array([
+                    .object([
+                        "space_id": .string("s1"),
+                        "category_key": .string("device"),
+                        "category_name": .string("数码设备"),
+                        "kind": .string("business"),
+                        "fields": .array([.string("model"), .string("card_last4")])
+                    ])
+                ])
+            ]),
+            "entry_count": .int(1),
+            "content_fingerprint": .string(contentFP),
+            "entries": .array([
+                .object([
+                    "id": .string("d1"),
+                    "space_id": .string("s1"),
+                    "category_key": .string("device"),
+                    "title": .string("Mac"),
+                    "status": .string("在用"),
+                    "phase": .string("doing"),
+                    "values": .object(smuggledValues),
+                    "created": .string(obs),
+                    "updated": .string(obs),
+                    "fingerprint": .string(entryFP),
+                    "observed_at": .string(obs)
+                ])
+            ])
+        ])
+        let env = try PairedExchangeProtocol.sealRawPackageData(
+            Data(root.canonicalJSONString().utf8),
+            categoryKey: "device",
+            categoryName: "数码设备",
+            allowedFields: ["model"],
+            entryCount: 1,
+            observedAt: obs,
+            senderDeviceId: peerId,
+            senderDisplayName: "测试 Mac",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret,
+            packageVersion: 1,
+            transferBatchId: "batch-smuggle-field"
+        )
+
+        XCTAssertThrowsError(try store.stageIncomingEnvelope(env)) { error in
+            XCTAssertEqual(error as? PairedExchangeError, .disallowedFieldDetected("card_last4"))
+            let msg = (error as? PairedExchangeError)?.userMessage ?? ""
+            XCTAssertFalse(msg.contains("card_last4"), "User-facing error must not expose raw schema key: \(msg)")
+        }
+        // Also verify other raw keys do not leak into userMessage
+        XCTAssertFalse(PairedExchangeError.categoryNotFound("health").userMessage.contains("health"))
+        XCTAssertFalse(PairedExchangeError.unselectedCategoryDetected("finance").userMessage.contains("finance"))
+        XCTAssertFalse(PairedExchangeError.disallowedFieldDetected("sleep_hours").userMessage.contains("sleep_hours"))
+        XCTAssertTrue(PairedExchangeError.disallowedFieldDetected("serial").userMessage.contains("序列号"))
+        // Wire envelope must NOT contain plaintext_sha256
+        let rawWire = String(decoding: try JSONEncoder().encode(env), as: UTF8.self)
+        XCTAssertFalse(rawWire.contains("plaintext_sha256"))
+    }
+
+    func testReview3_RepairingRevokedDeviceAndPA03RevokeSourceResetTransferHistoryCleanly() throws {
+        let store = try makeStore(fileName: "repair-reset.sqlite")
+        let secret1 = PairedExchangeProtocol.generatePairingSecretHex()
+        let secret2 = PairedExchangeProtocol.generatePairingSecretHex()
+        let peerId = "mac-repair-01"
+        let recipientId = "iphone-repair-01"
+
+        _ = try store.pairDevice(
+            peerDeviceId: peerId,
+            displayName: "旧 Mac",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret1
+        )
+        let envV2 = try PairedExchangeProtocol.sealEnvelope(
+            dataset: makeMultiCategorySyntheticDataset(observedAt: "2026-12-26T05:00:00Z"),
+            selectedCategoryKey: "device",
+            allowedFields: ["model"],
+            senderDeviceId: peerId,
+            senderDisplayName: "旧 Mac",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret1,
+            packageVersion: 2,
+            transferBatchId: "batch-reused-id"
+        )
+        _ = try store.confirmPendingExchange(try store.stageIncomingEnvelope(envV2))
+        XCTAssertNotNil(try store.fetchPairedDevice(peerDeviceId: peerId)?.lastSyncedAt)
+
+        // Disconnect then re-pair the SAME peer_device_id
+        _ = try store.disconnectPairedDevice(peerDeviceId: peerId)
+        XCTAssertEqual(try store.fetchPairedExchangeTransfers(peerDeviceId: peerId).count, 0)
+
+        let repaired = try store.pairDevice(
+            peerDeviceId: peerId,
+            displayName: "新配对 Mac",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret2
+        )
+        XCTAssertNil(repaired.lastSyncedAt, "Re-pairing must reset lastSyncedAt to nil")
+        XCTAssertNil(try store.fetchPairedDevice(peerDeviceId: peerId)?.lastSyncedAt)
+
+        // Fresh v1 with the SAME batch ID must succeed as .applied (NOT versionDowngradeRejected or duplicateIgnored!)
+        let freshV1 = try PairedExchangeProtocol.sealEnvelope(
+            dataset: makeMultiCategorySyntheticDataset(observedAt: "2026-12-26T04:00:00Z"),
+            selectedCategoryKey: "device",
+            allowedFields: ["model"],
+            senderDeviceId: peerId,
+            senderDisplayName: "不可信发送名",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret2,
+            packageVersion: 1,
+            transferBatchId: "batch-reused-id"
+        )
+        let preview = try store.stageIncomingEnvelope(freshV1)
+        XCTAssertFalse(preview.isDuplicateAlreadyApplied)
+        XCTAssertEqual(preview.trustedSenderDisplayName, "新配对 Mac", "Preview must display locally stored device name")
+        guard case .applied(let sourceId, "batch-reused-id", 1, 2, false) = try store.confirmPendingExchange(preview) else {
+            return XCTFail("Fresh v1 after re-pair must apply cleanly")
+        }
+        XCTAssertEqual(try store.fetchEntries(sourceId: sourceId).count, 2)
+
+        // PA-03 revokeSource(id:) must also clear paired_exchange_transfers referencing that source_id
+        try store.revokeSource(id: sourceId)
+        XCTAssertEqual(try store.fetchSources().count, 0)
+        XCTAssertEqual(try store.fetchPairedExchangeTransfers(peerDeviceId: peerId).count, 0)
+        let reimportPreview = try store.stageIncomingEnvelope(freshV1)
+        XCTAssertFalse(reimportPreview.isDuplicateAlreadyApplied)
+        guard case .applied(_, "batch-reused-id", 1, 2, false) = try store.confirmPendingExchange(reimportPreview) else {
+            return XCTFail("Re-importing after PA-03 revokeSource must apply cleanly")
+        }
+    }
+
+    func testReview4_NarrowingAllowedFieldsReplacesPriorSourceWithZeroDuplicatesOrResidualFields() throws {
+        let store = try makeStore(fileName: "narrow-fields.sqlite")
+        let secret = PairedExchangeProtocol.generatePairingSecretHex()
+        let peerId = "mac-narrow-01"
+        let recipientId = "iphone-narrow-01"
+        _ = try store.pairDevice(
+            peerDeviceId: peerId,
+            displayName: "窄化字段测试 Mac",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret
+        )
+
+        // v1 with ["model", "serial"]
+        let env1 = try PairedExchangeProtocol.sealEnvelope(
+            dataset: makeMultiCategorySyntheticDataset(observedAt: "2026-12-26T04:00:00Z"),
+            selectedCategoryKey: "device",
+            allowedFields: ["model", "serial"],
+            senderDeviceId: peerId,
+            senderDisplayName: "窄化字段测试 Mac",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret,
+            packageVersion: 1,
+            transferBatchId: "narrow-v1"
+        )
+        guard case .applied(let sourceId1, _, 1, 2, false) = try store.confirmPendingExchange(try store.stageIncomingEnvelope(env1)) else {
+            return XCTFail("Expected v1 applied")
+        }
+        XCTAssertEqual(try store.fetchSources().count, 1)
+        XCTAssertEqual(try store.searchSourceEntries(query: "SN-SYNTH-001").count, 1)
+
+        // v2 narrowing allowedFields to ["model"] ONLY -> different scopeId/sourceId!
+        let env2 = try PairedExchangeProtocol.sealEnvelope(
+            dataset: makeMultiCategorySyntheticDataset(observedAt: "2026-12-26T05:00:00Z"),
+            selectedCategoryKey: "device",
+            allowedFields: ["model"],
+            senderDeviceId: peerId,
+            senderDisplayName: "窄化字段测试 Mac",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret,
+            packageVersion: 2,
+            transferBatchId: "narrow-v2"
+        )
+        guard case .applied(let sourceId2, _, 2, 2, true) = try store.confirmPendingExchange(try store.stageIncomingEnvelope(env2)) else {
+            return XCTFail("Expected v2 applied replacing prior source")
+        }
+        XCTAssertNotEqual(sourceId1, sourceId2, "Changing allowedFields changes scopeId/sourceId")
+        XCTAssertEqual(try store.fetchSources().count, 1, "Must NOT leave duplicate space_sources row")
+        XCTAssertEqual(try store.fetchEntries(sourceId: sourceId1).count, 0)
+        let entries2 = try store.fetchEntries(sourceId: sourceId2)
+        XCTAssertEqual(entries2.count, 2)
+        XCTAssertTrue(entries2.allSatisfy { $0.values["serial"] == nil && $0.values["model"] != nil })
+        XCTAssertEqual(try store.searchSourceEntries(query: "SN-SYNTH-001").count, 0, "Excluded serial must be purged from search index")
+    }
+
+    func testReview5_SameOrHigherVersionWithOlderObservedAtRejectedWhileNewerStaysIntact() throws {
+        let store = try makeStore(fileName: "observed-at-downgrade.sqlite")
+        let secret = PairedExchangeProtocol.generatePairingSecretHex()
+        let peerId = "mac-obs-01"
+        let recipientId = "iphone-obs-01"
+        _ = try store.pairDevice(
+            peerDeviceId: peerId,
+            displayName: "时间防倒退 Mac",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret
+        )
+
+        let newerEnv = try PairedExchangeProtocol.sealEnvelope(
+            dataset: makeMultiCategorySyntheticDataset(
+                observedAt: "2026-12-26T06:00:00Z",
+                deviceTitles: ["较新快照 Mac"]
+            ),
+            selectedCategoryKey: "device",
+            allowedFields: ["model"],
+            senderDeviceId: peerId,
+            senderDisplayName: "时间防倒退 Mac",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret,
+            packageVersion: 2,
+            transferBatchId: "obs-newer"
+        )
+        guard case .applied(let sourceId, _, 2, 1, false) = try store.confirmPendingExchange(try store.stageIncomingEnvelope(newerEnv)) else {
+            return XCTFail("Expected newer snapshot applied")
+        }
+
+        // Same version (v2) with older observedAt (05:00Z) -> REJECTED!
+        let sameVerOlderObs = try PairedExchangeProtocol.sealEnvelope(
+            dataset: makeMultiCategorySyntheticDataset(
+                observedAt: "2026-12-26T05:00:00Z",
+                deviceTitles: ["旧时间同版 Mac"]
+            ),
+            selectedCategoryKey: "device",
+            allowedFields: ["model"],
+            senderDeviceId: peerId,
+            senderDisplayName: "时间防倒退 Mac",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret,
+            packageVersion: 2,
+            transferBatchId: "obs-same-ver-older"
+        )
+        XCTAssertThrowsError(try store.stageIncomingEnvelope(sameVerOlderObs)) { error in
+            guard case PairedExchangeError.observedAtDowngradeRejected = error else {
+                return XCTFail("Expected observedAtDowngradeRejected, got \(error)")
+            }
+        }
+
+        // Higher version (v3) with older observedAt (04:00Z) -> ALSO REJECTED!
+        let higherVerOlderObs = try PairedExchangeProtocol.sealEnvelope(
+            dataset: makeMultiCategorySyntheticDataset(
+                observedAt: "2026-12-26T04:00:00Z",
+                deviceTitles: ["旧时间高版 Mac"]
+            ),
+            selectedCategoryKey: "device",
+            allowedFields: ["model"],
+            senderDeviceId: peerId,
+            senderDisplayName: "时间防倒退 Mac",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret,
+            packageVersion: 3,
+            transferBatchId: "obs-higher-ver-older"
+        )
+        XCTAssertThrowsError(try store.stageIncomingEnvelope(higherVerOlderObs)) { error in
+            guard case PairedExchangeError.observedAtDowngradeRejected = error else {
+                return XCTFail("Expected observedAtDowngradeRejected, got \(error)")
+            }
+        }
+
+        XCTAssertEqual(try store.fetchEntries(sourceId: sourceId).map(\.title), ["较新快照 Mac"])
+    }
+
+    func testReview6_CrossPeerAndManualPA03IsolationPlusSourceInstanceAndCategoryNameValidation() throws {
+        let store = try makeStore(fileName: "cross-peer-isolation.sqlite")
+        let secretA = PairedExchangeProtocol.generatePairingSecretHex()
+        let secretB = PairedExchangeProtocol.generatePairingSecretHex()
+        let recipientId = "iphone-iso-01"
+
+        _ = try store.pairDevice(peerDeviceId: "mac-A", displayName: "Mac A", recipientDeviceId: recipientId, pairingSecretHex: secretA)
+        _ = try store.pairDevice(peerDeviceId: "mac-B", displayName: "Mac B", recipientDeviceId: recipientId, pairingSecretHex: secretB)
+
+        // All 3 (Mac A, Mac B, Manual PA-03) share the exact same spaceId ("life-synth") and categoryKey ("device")!
+        let sharedDataset = makeMultiCategorySyntheticDataset(observedAt: "2026-12-26T04:34:00Z")
+        let manualPkgData = try PairedExchangeProtocol.prepareSingleCategoryPackageData(
+            from: sharedDataset,
+            selectedCategoryKey: "device",
+            allowedFields: ["model"]
+        )
+        let manualPkg = try SpacePackageValidator.parse(manualPkgData)
+        _ = try store.applyPackage(manualPkg)
+
+        let envA = try PairedExchangeProtocol.sealEnvelope(
+            dataset: makeMultiCategorySyntheticDataset(observedAt: "2026-12-26T04:34:00Z", deviceTitles: ["Mac A 设备"]),
+            selectedCategoryKey: "device",
+            allowedFields: ["model"],
+            senderDeviceId: "mac-A",
+            senderDisplayName: "Mac A",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secretA,
+            packageVersion: 1,
+            transferBatchId: "iso-A-v1"
+        )
+        guard case .applied(let sourceIdA, _, _, _, _) = try store.confirmPendingExchange(try store.stageIncomingEnvelope(envA)) else {
+            return XCTFail("Expected Mac A applied")
+        }
+
+        let envB = try PairedExchangeProtocol.sealEnvelope(
+            dataset: makeMultiCategorySyntheticDataset(observedAt: "2026-12-26T04:34:00Z", deviceTitles: ["Mac B 设备"]),
+            selectedCategoryKey: "device",
+            allowedFields: ["model"],
+            senderDeviceId: "mac-B",
+            senderDisplayName: "Mac B",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secretB,
+            packageVersion: 1,
+            transferBatchId: "iso-B-v1"
+        )
+        guard case .applied(let sourceIdB, _, _, _, _) = try store.confirmPendingExchange(try store.stageIncomingEnvelope(envB)) else {
+            return XCTFail("Expected Mac B applied")
+        }
+
+        XCTAssertEqual(try store.fetchSources().count, 3)
+
+        // Disconnect Mac A -> ONLY Mac A's source is deleted; Mac B and manual PA-03 stay 100% intact!
+        let receipt = try store.disconnectPairedDevice(peerDeviceId: "mac-A")
+        XCTAssertEqual(receipt.clearedSourceIds, [sourceIdA])
+        let remainingIds = Set((try store.fetchSources()).map(\.id))
+        XCTAssertFalse(remainingIds.contains(sourceIdA))
+        XCTAssertTrue(remainingIds.contains(sourceIdB), "Disconnecting Mac A must NOT delete Mac B")
+        XCTAssertTrue(remainingIds.contains(manualPkg.sourceId), "Disconnecting Mac A must NOT delete manual PA-03 source")
+        XCTAssertEqual(try store.fetchEntries(sourceId: sourceIdB).map(\.title), ["Mac B 设备"])
+        XCTAssertEqual(try store.fetchEntries(sourceId: manualPkg.sourceId).count, 2)
+
+        // Adversarial check: mismatched source_instance or mismatched categoryName MUST be rejected!
+        let mismatchedSourceEnv = try PairedExchangeProtocol.sealRawPackageData(
+            manualPkgData,
+            categoryKey: "device",
+            categoryName: "数码设备",
+            allowedFields: ["model"],
+            entryCount: manualPkg.entryCount,
+            observedAt: manualPkg.observedAt,
+            senderDeviceId: "mac-B",
+            senderDisplayName: "Mac B",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secretB,
+            packageVersion: 2,
+            transferBatchId: "iso-bad-source-inst"
+        )
+        XCTAssertThrowsError(try store.stageIncomingEnvelope(mismatchedSourceEnv)) { error in
+            guard case PairedExchangeError.authenticationFailed = error else {
+                return XCTFail("Expected authenticationFailed for unbound source_instance, got \(error)")
+            }
+        }
+
+        let boundPkgData = try PairedExchangeProtocol.prepareSingleCategoryPackageData(
+            from: sharedDataset,
+            selectedCategoryKey: "device",
+            allowedFields: ["model"],
+            sourceInstanceOverride: PairedExchangeProtocol.pairedSourceInstance(for: "mac-B")
+        )
+        let mismatchedNameEnv = try PairedExchangeProtocol.sealRawPackageData(
+            boundPkgData,
+            categoryKey: "device",
+            categoryName: "伪造分类名",
+            allowedFields: ["model"],
+            entryCount: 2,
+            observedAt: sharedDataset.observedAt,
+            senderDeviceId: "mac-B",
+            senderDisplayName: "Mac B",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secretB,
+            packageVersion: 2,
+            transferBatchId: "iso-bad-cat-name"
+        )
+        XCTAssertThrowsError(try store.stageIncomingEnvelope(mismatchedNameEnv)) { error in
+            guard case PairedExchangeError.authenticationFailed = error else {
+                return XCTFail("Expected authenticationFailed for mismatched categoryName, got \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    func testReview7_ViewModelPreservesPreviewOnStorageFaultDropsStaleCallbacksAndScopesLatestTransfer() throws {
+        let storeFile = "vm-review.sqlite"
+        let seedStore = try makeStore(fileName: storeFile)
+        let secret = PairedExchangeProtocol.generatePairingSecretHex()
+        let peerId = "mac-vm-01"
+        let recipientId = "iphone-vm-01"
+        _ = try seedStore.pairDevice(
+            peerDeviceId: peerId,
+            displayName: "测试主机",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret
+        )
+
+        // 1. Transient .storageFailed preserves pendingPreview so immediate UI retry succeeds once!
+        let faultStore = try makeStore(fileName: storeFile, faultInjector: WriteFaultInjector(remainingFailures: 1))
+        let vm = PairedExchangeViewModel(
+            store: faultStore,
+            clock: makeClock(),
+            localRecipientDeviceId: recipientId
+        )
+        XCTAssertTrue(vm.reload())
+        let env = try PairedExchangeProtocol.sealEnvelope(
+            dataset: makeMultiCategorySyntheticDataset(),
+            selectedCategoryKey: "device",
+            allowedFields: ["model"],
+            senderDeviceId: peerId,
+            senderDisplayName: "测试主机",
+            recipientDeviceId: recipientId,
+            pairingSecretHex: secret,
+            packageVersion: 1,
+            transferBatchId: "vm-retry-batch"
+        )
+        let staged = try XCTUnwrap(vm.stageEnvelope(env))
+        XCTAssertNil(vm.confirmPendingPreview(), "First confirm hits simulated storage fault")
+        XCTAssertNotNil(vm.errorMessage)
+        XCTAssertEqual(vm.pendingPreview, staged, "pendingPreview must stay intact for immediate UI retry")
+
+        // Immediate retry without re-sending succeeds!
+        guard case .applied(_, "vm-retry-batch", 1, 2, false) = vm.confirmPendingPreview() else {
+            return XCTFail("Immediate retry on preserved preview must succeed")
+        }
+        XCTAssertNil(vm.pendingPreview)
+        XCTAssertEqual(vm.latestAppliedTransfer?.peerDeviceId, peerId)
+
+        // 2. Scoped latestAppliedTransfer: pairing a new Mac B does NOT show Mac A's transfer as active latest!
+        let secretB = PairedExchangeProtocol.generatePairingSecretHex()
+        _ = vm.disconnectDevice(peerDeviceId: peerId)
+        XCTAssertNil(vm.latestAppliedTransfer)
+        _ = vm.pairMac(peerDeviceId: "mac-vm-02", displayName: "新 Mac B", pairingSecretHex: secretB)
+        XCTAssertNil(vm.latestAppliedTransfer, "Newly paired Mac B must not inherit prior Mac's transfer")
+
+        // 3. Monotonic listenerGeneration drops stale loopback callbacks after stop/disconnect/wipe/disable!
+        let port = try XCTUnwrap(vm.startLoopbackListener(port: 0))
+        XCTAssertGreaterThan(port, 0)
+        let capturedGen = vm.listenerGeneration
+        vm.stopLoopbackListener()
+        XCTAssertGreaterThan(vm.listenerGeneration, capturedGen)
+        vm.applyLoopbackPreviewIfCurrent(generation: capturedGen, preview: staged)
+        vm.applyLoopbackErrorIfCurrent(generation: capturedGen, message: "STALE-SHOULD-NOT-APPEAR")
+        XCTAssertNil(vm.pendingPreview, "Stale loopback preview must be ignored after stopLoopbackListener")
+        XCTAssertNil(vm.errorMessage, "Stale loopback error must be ignored after stopLoopbackListener")
+
+        let genBeforeWipe = vm.listenerGeneration
+        vm.resetAfterPrivacyWipe()
+        XCTAssertGreaterThan(vm.listenerGeneration, genBeforeWipe)
+        vm.applyLoopbackPreviewIfCurrent(generation: genBeforeWipe, preview: staged)
+        vm.applyLoopbackErrorIfCurrent(generation: genBeforeWipe, message: "STALE-AFTER-WIPE")
+        XCTAssertNil(vm.pendingPreview, "Stale loopback preview must be ignored after resetAfterPrivacyWipe")
+        XCTAssertNil(vm.errorMessage, "Stale loopback error must be ignored after resetAfterPrivacyWipe")
+
+        // 4. Double-start guard on PairedExchangeLoopbackServer
+        let rawServer = PairedExchangeLoopbackServer { _ in
+            PairedExchangeWireAck(status: "ok", message: "ok")
+        }
+        let serverPort = try rawServer.start(port: 0)
+        defer { rawServer.stop() }
+        XCTAssertGreaterThan(serverPort, 0)
+        XCTAssertThrowsError(try rawServer.start(port: 0))
     }
 
     @MainActor

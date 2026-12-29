@@ -7,9 +7,15 @@ struct PairedExchangeScreen: View {
     let spacesViewModel: SpacesViewModel?
 
     @State private var isPairingSheetPresented = false
-    @State private var pairingNameInput = "合成 MacBook Pro"
-    @State private var pairingDeviceIdInput = "mac-synth-01"
+    @State private var pairingNameInput = ""
+    @State private var pairingDeviceIdInput = ""
+    @State private var pairingSecretInput = ""
     @State private var disconnectCandidate: PairedExchangeDevice?
+
+    private var canConfirmPairing: Bool {
+        !pairingNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !pairingDeviceIdInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     init(
         viewModel: PairedExchangeViewModel,
@@ -95,39 +101,20 @@ struct PairedExchangeScreen: View {
                     .font(.headline)
                     .foregroundStyle(.primary)
             } trailing: {
-                let badgeText: String
-                let badgeIcon: String
-                let active: Bool
-                if !viewModel.isFeatureEnabled {
-                    badgeText = "已关闭"
-                    badgeIcon = "slash.circle"
-                    active = false
-                } else if viewModel.pendingPreview != nil {
-                    badgeText = "待确认刷新"
-                    badgeIcon = "checkmark.shield.fill"
-                    active = true
-                } else if viewModel.activeDevice != nil {
-                    badgeText = "已配对"
-                    badgeIcon = "lock.shield.fill"
-                    active = true
-                } else {
-                    badgeText = "未配对"
-                    badgeIcon = "link.badge.plus"
-                    active = false
-                }
-                return Label(badgeText, systemImage: badgeIcon)
+                let badge = viewModel.statusBadge
+                Label(badge.text, systemImage: badge.systemImage)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(active ? Color.white : Color.indigo)
+                    .foregroundStyle(badge.isProminent ? Color.white : Color.indigo)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(active ? Color.indigo : Color.indigo.opacity(0.12))
+                            .fill(badge.isProminent ? Color.indigo : Color.indigo.opacity(0.12))
                     )
                     .accessibilityIdentifier("exchange.header.badge")
             }
 
-            Text("仅通过本机或局域网加密通道刷新单个已选分类；设备授权与每次分类字段预览分开确认，绝不经过公网服务器。")
+            Text("仅限本机安全环回验证（双机局域网需两台签名设备授权后开放）；设备授权与每次分类填写项预览分开确认，绝不经过公网服务器。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -137,6 +124,31 @@ struct PairedExchangeScreen: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("exchange.header.recipient")
+
+            if viewModel.isFeatureEnabled && viewModel.activeDevice != nil {
+                if let port = viewModel.listeningPort {
+                    Button {
+                        viewModel.stopLoopbackListener()
+                    } label: {
+                        Label("停止本机环回接收（127.0.0.1:\(port)）", systemImage: "stop.circle")
+                            .font(.footnote.weight(.semibold).monospacedDigit())
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("exchange.loopback.stopButton")
+                } else {
+                    Button {
+                        _ = viewModel.startLoopbackListener(port: 0)
+                    } label: {
+                        Label("启动本机环回接收验证", systemImage: "antenna.radiowaves.left.and.right")
+                            .font(.footnote.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.indigo)
+                    .accessibilityIdentifier("exchange.loopback.startButton")
+                }
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -230,7 +242,7 @@ struct PairedExchangeScreen: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            previewInfoRow("发送设备", header.senderDisplayName, id: "exchange.preview.sender")
+            previewInfoRow("发送设备", preview.trustedSenderDisplayName, id: "exchange.preview.sender")
             previewInfoRow("接收设备", viewModel.localRecipientDisplayName, id: "exchange.preview.recipient")
             previewInfoRow("仅选分类", "\(header.categoryName)（单分类）", id: "exchange.preview.category")
             previewInfoRow(
@@ -559,15 +571,19 @@ struct PairedExchangeScreen: View {
         NavigationStack {
             Form {
                 Section("第一步：确认授权设备") {
-                    TextField("Mac 显示名称", text: $pairingNameInput)
+                    TextField("例如：我的 MacBook Pro", text: $pairingNameInput)
                         .accessibilityIdentifier("exchange.pairSheet.nameField")
-                    TextField("设备标识", text: $pairingDeviceIdInput)
+                    TextField("输入 Mac 端显示的设备标识", text: $pairingDeviceIdInput)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .accessibilityIdentifier("exchange.pairSheet.idField")
+                    TextField("可选：粘贴 64 位配对密钥（留空自动生成）", text: $pairingSecretInput)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .accessibilityIdentifier("exchange.pairSheet.secretField")
                 }
                 Section {
-                    Text("确认后将为这台 Mac 生成独立本机密钥与 6 位核对码；后续每次刷新仍需单独预览分类与填写项。")
+                    Text("确认后将为这台 Mac 生成或绑定独立本机密钥与 6 位核对码；后续每次刷新仍需单独预览分类与填写项。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -577,6 +593,9 @@ struct PairedExchangeScreen: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {
+                        pairingNameInput = ""
+                        pairingDeviceIdInput = ""
+                        pairingSecretInput = ""
                         isPairingSheetPresented = false
                     }
                     .frame(minHeight: 44)
@@ -584,14 +603,22 @@ struct PairedExchangeScreen: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("确认配对") {
-                        let secret = PairedExchangeProtocol.generatePairingSecretHex()
-                        _ = viewModel.pairMac(
+                        let trimmedSecret = pairingSecretInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let secret = trimmedSecret.isEmpty
+                            ? PairedExchangeProtocol.generatePairingSecretHex()
+                            : trimmedSecret
+                        if viewModel.pairMac(
                             peerDeviceId: pairingDeviceIdInput,
                             displayName: pairingNameInput,
                             pairingSecretHex: secret
-                        )
-                        isPairingSheetPresented = false
+                        ) != nil {
+                            pairingNameInput = ""
+                            pairingDeviceIdInput = ""
+                            pairingSecretInput = ""
+                            isPairingSheetPresented = false
+                        }
                     }
+                    .disabled(!canConfirmPairing)
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("exchange.pairSheet.confirm")
                 }

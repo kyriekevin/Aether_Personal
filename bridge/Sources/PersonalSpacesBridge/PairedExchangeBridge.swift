@@ -111,7 +111,6 @@ public struct BridgeExchangeEnvelopeHeader: Equatable, Sendable, Codable {
     public let observedAt: String
     public let saltHex: String
     public let nonceHex: String
-    public let plaintextSha256: String
 
     enum CodingKeys: String, CodingKey {
         case protocolVersion = "protocol_version"
@@ -127,7 +126,6 @@ public struct BridgeExchangeEnvelopeHeader: Equatable, Sendable, Codable {
         case observedAt = "observed_at"
         case saltHex = "salt_hex"
         case nonceHex = "nonce_hex"
-        case plaintextSha256 = "plaintext_sha256"
     }
 }
 
@@ -169,7 +167,11 @@ public enum PairedExchangeBridgeService {
 
     public static func isStrictLoopbackHost(_ rawHost: String) -> Bool {
         let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return host == "127.0.0.1" || host == "::1" || host == "localhost"
+        return host == "127.0.0.1" || host == "localhost"
+    }
+
+    public static func pairedSourceInstance(for senderDeviceId: String) -> String {
+        "paired-exchange:\(senderDeviceId.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 
     public static func assertSyntheticPathAllowed(_ path: String) throws {
@@ -201,7 +203,8 @@ public enum PairedExchangeBridgeService {
         from dataset: BridgeExchangeDataset,
         selectedCategoryKey: String,
         allowedFields: [String],
-        observedAtOverride: String? = nil
+        observedAtOverride: String? = nil,
+        sourceInstanceOverride: String? = nil
     ) throws -> (data: Data, categoryName: String, effectiveFields: [String], entryCount: Int, observedAt: String) {
         let normalizedKey = selectedCategoryKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedKey.isEmpty,
@@ -210,6 +213,12 @@ public enum PairedExchangeBridgeService {
         }
         guard category.kind == "business" else {
             throw BridgeError(code: .accessDenied, message: "禁止外发非业务分类 \(category.categoryKey)")
+        }
+        let effectiveSourceInstance: String
+        if let override = sourceInstanceOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !override.isEmpty {
+            effectiveSourceInstance = override
+        } else {
+            effectiveSourceInstance = dataset.sourceInstance
         }
 
         let observedAt = observedAtOverride ?? dataset.observedAt
@@ -280,7 +289,7 @@ public enum PairedExchangeBridgeService {
             "entry_count": .int(Int64(filteredEntries.count)),
             "entries": .array(fpEntryValues),
             "observed_at": .string(observedAt),
-            "source_instance": .string(dataset.sourceInstance),
+            "source_instance": .string(effectiveSourceInstance),
             "space_id": .string(dataset.spaceId)
         ])
         let contentFP = sha256Hex(of: Data(fpPayload.canonicalJSONString().utf8))
@@ -288,7 +297,7 @@ public enum PairedExchangeBridgeService {
         let root = JSONValue.object([
             "package_version": .int(1),
             "kind": .string("personal.readonly-space-package"),
-            "source_instance": .string(dataset.sourceInstance),
+            "source_instance": .string(effectiveSourceInstance),
             "space": .object([
                 "id": .string(dataset.spaceId),
                 "name": .string(dataset.spaceName)
@@ -338,34 +347,38 @@ public enum PairedExchangeBridgeService {
         guard let pairingKeyData = dataFromHex(pairingSecretHex), pairingKeyData.count == 32 else {
             throw BridgeError(code: .invalidArguments, message: "--pairing-secret 必须是 64 位十六进制密钥（32 字节）")
         }
+        let normalizedCategoryKey = selectedCategoryKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedSenderId = senderDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedSenderId.isEmpty else {
+            throw BridgeError(code: .invalidArguments, message: "--peer-device-id 不能为空")
+        }
 
         let prepared = try prepareSingleCategoryPackageData(
             from: dataset,
-            selectedCategoryKey: selectedCategoryKey,
+            selectedCategoryKey: normalizedCategoryKey,
             allowedFields: allowedFields,
-            observedAtOverride: observedAtOverride
+            observedAtOverride: observedAtOverride,
+            sourceInstanceOverride: pairedSourceInstance(for: normalizedSenderId)
         )
 
         let saltData = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
         let nonce = ChaChaPoly.Nonce()
         let nonceData = Data(nonce)
-        let plaintextHash = sha256Hex(of: prepared.data)
 
         let header = BridgeExchangeEnvelopeHeader(
             protocolVersion: BridgeExchangeEnvelopeHeader.currentProtocolVersion,
             transferBatchId: transferBatchId,
-            senderDeviceId: senderDeviceId,
+            senderDeviceId: normalizedSenderId,
             senderDisplayName: senderDisplayName,
             recipientDeviceId: recipientDeviceId,
-            categoryKey: selectedCategoryKey,
+            categoryKey: normalizedCategoryKey,
             categoryName: prepared.categoryName,
             allowedFields: prepared.effectiveFields,
             packageVersion: packageVersion,
             entryCount: prepared.entryCount,
             observedAt: prepared.observedAt,
             saltHex: hexString(from: saltData),
-            nonceHex: hexString(from: nonceData),
-            plaintextSha256: plaintextHash
+            nonceHex: hexString(from: nonceData)
         )
 
         let (encKey, macKey) = deriveSessionKeys(
@@ -403,10 +416,13 @@ public enum PairedExchangeBridgeService {
         guard isStrictLoopbackHost(host) else {
             throw BridgeError(
                 code: .accessDenied,
-                message: "仅允许本机回环地址（127.0.0.1 / ::1 / localhost），已拒绝公网地址：\(host)"
+                message: "仅允许本机回环地址（127.0.0.1 / localhost），已拒绝公网地址：\(host)"
             )
         }
         let payloadData = try JSONEncoder().encode(envelope)
+        guard !payloadData.isEmpty, payloadData.count <= maxFrameBytes else {
+            throw BridgeError(code: .invalidArguments, message: "传输信封超出单帧大小上限")
+        }
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else {
             throw BridgeError(code: .backendError, message: "无法创建本机回环连接")
@@ -498,7 +514,6 @@ public enum PairedExchangeBridgeService {
             "nonce_hex": .string(header.nonceHex.lowercased()),
             "observed_at": .string(header.observedAt),
             "package_version": .int(Int64(header.packageVersion)),
-            "plaintext_sha256": .string(header.plaintextSha256.lowercased()),
             "protocol_version": .int(Int64(header.protocolVersion)),
             "recipient_device_id": .string(header.recipientDeviceId),
             "salt_hex": .string(header.saltHex.lowercased()),

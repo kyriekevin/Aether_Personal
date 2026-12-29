@@ -14,7 +14,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('preference_memory_epoch', 0);
             INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('brief_source_epoch', 0);
             INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('brief_generation_enabled', 1);
-            INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('paired_exchange_enabled', 1);
+            INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('paired_exchange_enabled', 0);
             """)
     }
 

@@ -149,9 +149,18 @@ public struct PairedExchangeDevice: Identifiable, Equatable, Sendable, Codable {
 
 public enum PairedExchangeTransferStatus: String, Codable, Sendable, Equatable {
     case applied
-    case rejectedDowngrade = "rejected_downgrade"
-    case rejectedRevoked = "rejected_revoked"
-    case failedInterrupted = "failed_interrupted"
+}
+
+public struct PairedExchangeStatusBadge: Equatable, Sendable {
+    public let text: String
+    public let systemImage: String
+    public let isProminent: Bool
+
+    public init(text: String, systemImage: String, isProminent: Bool) {
+        self.text = text
+        self.systemImage = systemImage
+        self.isProminent = isProminent
+    }
 }
 
 public struct PairedExchangeTransferRecord: Identifiable, Equatable, Sendable, Codable {
@@ -215,7 +224,6 @@ public struct PairedExchangeEnvelopeHeader: Equatable, Sendable, Codable {
     public let observedAt: String
     public let saltHex: String
     public let nonceHex: String
-    public let plaintextSha256: String
 
     public init(
         protocolVersion: Int = PairedExchangeEnvelopeHeader.currentProtocolVersion,
@@ -230,8 +238,7 @@ public struct PairedExchangeEnvelopeHeader: Equatable, Sendable, Codable {
         entryCount: Int,
         observedAt: String,
         saltHex: String,
-        nonceHex: String,
-        plaintextSha256: String
+        nonceHex: String
     ) {
         self.protocolVersion = protocolVersion
         self.transferBatchId = transferBatchId
@@ -246,7 +253,6 @@ public struct PairedExchangeEnvelopeHeader: Equatable, Sendable, Codable {
         self.observedAt = observedAt
         self.saltHex = saltHex
         self.nonceHex = nonceHex
-        self.plaintextSha256 = plaintextSha256
     }
 
     enum CodingKeys: String, CodingKey {
@@ -263,7 +269,6 @@ public struct PairedExchangeEnvelopeHeader: Equatable, Sendable, Codable {
         case observedAt = "observed_at"
         case saltHex = "salt_hex"
         case nonceHex = "nonce_hex"
-        case plaintextSha256 = "plaintext_sha256"
     }
 }
 
@@ -300,17 +305,20 @@ public struct PendingPairedExchangePreview: Identifiable, Equatable, Sendable {
 
     public let header: PairedExchangeEnvelopeHeader
     public let package: SpacePackage
+    public let trustedSenderDisplayName: String
     public let currentAppliedVersion: Int?
     public let isDuplicateAlreadyApplied: Bool
 
     public init(
         header: PairedExchangeEnvelopeHeader,
         package: SpacePackage,
+        trustedSenderDisplayName: String? = nil,
         currentAppliedVersion: Int?,
         isDuplicateAlreadyApplied: Bool
     ) {
         self.header = header
         self.package = package
+        self.trustedSenderDisplayName = trustedSenderDisplayName ?? header.senderDisplayName
         self.currentAppliedVersion = currentAppliedVersion
         self.isDuplicateAlreadyApplied = isDuplicateAlreadyApplied
     }
@@ -375,6 +383,7 @@ public enum PairedExchangeError: Error, Equatable, Sendable {
     case interruptedTransfer(String)
     case packageValidationFailed(SpacePackageError)
     case versionDowngradeRejected(incomingVersion: Int, currentVersion: Int)
+    case observedAtDowngradeRejected(incomingObservedAt: String, currentObservedAt: String)
     case storageFailed(String)
 
     public var userMessage: String {
@@ -382,15 +391,18 @@ public enum PairedExchangeError: Error, Equatable, Sendable {
         case .featureDisabled:
             return "配对设备刷新已关闭，已退回文件手动导入"
         case .publicNetworkDisallowed:
-            return "仅允许本机回环或局域网已配对设备传输，已拒绝外部地址"
-        case .categoryNotFound(let key):
-            return "所选分类（\(key)）不存在，已取消发送"
+            return "仅限本机安全环回验证（双机局域网需两台签名设备授权后开放），已拒绝外部地址"
+        case .categoryNotFound:
+            return "所选分类不存在，已取消发送"
         case .multipleCategoriesDisallowed:
             return "每次刷新只能发送一个分类，已拒收多分类包"
-        case .unselectedCategoryDetected(let key):
-            return "检测到未选分类（\(key)），已整包拒收"
+        case .unselectedCategoryDetected:
+            return "检测到未选分类的内容，已整包拒收"
         case .disallowedFieldDetected(let field):
-            return "检测到未授权填写项（\(field)），已整包拒收"
+            if let localized = PairedExchangeFieldCopy.knownDisplayName(for: field) {
+                return "检测到未授权填写项（\(localized)），已整包拒收"
+            }
+            return "检测到未授权的填写项，已整包拒收"
         case .unpairedOrUnknownDevice:
             return "发送方尚未与本机配对，已拒绝接收"
         case .deviceRevoked:
@@ -407,6 +419,8 @@ public enum PairedExchangeError: Error, Equatable, Sendable {
             return pkgErr.userMessage
         case .versionDowngradeRejected(let incoming, let current):
             return "收到较旧版本（第 \(incoming) 版），已拒绝覆盖当前第 \(current) 版"
+        case .observedAtDowngradeRejected:
+            return "收到采集时间早于当前版本的刷新包，已拒绝覆盖较新内容"
         case .storageFailed:
             return "本机写入失败，已保留原有内容，请重试"
         }
@@ -414,7 +428,7 @@ public enum PairedExchangeError: Error, Equatable, Sendable {
 }
 
 public enum PairedExchangeFieldCopy {
-    public static func displayName(for fieldKey: String) -> String {
+    public static func knownDisplayName(for fieldKey: String) -> String? {
         switch fieldKey {
         case "model": return "型号"
         case "serial": return "序列号"
@@ -424,8 +438,13 @@ public enum PairedExchangeFieldCopy {
         case "warranty_until": return "保修截止"
         case "color": return "颜色"
         case "storage": return "容量"
-        default: return fieldKey
+        case "author": return "作者"
+        default: return nil
         }
+    }
+
+    public static func displayName(for fieldKey: String) -> String {
+        knownDisplayName(for: fieldKey) ?? fieldKey
     }
 
     public static func summaryLine(for allowedFields: [String]) -> String {

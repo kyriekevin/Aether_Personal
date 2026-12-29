@@ -55,8 +55,20 @@ public final class PairedExchangeLoopbackServer: @unchecked Sendable {
     }
 
     public func start(port requestedPort: UInt16 = 0) throws -> UInt16 {
+        let alreadyRunning: Bool = lock.withLock {
+            if isRunning || listenFD >= 0 {
+                return true
+            }
+            isRunning = true
+            return false
+        }
+        guard !alreadyRunning else {
+            throw PairedExchangeError.interruptedTransfer("本机回环监听已在运行")
+        }
+
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else {
+            lock.withLock { isRunning = false }
             throw PairedExchangeError.interruptedTransfer("无法创建本机回环监听套接字")
         }
         var reuse: Int32 = 1
@@ -78,10 +90,12 @@ public final class PairedExchangeLoopbackServer: @unchecked Sendable {
         }
         guard bindResult == 0 else {
             Darwin.close(fd)
+            lock.withLock { isRunning = false }
             throw PairedExchangeError.interruptedTransfer("本机回环端口绑定失败")
         }
         guard Darwin.listen(fd, 16) == 0 else {
             Darwin.close(fd)
+            lock.withLock { isRunning = false }
             throw PairedExchangeError.interruptedTransfer("本机回环监听启动失败")
         }
 
@@ -94,6 +108,7 @@ public final class PairedExchangeLoopbackServer: @unchecked Sendable {
         }
         guard getsockResult == 0 else {
             Darwin.close(fd)
+            lock.withLock { isRunning = false }
             throw PairedExchangeError.interruptedTransfer("无法读取本机回环监听端口")
         }
 
@@ -201,6 +216,7 @@ public final class PairedExchangeLoopbackServer: @unchecked Sendable {
     }
 
     static func writeFrame(_ payload: Data, to fd: Int32, truncateAfterBytes: Int?) -> Bool {
+        guard !payload.isEmpty, payload.count <= maxFrameBytes else { return false }
         let len = UInt32(payload.count)
         var framed = Data(capacity: 4 + payload.count)
         framed.append(UInt8((len >> 24) & 0xFF))

@@ -4,7 +4,7 @@ import Observation
 @MainActor
 @Observable
 public final class PairedExchangeViewModel {
-    public private(set) var isFeatureEnabled: Bool = true
+    public private(set) var isFeatureEnabled: Bool = false
     public private(set) var devices: [PairedExchangeDevice] = []
     public private(set) var transfers: [PairedExchangeTransferRecord] = []
     public private(set) var pendingPreview: PendingPairedExchangePreview?
@@ -12,6 +12,7 @@ public final class PairedExchangeViewModel {
     public private(set) var disconnectNotice: String?
     public private(set) var errorMessage: String?
     public private(set) var listeningPort: UInt16?
+    public private(set) var listenerGeneration: UInt64 = 0
     public let localRecipientDeviceId: String
     public let localRecipientDisplayName: String
 
@@ -52,7 +53,59 @@ public final class PairedExchangeViewModel {
     }
 
     public var latestAppliedTransfer: PairedExchangeTransferRecord? {
-        transfers.first { $0.status == .applied }
+        guard let activePeerId = activeDevice?.peerDeviceId else { return nil }
+        return transfers.first { $0.status == .applied && $0.peerDeviceId == activePeerId }
+    }
+
+    public var statusBadge: PairedExchangeStatusBadge {
+        if !isFeatureEnabled {
+            return PairedExchangeStatusBadge(
+                text: "已关闭",
+                systemImage: "slash.circle",
+                isProminent: false
+            )
+        }
+        if pendingPreview != nil {
+            return PairedExchangeStatusBadge(
+                text: "待确认刷新",
+                systemImage: "checkmark.shield.fill",
+                isProminent: true
+            )
+        }
+        if activeDevice != nil {
+            return PairedExchangeStatusBadge(
+                text: "已配对",
+                systemImage: "lock.shield.fill",
+                isProminent: false
+            )
+        }
+        return PairedExchangeStatusBadge(
+            text: "未配对",
+            systemImage: "link.badge.plus",
+            isProminent: false
+        )
+    }
+
+    /// Applies a loopback preview only if `generation` matches the current monotonic listener generation.
+    public func applyLoopbackPreviewIfCurrent(
+        generation: UInt64,
+        preview: PendingPairedExchangePreview
+    ) {
+        guard generation == listenerGeneration else { return }
+        pendingPreview = preview
+        errorMessage = nil
+        statusMessage = preview.isDuplicateAlreadyApplied
+            ? "该批次（第 \(preview.header.packageVersion) 版）已接收，确认后不会重复写入"
+            : "已收到来自「\(preview.trustedSenderDisplayName)」的单分类刷新，请核对填写项后确认"
+    }
+
+    /// Applies a loopback error message only if `generation` matches the current monotonic listener generation.
+    public func applyLoopbackErrorIfCurrent(
+        generation: UInt64,
+        message: String
+    ) {
+        guard generation == listenerGeneration else { return }
+        errorMessage = message
     }
 
     public func formatObserved(_ iso: String) -> String {
@@ -95,6 +148,7 @@ public final class PairedExchangeViewModel {
             try activeStore.setPairedExchangeEnabled(enabled)
             isFeatureEnabled = enabled
             if !enabled {
+                listenerGeneration &+= 1
                 pendingPreview = nil
                 stopLoopbackListener()
                 statusMessage = "已关闭配对设备刷新，可继续在「空间」使用文件手动导入"
@@ -153,7 +207,7 @@ public final class PairedExchangeViewModel {
             if preview.isDuplicateAlreadyApplied {
                 statusMessage = "该批次（第 \(preview.header.packageVersion) 版）已接收，确认后不会重复写入"
             } else {
-                statusMessage = "已核验来自「\(preview.header.senderDisplayName)」的单分类刷新，请核对字段后确认"
+                statusMessage = "已核验来自「\(preview.trustedSenderDisplayName)」的单分类刷新，请核对填写项后确认"
             }
             return preview
         } catch let err as PairedExchangeError {
@@ -203,12 +257,16 @@ public final class PairedExchangeViewModel {
             }
             return outcome
         } catch let err as PairedExchangeError {
-            pendingPreview = nil
+            if case .storageFailed = err {
+                // Keep validated pendingPreview intact so the owner can retry directly from UI.
+            } else {
+                pendingPreview = nil
+            }
             errorMessage = err.userMessage
             return nil
         } catch {
-            pendingPreview = nil
-            errorMessage = "本机写入失败，已保留原有内容"
+            // Keep validated pendingPreview intact on transient storage failures for immediate retry.
+            errorMessage = "本机写入失败，已保留原有内容，请重试"
             return nil
         }
     }
@@ -227,6 +285,7 @@ public final class PairedExchangeViewModel {
         }
         do {
             let receipt = try activeStore.disconnectPairedDevice(peerDeviceId: peerDeviceId)
+            listenerGeneration &+= 1
             pendingPreview = nil
             errorMessage = nil
             statusMessage = "已断开「\(receipt.displayName)」并清空本机授权缓存（\(receipt.clearedEntryCount) 条）"
@@ -260,13 +319,14 @@ public final class PairedExchangeViewModel {
             return nil
         }
         stopLoopbackListener()
+        let capturedGeneration = listenerGeneration
 
         let boxStore = activeStore
         let newServer = PairedExchangeLoopbackServer { [weak self] frameResult in
             switch frameResult {
             case .failure(let err):
                 Task { @MainActor [weak self] in
-                    self?.errorMessage = err.userMessage
+                    self?.applyLoopbackErrorIfCurrent(generation: capturedGeneration, message: err.userMessage)
                 }
                 return PairedExchangeWireAck(
                     status: "interrupted",
@@ -280,7 +340,7 @@ public final class PairedExchangeViewModel {
                 } catch {
                     let msg = PairedExchangeError.interruptedTransfer("报文解析失败").userMessage
                     Task { @MainActor [weak self] in
-                        self?.errorMessage = msg
+                        self?.applyLoopbackErrorIfCurrent(generation: capturedGeneration, message: msg)
                     }
                     return PairedExchangeWireAck(
                         status: "rejected",
@@ -291,11 +351,7 @@ public final class PairedExchangeViewModel {
                 do {
                     let preview = try boxStore.stageIncomingEnvelope(envelope)
                     Task { @MainActor [weak self] in
-                        self?.pendingPreview = preview
-                        self?.errorMessage = nil
-                        self?.statusMessage = preview.isDuplicateAlreadyApplied
-                            ? "该批次（第 \(preview.header.packageVersion) 版）已接收，确认后不会重复写入"
-                            : "已收到来自「\(preview.header.senderDisplayName)」的单分类刷新，请核对字段后确认"
+                        self?.applyLoopbackPreviewIfCurrent(generation: capturedGeneration, preview: preview)
                     }
                     return PairedExchangeWireAck(
                         status: preview.isDuplicateAlreadyApplied ? "duplicate_staged" : "staged_for_approval",
@@ -308,14 +364,14 @@ public final class PairedExchangeViewModel {
                     let code: String
                     switch err {
                     case .deviceRevoked: code = "device_revoked"
-                    case .versionDowngradeRejected: code = "version_downgrade"
+                    case .versionDowngradeRejected, .observedAtDowngradeRejected: code = "version_downgrade"
                     case .featureDisabled: code = "feature_disabled"
                     case .unselectedCategoryDetected, .multipleCategoriesDisallowed: code = "unselected_category"
                     case .disallowedFieldDetected: code = "disallowed_field"
                     default: code = "rejected"
                     }
                     Task { @MainActor [weak self] in
-                        self?.errorMessage = err.userMessage
+                        self?.applyLoopbackErrorIfCurrent(generation: capturedGeneration, message: err.userMessage)
                     }
                     return PairedExchangeWireAck(
                         status: "rejected",
@@ -327,7 +383,7 @@ public final class PairedExchangeViewModel {
                 } catch {
                     let msg = "接收校验失败，已保留原有内容"
                     Task { @MainActor [weak self] in
-                        self?.errorMessage = msg
+                        self?.applyLoopbackErrorIfCurrent(generation: capturedGeneration, message: msg)
                     }
                     return PairedExchangeWireAck(
                         status: "rejected",
@@ -354,12 +410,14 @@ public final class PairedExchangeViewModel {
     }
 
     public func stopLoopbackListener() {
+        listenerGeneration &+= 1
         server?.stop()
         server = nil
         listeningPort = nil
     }
 
     public func resetAfterPrivacyWipe() {
+        listenerGeneration &+= 1
         pendingPreview = nil
         statusMessage = nil
         disconnectNotice = nil

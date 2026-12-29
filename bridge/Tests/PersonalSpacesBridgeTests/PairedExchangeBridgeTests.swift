@@ -116,7 +116,7 @@ final class PairedExchangeBridgeTests: XCTestCase {
         let rc = BridgeCLI.run(arguments: [
             "exchange-prepare",
             "--dataset", datasetURL.path,
-            "--category", "device",
+            "--category", "  device  ",
             "--allow-fields", "model,serial,note,purchased_on",
             "--peer-device-id", "mac-cli-01",
             "--peer-name", "合成 MacBook Pro",
@@ -133,6 +133,14 @@ final class PairedExchangeBridgeTests: XCTestCase {
         XCTAssertFalse(envText.contains("MacBook Pro 14（合成）"), "Envelope ciphertext must not leak plaintext")
         XCTAssertFalse(envText.contains("sleep_hours"))
         XCTAssertFalse(envText.contains("card_last4"))
+        XCTAssertFalse(envText.contains("plaintext_sha256"), "Cleartext header must not include unsalted plaintext_sha256")
+        let decodedEnv = try JSONDecoder().decode(BridgeExchangeEnvelope.self, from: envData)
+        XCTAssertEqual(decodedEnv.header.categoryKey, "device", "header.categoryKey must be trimmed")
+
+        // Strict IPv4 loopback only (no silent ::1 -> IPv4 mismatch)
+        XCTAssertTrue(PairedExchangeBridgeService.isStrictLoopbackHost("127.0.0.1"))
+        XCTAssertTrue(PairedExchangeBridgeService.isStrictLoopbackHost("localhost"))
+        XCTAssertFalse(PairedExchangeBridgeService.isStrictLoopbackHost("::1"))
 
         // Public host MUST be refused (exit code accessDenied = 12)
         let publicRC = BridgeCLI.run(arguments: [

@@ -10,7 +10,11 @@ public enum PairedExchangeProtocol {
 
     public static func isStrictLoopbackHost(_ rawHost: String) -> Bool {
         let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return host == "127.0.0.1" || host == "::1" || host == "localhost"
+        return host == "127.0.0.1" || host == "localhost"
+    }
+
+    public static func pairedSourceInstance(for senderDeviceId: String) -> String {
+        "paired-exchange:\(senderDeviceId.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 
     // MARK: - Pairing Secret & 6-Digit Verification Fingerprint
@@ -37,7 +41,8 @@ public enum PairedExchangeProtocol {
     public static func prepareSingleCategoryPackageData(
         from dataset: PairedExchangeDataset,
         selectedCategoryKey: String,
-        allowedFields: [String]
+        allowedFields: [String],
+        sourceInstanceOverride: String? = nil
     ) throws -> Data {
         let normalizedKey = selectedCategoryKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedKey.isEmpty,
@@ -47,6 +52,10 @@ public enum PairedExchangeProtocol {
         guard category.kind == SpacePackage.businessCategoryKind else {
             throw PairedExchangeError.unselectedCategoryDetected(category.categoryKey)
         }
+        let effectiveSourceInstance = sourceInstanceOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty == false
+            ? sourceInstanceOverride!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : dataset.sourceInstance
 
         let categoryDeclaredFields = Set(category.fields)
         let permittedFieldSet = Set(
@@ -112,7 +121,7 @@ public enum PairedExchangeProtocol {
         }
 
         let contentFP = SpacePackageValidator.computeContentFingerprint(
-            sourceInstance: dataset.sourceInstance,
+            sourceInstance: effectiveSourceInstance,
             spaceId: dataset.spaceId,
             observedAt: dataset.observedAt,
             entries: packageEntries
@@ -121,7 +130,7 @@ public enum PairedExchangeProtocol {
         let root = PackageValue.object([
             "package_version": .int(Int64(SpacePackage.currentVersion)),
             "kind": .string(SpacePackage.expectedKind),
-            "source_instance": .string(dataset.sourceInstance),
+            "source_instance": .string(effectiveSourceInstance),
             "space": .object([
                 "id": .string(dataset.spaceId),
                 "name": .string(dataset.spaceName)
@@ -167,13 +176,20 @@ public enum PairedExchangeProtocol {
         packageVersion: Int,
         transferBatchId: String = UUID().uuidString.lowercased()
     ) throws -> PairedExchangeEnvelope {
-        guard let category = dataset.categories.first(where: { $0.categoryKey == selectedCategoryKey }) else {
+        let normalizedKey = selectedCategoryKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedSenderId = senderDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedKey.isEmpty,
+              let category = dataset.categories.first(where: { $0.categoryKey == normalizedKey }) else {
             throw PairedExchangeError.categoryNotFound(selectedCategoryKey)
+        }
+        guard !normalizedSenderId.isEmpty else {
+            throw PairedExchangeError.authenticationFailed("发送设备标识不能为空")
         }
         let plaintextData = try prepareSingleCategoryPackageData(
             from: dataset,
-            selectedCategoryKey: selectedCategoryKey,
-            allowedFields: allowedFields
+            selectedCategoryKey: normalizedKey,
+            allowedFields: allowedFields,
+            sourceInstanceOverride: pairedSourceInstance(for: normalizedSenderId)
         )
         let parsed = try SpacePackageValidator.parse(plaintextData)
         let effectiveFields = parsed.categories.first?.fields.sorted() ?? []
@@ -185,7 +201,7 @@ public enum PairedExchangeProtocol {
             allowedFields: effectiveFields,
             entryCount: parsed.entryCount,
             observedAt: parsed.observedAt,
-            senderDeviceId: senderDeviceId,
+            senderDeviceId: normalizedSenderId,
             senderDisplayName: senderDisplayName,
             recipientDeviceId: recipientDeviceId,
             pairingSecretHex: pairingSecretHex,
@@ -219,7 +235,6 @@ public enum PairedExchangeProtocol {
         let saltData = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
         let nonce = ChaChaPoly.Nonce()
         let nonceData = Data(nonce)
-        let plaintextHash = sha256Hex(of: plaintextData)
 
         let header = PairedExchangeEnvelopeHeader(
             protocolVersion: PairedExchangeEnvelopeHeader.currentProtocolVersion,
@@ -227,15 +242,14 @@ public enum PairedExchangeProtocol {
             senderDeviceId: senderDeviceId,
             senderDisplayName: senderDisplayName,
             recipientDeviceId: recipientDeviceId,
-            categoryKey: categoryKey,
+            categoryKey: categoryKey.trimmingCharacters(in: .whitespacesAndNewlines),
             categoryName: categoryName,
             allowedFields: allowedFields.sorted(),
             packageVersion: packageVersion,
             entryCount: entryCount,
             observedAt: observedAt,
             saltHex: hexString(from: saltData),
-            nonceHex: hexString(from: nonceData),
-            plaintextSha256: plaintextHash
+            nonceHex: hexString(from: nonceData)
         )
 
         let (encKey, macKey) = deriveSessionKeys(
@@ -316,10 +330,6 @@ public enum PairedExchangeProtocol {
             throw PairedExchangeError.authenticationFailed("密文解密校验失败")
         }
 
-        guard sha256Hex(of: plaintextData) == header.plaintextSha256.lowercased() else {
-            throw PairedExchangeError.authenticationFailed("明文摘要与信封头不一致")
-        }
-
         // Reuse full PA-03 package validator (allow-list, unknown keys, session markers, SHA-256 fingerprint)
         let package: SpacePackage
         do {
@@ -328,12 +338,21 @@ public enum PairedExchangeProtocol {
             throw PairedExchangeError.packageValidationFailed(pkgErr)
         }
 
+        // Bind source_instance strictly to senderDeviceId to guarantee cross-peer and manual PA-03 isolation.
+        let expectedSourceInstance = pairedSourceInstance(for: header.senderDeviceId)
+        guard package.sourceInstance == expectedSourceInstance else {
+            throw PairedExchangeError.authenticationFailed("来源实例与发送设备标识不一致")
+        }
+
         // Defense-in-depth AC1 receiver verification: strictly single category + allow-listed fields only.
         guard package.categories.count == 1, let onlyCategory = package.categories.first else {
             throw PairedExchangeError.multipleCategoriesDisallowed(package.categories.count)
         }
         guard onlyCategory.categoryKey == header.categoryKey else {
             throw PairedExchangeError.unselectedCategoryDetected(onlyCategory.categoryKey)
+        }
+        guard onlyCategory.categoryName == header.categoryName else {
+            throw PairedExchangeError.authenticationFailed("信封分类名称与包内分类名称不一致")
         }
         let headerFieldSet = Set(header.allowedFields)
         for field in onlyCategory.fields where !headerFieldSet.contains(field) {
@@ -367,7 +386,6 @@ public enum PairedExchangeProtocol {
             "nonce_hex": .string(header.nonceHex.lowercased()),
             "observed_at": .string(header.observedAt),
             "package_version": .int(Int64(header.packageVersion)),
-            "plaintext_sha256": .string(header.plaintextSha256.lowercased()),
             "protocol_version": .int(Int64(header.protocolVersion)),
             "recipient_device_id": .string(header.recipientDeviceId),
             "salt_hex": .string(header.saltHex.lowercased()),

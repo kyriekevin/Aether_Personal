@@ -391,32 +391,13 @@ struct SpacesScreen: View {
     }
 
     private func pairedExchangeEntryCard(_ exchangeVM: PairedExchangeViewModel) -> some View {
-        let badgeText: String
-        let badgeIcon: String
-        let isHighlighted: Bool
-        if !exchangeVM.isFeatureEnabled {
-            badgeText = "已关闭"
-            badgeIcon = "slash.circle"
-            isHighlighted = false
-        } else if exchangeVM.pendingPreview != nil {
-            badgeText = "待确认刷新"
-            badgeIcon = "checkmark.shield.fill"
-            isHighlighted = true
-        } else if exchangeVM.activeDevice != nil {
-            badgeText = "已配对"
-            badgeIcon = "lock.shield.fill"
-            isHighlighted = false
-        } else {
-            badgeText = "未配对"
-            badgeIcon = "link.badge.plus"
-            isHighlighted = false
-        }
+        let badge = exchangeVM.statusBadge
 
         let summaryText: String
         if !exchangeVM.isFeatureEnabled {
             summaryText = "配对刷新已关闭 · 可继续使用下方文件手动导入"
         } else if let preview = exchangeVM.pendingPreview {
-            summaryText = "来自「\(preview.header.senderDisplayName)」· \(preview.header.categoryName) 第 \(preview.header.packageVersion) 版（\(preview.header.entryCount) 条）等待确认"
+            summaryText = "来自「\(preview.trustedSenderDisplayName)」· \(preview.header.categoryName) 第 \(preview.header.packageVersion) 版（\(preview.header.entryCount) 条）等待确认"
         } else if let active = exchangeVM.activeDevice {
             if let latest = exchangeVM.latestAppliedTransfer {
                 summaryText = "\(active.displayName) · 最近刷新 \(latest.categoryName) 第 \(latest.packageVersion) 版（\(latest.entryCount) 条）"
@@ -439,14 +420,14 @@ struct SpacesScreen: View {
                         .font(.headline)
                         .foregroundStyle(.primary)
                 } trailing: {
-                    Label(badgeText, systemImage: badgeIcon)
+                    Label(badge.text, systemImage: badge.systemImage)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(isHighlighted ? Color.white : Color.indigo)
+                        .foregroundStyle(badge.isProminent ? Color.white : Color.indigo)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(isHighlighted ? Color.indigo : Color.indigo.opacity(0.12))
+                                .fill(badge.isProminent ? Color.indigo : Color.indigo.opacity(0.12))
                         )
                         .accessibilityIdentifier("spaces.exchange.badge")
                 }
@@ -468,8 +449,8 @@ struct SpacesScreen: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("spaces.exchange.openButton")
-        .accessibilityLabel("配对设备刷新，\(badgeText)，\(summaryText)")
-        .accessibilityHint("轻点查看已配对 Mac、单分类字段预览与断开设置")
+        .accessibilityLabel("配对设备刷新，\(badge.text)，\(summaryText)")
+        .accessibilityHint("轻点查看已配对 Mac、单分类填写项预览与断开设置")
     }
 
     private var headerCard: some View {

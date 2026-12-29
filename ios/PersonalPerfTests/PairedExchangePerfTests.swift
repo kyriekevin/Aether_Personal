@@ -168,11 +168,13 @@ final class PairedExchangePerfTests: XCTestCase {
                 return autoreleasepool {
                     do {
                         let store = try SQLiteTimelineStore(storageURL: iterStoreURL, clock: clock)
+                        try store.setPairedExchangeEnabled(true)
                         let vm = PairedExchangeViewModel(
                             store: store,
                             clock: clock,
                             localRecipientDeviceId: recipientId
                         )
+                        _ = vm.reload()
                         _ = vm.pairMac(peerDeviceId: peerId, displayName: peerName, pairingSecretHex: secret)
                         let port = try XCTUnwrap(vm.startLoopbackListener(port: 0))
                         defer { vm.stopLoopbackListener() }

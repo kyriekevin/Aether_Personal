@@ -657,7 +657,7 @@ public struct BridgeCLI {
                 【单分类加密传输信封已就绪】
                 目标设备：\(envelope.header.recipientDeviceId) | 发送设备：\(envelope.header.senderDisplayName)（核对码 \(code)）
                 分类：\(envelope.header.categoryName) [\(envelope.header.categoryKey)] | 第 \(envelope.header.packageVersion) 版 | 条目：\(envelope.header.entryCount) 条
-                许可字段：\(envelope.header.allowedFields.joined(separator: ", "))
+                允许填写项：\(envelope.header.allowedFields.joined(separator: ", "))
                 批次：\(envelope.header.transferBatchId)
                 """
                 writeStdout(summary + "\n")
