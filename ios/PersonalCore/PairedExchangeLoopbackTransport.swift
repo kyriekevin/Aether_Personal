@@ -120,27 +120,42 @@ public final class PairedExchangeLoopbackServer: @unchecked Sendable {
         }
 
         acceptQueue.async { [weak self] in
+            defer { Darwin.close(fd) }
             self?.acceptLoop(listenFD: fd)
         }
         return actualPort
     }
 
     public func stop() {
-        let fdToClose: Int32 = lock.withLock {
+        lock.withLock {
             isRunning = false
-            let fd = listenFD
             listenFD = -1
             port = 0
-            return fd
-        }
-        if fdToClose >= 0 {
-            Darwin.shutdown(fdToClose, SHUT_RDWR)
-            Darwin.close(fdToClose)
         }
     }
 
     private func acceptLoop(listenFD: Int32) {
         while true {
+            let stillRunning = lock.withLock { isRunning && self.listenFD == listenFD }
+            if !stillRunning { break }
+
+            var pfd = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
+            let ready = Darwin.poll(&pfd, 1, 50)
+            if ready == 0 {
+                continue
+            }
+            if ready < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if (pfd.revents & Int16(POLLNVAL | POLLERR | POLLHUP)) != 0 {
+                break
+            }
+            guard (pfd.revents & Int16(POLLIN)) != 0 else { continue }
+
+            let stillRunningBeforeAccept = lock.withLock { isRunning && self.listenFD == listenFD }
+            if !stillRunningBeforeAccept { break }
+
             var clientAddr = sockaddr_in()
             var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
             let clientFD = withUnsafeMutablePointer(to: &clientAddr) { ptr in
@@ -151,7 +166,7 @@ public final class PairedExchangeLoopbackServer: @unchecked Sendable {
             if clientFD < 0 {
                 let running = lock.withLock { isRunning }
                 if !running { break }
-                if errno == EINTR { continue }
+                if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { continue }
                 break
             }
             var noSigPipe: Int32 = 1

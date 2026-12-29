@@ -364,7 +364,7 @@ struct SavedLinkDetailScreen: View {
             .accessibilityIdentifier("savedLink.confirmDeleteButton")
             Button("取消", role: .cancel) {}
         } message: {
-            Text("删除收藏后，已关联的地点与到访记录仍会保留，关联专题简报中引用此收藏的段落会立即隐去")
+            Text("删除收藏后，已关联的地点与到访记录仍会保留，用户摘录不会丢失；关联专题简报中引用此收藏的段落会立即隐去")
         }
         .sheet(isPresented: $isEditingExcerpt) {
             NavigationStack {

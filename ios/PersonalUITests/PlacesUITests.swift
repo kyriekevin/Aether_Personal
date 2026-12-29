@@ -327,8 +327,11 @@ final class PlacesUITests: XCTestCase {
 
         let confirmDeleteBtn = relaunched.buttons["savedLink.confirmDeleteButton"].firstMatch
         XCTAssertTrue(confirmDeleteBtn.waitForExistence(timeout: 5), "Confirmation dialog must appear before deleting link")
+        let independenceNotice = relaunched.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "删除收藏后，已关联的地点与到访记录仍会保留，用户摘录不会丢失")
+        ).firstMatch
         XCTAssertTrue(
-            relaunched.staticTexts["删除收藏后，已关联的地点与到访记录仍会保留，用户摘录不会丢失"].exists,
+            independenceNotice.exists,
             "Confirmation dialog must clearly state place & excerpt independence"
         )
         confirmDeleteBtn.tap()
