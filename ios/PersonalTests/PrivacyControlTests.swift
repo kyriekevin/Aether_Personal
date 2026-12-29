@@ -1305,6 +1305,8 @@ final class PrivacyControlTests: XCTestCase {
 
         let approvedWindow = try XCTUnwrap(vm.approvePreference(id: windowPref.id, scope: .travel, valueText: "喜欢窗边", expiresOnDay: nil))
         let approvedHerb = try XCTUnwrap(vm.approvePreference(id: herbPref.id, scope: .dining, valueText: "不吃香菜", expiresOnDay: nil))
+        let pendingCandidate = try XCTUnwrap(vm.proposeManualCandidate(valueText: "喜欢安静角落", scope: .general, requestId: "pa20-priv-pending"))
+        XCTAssertEqual(pendingCandidate.status, .pending)
         _ = await vm.runScopedSuggestion(scope: .travel)
 
         // Forget "不吃香菜" -> MUST NOT appear anywhere in PersonalArchiveExport JSON!
@@ -1312,22 +1314,25 @@ final class PrivacyControlTests: XCTestCase {
 
         let inv = try store.fetchPrivacyInventory(shareQueue: shareQueue)
         XCTAssertFalse(inv.hasUnregisteredTables)
-        XCTAssertEqual(inv.categories.first(where: { $0.id == "own.personal_preferences" })?.itemCount, 1)
+        XCTAssertEqual(inv.categories.first(where: { $0.id == "own.personal_preferences" })?.itemCount, 2)
 
         let payload = try store.encodePersonalArchiveExportJSON()
         XCTAssertEqual(payload.archive.personalPreferences.count, 1)
         XCTAssertEqual(payload.archive.personalPreferences.first?.valueText, approvedWindow.valueText)
         let exportText = try XCTUnwrap(String(data: payload.data, encoding: .utf8))
         XCTAssertTrue(exportText.contains("喜欢窗边"))
-        XCTAssertFalse(exportText.contains("不吃香菜") && exportText.contains("\"personalPreferences\":[{\"id\":\"\(approvedHerb.id.uuidString)"))
+        XCTAssertFalse(exportText.contains(approvedHerb.id.uuidString))
+        XCTAssertFalse(exportText.contains(pendingCandidate.id.uuidString))
+        XCTAssertFalse(exportText.contains("喜欢安静角落"))
         XCTAssertFalse(payload.archive.personalPreferences.contains(where: { $0.valueText == "不吃香菜" }))
+        XCTAssertFalse(payload.archive.personalPreferences.contains(where: { $0.id == pendingCandidate.id.uuidString }))
 
-        // Wipe `.importedSourcesAndCaches` -> clears preference_context_cache while preserving approved preferences & suppressions!
+        // Wipe `.importedSourcesAndCaches` -> clears preference_context_cache while preserving preferences & suppressions!
         _ = await vm.runScopedSuggestion(scope: .travel)
         XCTAssertFalse(try store.fetchSuggestionRuns(limit: 10).isEmpty)
         _ = try store.confirmDeletion(scope: .importedSourcesAndCaches, shareQueue: shareQueue)
         XCTAssertTrue(try store.fetchSuggestionRuns(limit: 10).isEmpty)
-        XCTAssertEqual(try store.fetchAllPreferences().count, 1)
+        XCTAssertEqual(try store.fetchAllPreferences().count, 2)
         XCTAssertEqual(try store.fetchActivePreferences(scope: .travel, on: EventCalendarDay(year: 2026, month: 12, day: 26)).count, 1)
         XCTAssertGreaterThanOrEqual(try store.fetchSuppressionCount(), 1)
 

@@ -8,12 +8,12 @@ struct PreferenceMemoryScreen: View {
     let matterViewModel: MatterViewModel?
     let stageReviewViewModel: StageReviewViewModel?
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isManualAddPresented = false
     @State private var editingPreference: PersonalPreference?
     @State private var pendingForgetPreference: PersonalPreference?
     @State private var pendingScopeOverrides: [UUID: PreferenceScope] = [:]
     @State private var openedSourceEntryId: UUID?
+    @State private var pendingVisibleLimit: Int = 20
     @State private var approvedVisibleLimit: Int = 20
 
     init(
@@ -42,6 +42,8 @@ struct PreferenceMemoryScreen: View {
                 if let status = viewModel.statusBannerMessage {
                     statusBanner(message: status)
                 }
+
+                PreferenceScopeQuickSummaryCard(viewModel: viewModel)
 
                 if !viewModel.pendingPreferences.isEmpty {
                     pendingSection
@@ -139,6 +141,28 @@ struct PreferenceMemoryScreen: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(
+                    "在建议中按范围注入偏好",
+                    isOn: Binding(
+                        get: { viewModel.isPreferenceInjectionEnabled },
+                        set: { viewModel.setPreferenceInjectionEnabled($0) }
+                    )
+                )
+                .font(.subheadline.weight(.semibold))
+                .tint(.indigo)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("memory.injectionToggle")
+
+                if !viewModel.isPreferenceInjectionEnabled {
+                    Text("已关闭偏好注入（回退模式）：所有请求均不携带个人偏好，已有偏好与原文均保留。")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("memory.injectionPausedNotice")
+                }
+            }
 
             AdaptiveRow(horizontalSpacing: 10, verticalSpacing: 8) {
                 Button {
@@ -243,8 +267,27 @@ struct PreferenceMemoryScreen: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            ForEach(viewModel.pendingPreferences) { pref in
-                pendingCandidateCard(pref)
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(viewModel.pendingPreferences.prefix(pendingVisibleLimit)) { pref in
+                    pendingCandidateCard(pref)
+                }
+                if viewModel.pendingPreferences.count > pendingVisibleLimit {
+                    AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
+                        Text("待确认共 \(viewModel.pendingPreferences.count) 条，当前展示前 \(pendingVisibleLimit) 条。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } trailing: {
+                        Button("显示全部") {
+                            pendingVisibleLimit = viewModel.pendingPreferences.count
+                        }
+                        .font(.caption.weight(.semibold))
+                        .frame(minWidth: 72, minHeight: 44)
+                        .buttonStyle(.bordered)
+                        .tint(.indigo)
+                        .accessibilityIdentifier("memory.pending.showAllButton")
+                    }
+                }
             }
         }
         .padding(16)
@@ -447,10 +490,11 @@ struct PreferenceMemoryScreen: View {
                         .foregroundStyle(.secondary)
 
                     ForEach(pref.revisions.prefix(5)) { rev in
-                        HStack(alignment: .top, spacing: 6) {
-                            Text("v\(rev.revisionNumber)")
+                        AdaptiveRow(horizontalSpacing: 6, verticalSpacing: 2) {
+                            Text("第 \(rev.revisionNumber) 版")
                                 .font(.caption2.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(.indigo)
+                        } trailing: {
                             Text("\(rev.kind.displayTitle)：\(rev.note)")
                                 .font(.caption)
                                 .foregroundStyle(.primary)
@@ -537,8 +581,55 @@ struct PreferenceMemoryScreen: View {
     // MARK: - Sanitized Request Preview, Diff & Retry Section (Isolated for @Observable granuality)
 }
 
+private struct PreferenceScopeQuickSummaryCard: View {
+    let viewModel: PreferenceMemoryViewModel
+
+    var body: some View {
+        if let preview = viewModel.latestRequestPreview {
+            let count = preview.appliedPreferences.count
+            let sampleValues = preview.appliedPreferences.prefix(2).map(\.valueText).joined(separator: "、")
+            let suffix = count > 2 ? " 等" : ""
+
+            VStack(alignment: .leading, spacing: 6) {
+                AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
+                    Label("当前筛选范围：\(preview.scope.displayTitle)", systemImage: preview.scope.systemImage)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } trailing: {
+                    Text(
+                        viewModel.isPreferenceInjectionEnabled
+                            ? "生效携带 \(count) 条"
+                            : "已暂停注入"
+                    )
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(viewModel.isPreferenceInjectionEnabled ? .indigo : .orange)
+                }
+
+                Text(
+                    count == 0
+                        ? "本范围不携带偏好，已隔离其他偏好 \(preview.excludedPreferenceCount) 条。"
+                        : "将携带：\(sampleValues)\(suffix)（已隔离其他偏好 \(preview.excludedPreferenceCount) 条）。"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("memory.scopeQuickSummaryCard")
+        }
+    }
+}
+
 private struct PreferenceDiffAndRetrySection: View {
     let viewModel: PreferenceMemoryViewModel
+    @State private var isDiagnosticPayloadExpanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -565,9 +656,20 @@ private struct PreferenceDiffAndRetrySection: View {
             }
 
             if let preview = viewModel.latestRequestPreview {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     let count = preview.appliedPreferences.count
+                    let appliedDisplay: String = {
+                        if count == 0 {
+                            return "无（0 条）"
+                        }
+                        let vals = preview.appliedPreferences.prefix(5).map(\.valueText).joined(separator: "、")
+                        let suffix = count > 5 ? " 等（共 \(count) 条）" : ""
+                        return "\(vals)\(suffix)"
+                    }()
                     let summaryLine: String = {
+                        if !viewModel.isPreferenceInjectionEnabled {
+                            return "当前「\(preview.scope.displayTitle)」偏好注入已暂停，携带 0 条偏好（已隔离 \(preview.excludedPreferenceCount) 条）"
+                        }
                         if count == 0 {
                             return "当前「\(preview.scope.displayTitle)」请求携带 0 条偏好（已过滤 \(preview.excludedPreferenceCount) 条）"
                         }
@@ -581,17 +683,40 @@ private struct PreferenceDiffAndRetrySection: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("memory.preview.appliedSummary")
 
-                    Text(viewModel.latestRequestPreviewDisplayJSON)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color(.tertiarySystemGroupedBackground))
-                        )
-                        .accessibilityIdentifier("memory.preview.payloadJSON")
+                    VStack(alignment: .leading, spacing: 6) {
+                        previewRow(label: "适用范围", value: preview.scope.displayTitle)
+                        previewRow(label: "脱敏携带偏好", value: appliedDisplay)
+                        previewRow(label: "已隔离其他偏好", value: "\(preview.excludedPreferenceCount) 条")
+                        previewRow(label: "原文未外发", value: "是（仅包含已确认且未过期的最小条目）")
+                        if !viewModel.isPreferenceInjectionEnabled {
+                            previewRow(label: "偏好注入状态", value: "已暂停（回退开关已关闭）")
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color(.tertiarySystemGroupedBackground))
+                    )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("memory.preview.structuredSummary")
+
+                    DisclosureGroup("查看脱敏请求详情（诊断）", isExpanded: $isDiagnosticPayloadExpanded) {
+                        Text(viewModel.latestRequestPreviewDisplayJSON)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color(.tertiarySystemGroupedBackground))
+                            )
+                            .accessibilityIdentifier("memory.preview.payloadJSON")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("memory.preview.diagnosticDisclosure")
                 }
             }
 
@@ -708,9 +833,97 @@ private struct PreferenceDiffAndRetrySection: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("memory.diffCard")
     }
+
+    private func previewRow(label: String, value: String) -> some View {
+        AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 2) {
+            Text("\(label)：")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+        } trailing: {
+            Text(value)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 }
 
 // MARK: - Edit & Manual Add Sheets
+
+private struct PreferenceFormFieldsView: View {
+    let valuePlaceholder: String
+    let scopeTitle: String
+    let identifierPrefix: String
+    let showClearButton: Bool
+    let timeZone: TimeZone
+
+    @Binding var valueText: String
+    @Binding var selectedScope: PreferenceScope
+    @Binding var hasExpiry: Bool
+    @Binding var expiryDate: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
+                    Text("偏好内容")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                } trailing: {
+                    if showClearButton && !valueText.isEmpty {
+                        Button("清空") {
+                            valueText = ""
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.indigo)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("\(identifierPrefix).clearButton")
+                    }
+                }
+                TextField(valuePlaceholder, text: $valueText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("\(identifierPrefix).valueField")
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(scopeTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                    ForEach(PreferenceScope.allCases) { scope in
+                        SelectablePillButton(
+                            title: scope.displayTitle,
+                            systemImage: scope.systemImage,
+                            isSelected: selectedScope == scope,
+                            accessibilityIdentifier: "\(identifierPrefix).scope.\(scope.rawValue)"
+                        ) {
+                            selectedScope = scope
+                        }
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("设置有效期截止日期", isOn: $hasExpiry)
+                    .tint(.indigo)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("\(identifierPrefix).expiryToggle")
+
+                if hasExpiry {
+                    DatePicker(
+                        "有效期至（当天有效）",
+                        selection: $expiryDate,
+                        displayedComponents: .date
+                    )
+                    .datePickerStyle(.compact)
+                    .environment(\.timeZone, timeZone)
+                    .accessibilityIdentifier("\(identifierPrefix).expiryPicker")
+                }
+            }
+        }
+    }
+}
 
 private struct PreferenceEditorSheet: View {
     let preference: PersonalPreference
@@ -740,70 +953,23 @@ private struct PreferenceEditorSheet: View {
         _selectedScope = State(initialValue: preference.scope)
         _hasExpiry = State(initialValue: preference.expiresOnDay != nil)
         let defaultDay = preference.expiresOnDay ?? today.addingDays(30)
-        _expiryDate = State(initialValue: Self.dateFromLocalDay(defaultDay, timeZone: timeZone))
+        _expiryDate = State(initialValue: defaultDay.pickerDate(in: timeZone) ?? Date())
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
-                            Text("偏好内容")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        } trailing: {
-                            if !valueText.isEmpty {
-                                Button("清空") {
-                                    valueText = ""
-                                }
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.indigo)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .accessibilityIdentifier("memory.editor.clearButton")
-                            }
-                        }
-                        TextField("例如：喜欢走道", text: $valueText)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("memory.editor.valueField")
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("适用范围（仅此范围会使用）")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                            ForEach(PreferenceScope.allCases) { scope in
-                                SelectablePillButton(
-                                    title: scope.displayTitle,
-                                    systemImage: scope.systemImage,
-                                    isSelected: selectedScope == scope,
-                                    accessibilityIdentifier: "memory.editor.scope.\(scope.rawValue)"
-                                ) {
-                                    selectedScope = scope
-                                }
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Toggle("设置有效期截止日期", isOn: $hasExpiry)
-                            .tint(.indigo)
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("memory.editor.expiryToggle")
-
-                        if hasExpiry {
-                            DatePicker(
-                                "有效期至（当天有效）",
-                                selection: $expiryDate,
-                                displayedComponents: .date
-                            )
-                            .datePickerStyle(.compact)
-                            .accessibilityIdentifier("memory.editor.expiryPicker")
-                        }
-                    }
-                }
+                PreferenceFormFieldsView(
+                    valuePlaceholder: "例如：喜欢走道",
+                    scopeTitle: "适用范围（仅此范围会使用）",
+                    identifierPrefix: "memory.editor",
+                    showClearButton: true,
+                    timeZone: timeZone,
+                    valueText: $valueText,
+                    selectedScope: $selectedScope,
+                    hasExpiry: $hasExpiry,
+                    expiryDate: $expiryDate
+                )
                 .padding(16)
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
@@ -826,19 +992,6 @@ private struct PreferenceEditorSheet: View {
                 }
             }
         }
-    }
-
-    private static func dateFromLocalDay(_ day: EventCalendarDay, timeZone: TimeZone) -> Date {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = timeZone
-        var comps = DateComponents()
-        comps.calendar = cal
-        comps.timeZone = timeZone
-        comps.year = day.year
-        comps.month = day.month
-        comps.day = day.day
-        comps.hour = 12
-        return comps.date ?? Date()
     }
 }
 
@@ -863,17 +1016,8 @@ private struct PreferenceManualAddSheet: View {
         self.timeZone = timeZone
         self.onCancel = onCancel
         self.onSave = onSave
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = timeZone
         let defaultDay = today.addingDays(30)
-        var comps = DateComponents()
-        comps.calendar = cal
-        comps.timeZone = timeZone
-        comps.year = defaultDay.year
-        comps.month = defaultDay.month
-        comps.day = defaultDay.day
-        comps.hour = 12
-        _expiryDate = State(initialValue: comps.date ?? Date())
+        _expiryDate = State(initialValue: defaultDay.pickerDate(in: timeZone) ?? Date())
     }
 
     var body: some View {
@@ -885,47 +1029,17 @@ private struct PreferenceManualAddSheet: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("偏好内容")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        TextField("例如：喜欢窗边", text: $valueText)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("memory.add.valueField")
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("建议范围")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        WrappingRowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                            ForEach(PreferenceScope.allCases) { scope in
-                                SelectablePillButton(
-                                    title: scope.displayTitle,
-                                    systemImage: scope.systemImage,
-                                    isSelected: selectedScope == scope,
-                                    accessibilityIdentifier: "memory.add.scope.\(scope.rawValue)"
-                                ) {
-                                    selectedScope = scope
-                                }
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Toggle("设置有效期截止日期", isOn: $hasExpiry)
-                            .tint(.indigo)
-                            .frame(minHeight: 44)
-                        if hasExpiry {
-                            DatePicker(
-                                "有效期至（当天有效）",
-                                selection: $expiryDate,
-                                displayedComponents: .date
-                            )
-                            .datePickerStyle(.compact)
-                        }
-                    }
+                    PreferenceFormFieldsView(
+                        valuePlaceholder: "例如：喜欢窗边",
+                        scopeTitle: "建议范围",
+                        identifierPrefix: "memory.add",
+                        showClearButton: false,
+                        timeZone: timeZone,
+                        valueText: $valueText,
+                        selectedScope: $selectedScope,
+                        hasExpiry: $hasExpiry,
+                        expiryDate: $expiryDate
+                    )
                 }
                 .padding(16)
             }

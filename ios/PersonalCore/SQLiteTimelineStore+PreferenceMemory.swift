@@ -44,7 +44,7 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
                 ON preference_revisions(preference_id, revision_number DESC);
 
             CREATE TABLE IF NOT EXISTS preference_scope_index (
-                preference_id TEXT PRIMARY KEY NOT NULL,
+                preference_id TEXT PRIMARY KEY NOT NULL REFERENCES personal_preferences(id) ON DELETE CASCADE,
                 scope TEXT NOT NULL CHECK (scope IN ('travel', 'dining', 'work', 'spend', 'general')),
                 value_text TEXT NOT NULL CHECK (length(trim(value_text)) > 0),
                 expires_on_day TEXT CHECK (expires_on_day IS NULL OR length(trim(expires_on_day)) = 10),
@@ -119,6 +119,68 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
             bind: { _ in }
         )
         return try currentPreferenceMemoryEpochLocked()
+    }
+
+    private func currentLocalTodayLocked() -> EventCalendarDay {
+        EventCalendarDay(date: clock.now(), timeZone: clock.currentTimeZone())
+    }
+
+    public func fetchPreferenceInjectionEnabled() throws -> Bool {
+        try lock.withLock {
+            try currentPreferenceInjectionEnabledLocked()
+        }
+    }
+
+    private func currentPreferenceInjectionEnabledLocked() throws -> Bool {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            db,
+            "SELECT int_value FROM privacy_meta WHERE key = 'preference_injection_enabled' LIMIT 1;",
+            -1,
+            &stmt,
+            nil
+        ) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return true }
+        return sqlite3_column_int64(stmt, 0) != 0
+    }
+
+    public func setPreferenceInjectionEnabled(_ enabled: Bool) throws {
+        try lock.withLock {
+            try withTransaction {
+                try runStatement(
+                    """
+                    INSERT INTO privacy_meta (key, int_value) VALUES ('preference_injection_enabled', ?)
+                    ON CONFLICT(key) DO UPDATE SET int_value = excluded.int_value;
+                    """
+                ) { stmt in
+                    sqlite3_bind_int64(stmt, 1, enabled ? 1 : 0)
+                }
+                try bumpPreferenceMemoryEpochLocked()
+                if !enabled {
+                    try runStatement("DELETE FROM preference_context_cache;", bind: { _ in })
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    public func pruneExpiredPreferencesAndCaches(on localToday: EventCalendarDay) throws -> Int {
+        try lock.withLock {
+            try pruneExpiredPreferencesAndCachesLocked(on: localToday)
+        }
+    }
+
+    public func areAppliedPreferencesStillActive(
+        _ items: [PreferenceContextItem],
+        on localToday: EventCalendarDay
+    ) throws -> Bool {
+        try lock.withLock {
+            try areAppliedPreferencesStillActiveLocked(items, on: localToday)
+        }
     }
 
     public func proposePreferenceCandidate(
@@ -286,11 +348,15 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
                 guard existing.revision == expectedRevision else {
                     throw TimelineStoreError.stalePreferenceRevision
                 }
+                guard existing.status == .pending else {
+                    throw TimelineStoreError.invalidPreference("该偏好已确认，如需调整请使用修改功能")
+                }
 
                 let effectiveValue = (valueText?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? existing.valueText
                 let normalized = PreferenceContextAssembler.normalizedFingerprint(for: effectiveValue)
                 let newRevision = existing.revision + 1
                 let nowMs = Self.toEpochMs(clock.now())
+                let localToday = currentLocalTodayLocked()
 
                 try runStatement(
                     """
@@ -314,14 +380,18 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
                     sqlite3_bind_int64(stmt, 8, Int64(expectedRevision))
                 }
 
-                try upsertScopeIndexLocked(
-                    preferenceId: id,
-                    scope: scope,
-                    valueText: effectiveValue,
-                    expiresOnDayISO: expiresOnDay?.isoString,
-                    revision: newRevision,
-                    updatedAtMs: nowMs
-                )
+                if expiresOnDay == nil || expiresOnDay! >= localToday {
+                    try upsertScopeIndexLocked(
+                        preferenceId: id,
+                        scope: scope,
+                        valueText: effectiveValue,
+                        expiresOnDayISO: expiresOnDay?.isoString,
+                        revision: newRevision,
+                        updatedAtMs: nowMs
+                    )
+                } else {
+                    try deleteScopeIndexLocked(preferenceId: id)
+                }
 
                 let expiryNote = expiresOnDay.map { "，有效期至 \($0.isoString)" } ?? "，长期有效"
                 try insertPreferenceRevisionLocked(
@@ -380,10 +450,16 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
                 guard existing.revision == expectedRevision else {
                     throw TimelineStoreError.stalePreferenceRevision
                 }
+                if existing.valueText == trimmedValue
+                    && existing.scope == scope
+                    && existing.expiresOnDay == expiresOnDay {
+                    return existing
+                }
 
                 let normalized = PreferenceContextAssembler.normalizedFingerprint(for: trimmedValue)
                 let newRevision = existing.revision + 1
                 let nowMs = Self.toEpochMs(clock.now())
+                let localToday = currentLocalTodayLocked()
 
                 try runStatement(
                     """
@@ -408,14 +484,18 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
                 }
 
                 if existing.status == .approved {
-                    try upsertScopeIndexLocked(
-                        preferenceId: id,
-                        scope: scope,
-                        valueText: trimmedValue,
-                        expiresOnDayISO: expiresOnDay?.isoString,
-                        revision: newRevision,
-                        updatedAtMs: nowMs
-                    )
+                    if expiresOnDay == nil || expiresOnDay! >= localToday {
+                        try upsertScopeIndexLocked(
+                            preferenceId: id,
+                            scope: scope,
+                            valueText: trimmedValue,
+                            expiresOnDayISO: expiresOnDay?.isoString,
+                            revision: newRevision,
+                            updatedAtMs: nowMs
+                        )
+                    } else {
+                        try deleteScopeIndexLocked(preferenceId: id)
+                    }
                 }
 
                 let kind: PreferenceRevisionKind
@@ -593,6 +673,7 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
         on localToday: EventCalendarDay
     ) throws -> [PreferenceContextItem] {
         try lock.withLock {
+            _ = try pruneExpiredPreferencesAndCachesLocked(on: localToday)
             guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
             let sql = """
                 SELECT preference_id, scope, value_text, expires_on_day, revision
@@ -657,7 +738,8 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
     public func saveSuggestionRun(
         _ run: PreferenceSuggestionRun,
         expectedMemoryEpoch: Int64,
-        expectedPrivacyWipeEpoch: Int64
+        expectedPrivacyWipeEpoch: Int64,
+        localToday: EventCalendarDay? = nil
     ) throws -> PreferenceSuggestionRun {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -670,6 +752,11 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
                 }
                 let currentMem = try currentPreferenceMemoryEpochLocked()
                 guard currentMem == expectedMemoryEpoch else {
+                    throw TimelineStoreError.stalePreferenceMemoryEpoch
+                }
+
+                let effectiveToday = localToday ?? currentLocalTodayLocked()
+                guard try areAppliedPreferencesStillActiveLocked(run.appliedPreferences, on: effectiveToday) else {
                     throw TimelineStoreError.stalePreferenceMemoryEpoch
                 }
 
@@ -722,9 +809,11 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
         }
     }
 
-    public func fetchSuggestionRuns(limit: Int = 20) throws -> [PreferenceSuggestionRun] {
+    public func fetchSuggestionRuns(limit: Int = 20, on localToday: EventCalendarDay? = nil) throws -> [PreferenceSuggestionRun] {
         try lock.withLock {
-            try querySuggestionRunsLocked(whereClause: nil, limit: limit, bind: nil)
+            let effectiveToday = localToday ?? currentLocalTodayLocked()
+            _ = try pruneExpiredPreferencesAndCachesLocked(on: effectiveToday)
+            return try querySuggestionRunsLocked(whereClause: nil, limit: limit, bind: nil)
         }
     }
 
@@ -815,6 +904,131 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
         }
     }
 
+    private func deleteScopeIndexLocked(preferenceId: UUID) throws {
+        try runStatement("DELETE FROM preference_scope_index WHERE preference_id = ?;") { stmt in
+            sqlite3_bind_text(stmt, 1, preferenceId.uuidString, -1, sqliteTransient)
+        }
+    }
+
+    private func hasExpiredScopeIndexRowsLocked(on localToday: EventCalendarDay) throws -> Bool {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            db,
+            "SELECT 1 FROM preference_scope_index WHERE expires_on_day IS NOT NULL AND expires_on_day < ? LIMIT 1;",
+            -1,
+            &stmt,
+            nil
+        ) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, localToday.isoString, -1, sqliteTransient)
+        return sqlite3_step(stmt) == SQLITE_ROW
+    }
+
+    private func pruneExpiredPreferencesAndCachesLocked(on localToday: EventCalendarDay) throws -> Int {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        let needScopePrune = try hasExpiredScopeIndexRowsLocked(on: localToday)
+        let cacheCount = try queryPreferenceCacheCountLocked()
+
+        var staleRunIds: [UUID] = []
+        if cacheCount > 0 {
+            let cachedRuns = try querySuggestionRunsLocked(whereClause: nil, limit: cacheCount, bind: nil)
+            for run in cachedRuns where !run.appliedPreferences.isEmpty {
+                let stillActive = try areAppliedPreferencesStillActiveLocked(run.appliedPreferences, on: localToday)
+                if !stillActive {
+                    staleRunIds.append(run.id)
+                }
+            }
+        }
+
+        guard needScopePrune || !staleRunIds.isEmpty else {
+            return 0
+        }
+
+        var prunedTotal = 0
+        if needScopePrune {
+            try runStatement(
+                "DELETE FROM preference_scope_index WHERE expires_on_day IS NOT NULL AND expires_on_day < ?;"
+            ) { stmt in
+                sqlite3_bind_text(stmt, 1, localToday.isoString, -1, sqliteTransient)
+            }
+            prunedTotal += Int(sqlite3_changes(db))
+        }
+        for runId in staleRunIds {
+            try runStatement("DELETE FROM preference_context_cache WHERE id = ?;") { stmt in
+                sqlite3_bind_text(stmt, 1, runId.uuidString, -1, sqliteTransient)
+            }
+            prunedTotal += Int(sqlite3_changes(db))
+        }
+        return prunedTotal
+    }
+
+    private func areAppliedPreferencesStillActiveLocked(
+        _ items: [PreferenceContextItem],
+        on localToday: EventCalendarDay
+    ) throws -> Bool {
+        guard !items.isEmpty else { return true }
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+
+        let sql = """
+            SELECT status, scope, value_text, expires_on_day, revision
+            FROM personal_preferences
+            WHERE id = ?
+            LIMIT 1;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        for item in items {
+            if let expISO = item.expiresOnDayISO {
+                guard let expDay = EventCalendarDay(strictISOString: expISO),
+                      expDay >= localToday else {
+                    return false
+                }
+            }
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+            sqlite3_bind_text(stmt, 1, item.preferenceId.uuidString, -1, sqliteTransient)
+            guard sqlite3_step(stmt) == SQLITE_ROW else {
+                return false
+            }
+            guard let status = columnText(stmt, 0), status == PreferenceStatus.approved.rawValue,
+                  let scopeRaw = columnText(stmt, 1), scopeRaw == item.scope.rawValue,
+                  let valueText = columnText(stmt, 2), valueText == item.valueText else {
+                return false
+            }
+            let dbRevision = Int(sqlite3_column_int64(stmt, 4))
+            guard dbRevision == item.revision else {
+                return false
+            }
+            if let dbExpISO = columnText(stmt, 3) {
+                guard let dbExpDay = EventCalendarDay(strictISOString: dbExpISO),
+                      dbExpDay >= localToday else {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private func lookupEventReceivedAtMsLocked(entryId: UUID) throws -> Int64? {
+        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT received_at_ms FROM events WHERE id = ? LIMIT 1;", -1, &stmt, nil) == SQLITE_OK,
+              let stmt else {
+            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, entryId.uuidString, -1, sqliteTransient)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return sqlite3_column_int64(stmt, 0)
+    }
+
     private func isSuppressedLocked(
         sourceEntryId: UUID?,
         valueSha256: String,
@@ -822,22 +1036,21 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
     ) throws -> Bool {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         let sql: String
-        if sourceEntryId != nil {
+        if let sourceEntryId {
+            let noteReceivedAtMs = try lookupEventReceivedAtMsLocked(entryId: sourceEntryId)
+                ?? Self.toEpochMs(clock.now())
             sql = """
                 SELECT 1 FROM preference_suppressions
                 WHERE (source_entry_id = ? AND (value_sha256 = ? OR (quote_sha256 IS NOT NULL AND quote_sha256 = ?)))
                    OR (source_entry_id IS NULL AND value_sha256 = ?)
+                   OR (value_sha256 = ? AND ? <= created_at_ms)
                 LIMIT 1;
                 """
-        } else {
-            sql = "SELECT 1 FROM preference_suppressions WHERE value_sha256 = ? LIMIT 1;"
-        }
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(stmt) }
-        if let sourceEntryId {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+            }
+            defer { sqlite3_finalize(stmt) }
             sqlite3_bind_text(stmt, 1, sourceEntryId.uuidString, -1, sqliteTransient)
             sqlite3_bind_text(stmt, 2, valueSha256, -1, sqliteTransient)
             if let quoteSha256 {
@@ -846,10 +1059,19 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
                 sqlite3_bind_null(stmt, 3)
             }
             sqlite3_bind_text(stmt, 4, valueSha256, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 5, valueSha256, -1, sqliteTransient)
+            sqlite3_bind_int64(stmt, 6, noteReceivedAtMs)
+            return sqlite3_step(stmt) == SQLITE_ROW
         } else {
+            sql = "SELECT 1 FROM preference_suppressions WHERE value_sha256 = ? LIMIT 1;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+            }
+            defer { sqlite3_finalize(stmt) }
             sqlite3_bind_text(stmt, 1, valueSha256, -1, sqliteTransient)
+            return sqlite3_step(stmt) == SQLITE_ROW
         }
-        return sqlite3_step(stmt) == SQLITE_ROW
     }
 
     private func nextPreferenceSeqLocked() throws -> Int64 {
@@ -881,7 +1103,6 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
         bind: ((OpaquePointer) -> Void)?
     ) throws -> [PersonalPreference] {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
-        let revisionsByPref = try fetchAllPreferenceRevisionsGroupedLocked()
         let sql = """
             SELECT id, request_id, value_text, normalized_fingerprint, scope, status,
                    source_origin, source_entry_id, source_quote, expires_on_day,
@@ -897,7 +1118,23 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
         defer { sqlite3_finalize(stmt) }
         bind?(stmt)
 
-        var rows: [PersonalPreference] = []
+        struct RawRow {
+            let id: UUID
+            let requestId: String
+            let valueText: String
+            let normalizedFingerprint: String
+            let scope: PreferenceScope
+            let status: PreferenceStatus
+            let sourceOrigin: PreferenceSourceOrigin
+            let sourceEntryId: UUID?
+            let sourceQuote: String?
+            let expiresOnDay: EventCalendarDay?
+            let revision: Int
+            let createdAt: Date
+            let updatedAt: Date
+        }
+
+        var rawRows: [RawRow] = []
         while true {
             let step = sqlite3_step(stmt)
             if step == SQLITE_ROW {
@@ -914,15 +1151,8 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
                       let origin = PreferenceSourceOrigin(rawValue: originRaw) else {
                     continue
                 }
-                let sourceEntryId = columnText(stmt, 7).flatMap(UUID.init(uuidString:))
-                let sourceQuote = columnText(stmt, 8)
-                let expiresOnDay = columnText(stmt, 9).flatMap { EventCalendarDay(strictISOString: $0) }
-                let revision = Int(sqlite3_column_int64(stmt, 10))
-                let createdAt = Self.fromEpochMs(sqlite3_column_int64(stmt, 11))
-                let updatedAt = Self.fromEpochMs(sqlite3_column_int64(stmt, 12))
-
-                rows.append(
-                    PersonalPreference(
+                rawRows.append(
+                    RawRow(
                         id: uuid,
                         requestId: reqId,
                         valueText: valueText,
@@ -930,13 +1160,12 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
                         scope: scope,
                         status: status,
                         sourceOrigin: origin,
-                        sourceEntryId: sourceEntryId,
-                        sourceQuote: sourceQuote,
-                        expiresOnDay: expiresOnDay,
-                        revision: revision,
-                        createdAt: createdAt,
-                        updatedAt: updatedAt,
-                        revisions: revisionsByPref[uuid] ?? []
+                        sourceEntryId: columnText(stmt, 7).flatMap(UUID.init(uuidString:)),
+                        sourceQuote: columnText(stmt, 8),
+                        expiresOnDay: columnText(stmt, 9).flatMap { EventCalendarDay(strictISOString: $0) },
+                        revision: Int(sqlite3_column_int64(stmt, 10)),
+                        createdAt: Self.fromEpochMs(sqlite3_column_int64(stmt, 11)),
+                        updatedAt: Self.fromEpochMs(sqlite3_column_int64(stmt, 12))
                     )
                 )
             } else if step == SQLITE_DONE {
@@ -945,57 +1174,119 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
                 throw TimelineStoreError.storageUnavailable(lastErrorMessage())
             }
         }
-        return rows
+
+        guard !rawRows.isEmpty else { return [] }
+        let revisionsByPref: [UUID: [PreferenceRevision]]
+        if whereClause == nil {
+            revisionsByPref = try fetchPreferenceRevisionsGroupedLocked(for: nil)
+        } else {
+            revisionsByPref = try fetchPreferenceRevisionsGroupedLocked(for: rawRows.map(\.id))
+        }
+
+        return rawRows.map { row in
+            PersonalPreference(
+                id: row.id,
+                requestId: row.requestId,
+                valueText: row.valueText,
+                normalizedFingerprint: row.normalizedFingerprint,
+                scope: row.scope,
+                status: row.status,
+                sourceOrigin: row.sourceOrigin,
+                sourceEntryId: row.sourceEntryId,
+                sourceQuote: row.sourceQuote,
+                expiresOnDay: row.expiresOnDay,
+                revision: row.revision,
+                createdAt: row.createdAt,
+                updatedAt: row.updatedAt,
+                revisions: revisionsByPref[row.id] ?? []
+            )
+        }
     }
 
-    private func fetchAllPreferenceRevisionsGroupedLocked() throws -> [UUID: [PreferenceRevision]] {
+    private func fetchPreferenceRevisionsGroupedLocked(
+        for preferenceIds: [UUID]?
+    ) throws -> [UUID: [PreferenceRevision]] {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
-        let sql = """
-            SELECT id, preference_id, revision_number, kind,
-                   previous_value, new_value, previous_scope, new_scope,
-                   previous_expires_on_day, new_expires_on_day, note, created_at_ms
-            FROM preference_revisions
-            ORDER BY preference_id ASC, revision_number DESC;
-            """
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(stmt) }
-
         var grouped: [UUID: [PreferenceRevision]] = [:]
-        while true {
-            let step = sqlite3_step(stmt)
-            if step == SQLITE_ROW {
-                guard let idStr = columnText(stmt, 0),
-                      let uuid = UUID(uuidString: idStr),
-                      let prefIdStr = columnText(stmt, 1),
-                      let prefId = UUID(uuidString: prefIdStr),
-                      let kindRaw = columnText(stmt, 3),
-                      let kind = PreferenceRevisionKind(rawValue: kindRaw),
-                      let note = columnText(stmt, 10) else {
-                    continue
-                }
-                let rev = PreferenceRevision(
-                    id: uuid,
-                    preferenceId: prefId,
-                    revisionNumber: Int(sqlite3_column_int64(stmt, 2)),
-                    kind: kind,
-                    previousValue: columnText(stmt, 4),
-                    newValue: columnText(stmt, 5),
-                    previousScope: columnText(stmt, 6).flatMap(PreferenceScope.init(rawValue:)),
-                    newScope: columnText(stmt, 7).flatMap(PreferenceScope.init(rawValue:)),
-                    previousExpiresOnDayISO: columnText(stmt, 8),
-                    newExpiresOnDayISO: columnText(stmt, 9),
-                    note: note,
-                    createdAt: Self.fromEpochMs(sqlite3_column_int64(stmt, 11))
-                )
-                grouped[prefId, default: []].append(rev)
-            } else if step == SQLITE_DONE {
-                break
+
+        func executeBatch(_ batch: [UUID]?) throws {
+            let sql: String
+            if let batch {
+                guard !batch.isEmpty else { return }
+                let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
+                sql = """
+                    SELECT id, preference_id, revision_number, kind,
+                           previous_value, new_value, previous_scope, new_scope,
+                           previous_expires_on_day, new_expires_on_day, note, created_at_ms
+                    FROM preference_revisions
+                    WHERE preference_id IN (\(placeholders))
+                    ORDER BY preference_id ASC, revision_number DESC;
+                    """
             } else {
+                sql = """
+                    SELECT id, preference_id, revision_number, kind,
+                           previous_value, new_value, previous_scope, new_scope,
+                           previous_expires_on_day, new_expires_on_day, note, created_at_ms
+                    FROM preference_revisions
+                    ORDER BY preference_id ASC, revision_number DESC;
+                    """
+            }
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
                 throw TimelineStoreError.storageUnavailable(lastErrorMessage())
             }
+            defer { sqlite3_finalize(stmt) }
+            if let batch {
+                for (index, prefId) in batch.enumerated() {
+                    sqlite3_bind_text(stmt, Int32(index + 1), prefId.uuidString, -1, sqliteTransient)
+                }
+            }
+
+            while true {
+                let step = sqlite3_step(stmt)
+                if step == SQLITE_ROW {
+                    guard let idStr = columnText(stmt, 0),
+                          let uuid = UUID(uuidString: idStr),
+                          let prefIdStr = columnText(stmt, 1),
+                          let prefId = UUID(uuidString: prefIdStr),
+                          let kindRaw = columnText(stmt, 3),
+                          let kind = PreferenceRevisionKind(rawValue: kindRaw),
+                          let note = columnText(stmt, 10) else {
+                        continue
+                    }
+                    let rev = PreferenceRevision(
+                        id: uuid,
+                        preferenceId: prefId,
+                        revisionNumber: Int(sqlite3_column_int64(stmt, 2)),
+                        kind: kind,
+                        previousValue: columnText(stmt, 4),
+                        newValue: columnText(stmt, 5),
+                        previousScope: columnText(stmt, 6).flatMap(PreferenceScope.init(rawValue:)),
+                        newScope: columnText(stmt, 7).flatMap(PreferenceScope.init(rawValue:)),
+                        previousExpiresOnDayISO: columnText(stmt, 8),
+                        newExpiresOnDayISO: columnText(stmt, 9),
+                        note: note,
+                        createdAt: Self.fromEpochMs(sqlite3_column_int64(stmt, 11))
+                    )
+                    grouped[prefId, default: []].append(rev)
+                } else if step == SQLITE_DONE {
+                    break
+                } else {
+                    throw TimelineStoreError.storageUnavailable(lastErrorMessage())
+                }
+            }
+        }
+
+        if let preferenceIds {
+            let chunkSize = 500
+            var offset = 0
+            while offset < preferenceIds.count {
+                let end = min(offset + chunkSize, preferenceIds.count)
+                try executeBatch(Array(preferenceIds[offset..<end]))
+                offset = end
+            }
+        } else {
+            try executeBatch(nil)
         }
         return grouped
     }
@@ -1022,7 +1313,7 @@ extension SQLiteTimelineStore: PreferenceMemoryStore {
         }
         defer { sqlite3_finalize(stmt) }
         bind?(stmt)
-        let limitParamIndex: Int32 = (whereClause == nil) ? 1 : 2
+        let limitParamIndex = sqlite3_bind_parameter_count(stmt)
         sqlite3_bind_int64(stmt, limitParamIndex, Int64(max(1, limit)))
 
         let decoder = JSONDecoder()

@@ -9,8 +9,8 @@ public final class PreferenceMemoryViewModel {
     public private(set) var approvedPreferences: [PersonalPreference] = []
     public private(set) var activeApprovedCount: Int = 0
     public private(set) var expiredApprovedCount: Int = 0
+    public private(set) var isPreferenceInjectionEnabled: Bool = true
     public var selectedScope: PreferenceScope = .travel
-    public var customPrompt: String = ""
 
     public private(set) var latestRequestPreview: PreferenceScopedSuggestionRequest?
     public private(set) var latestRequestPreviewDisplayJSON: String = ""
@@ -126,11 +126,6 @@ public final class PreferenceMemoryViewModel {
             + "\n// 其余 \(omitted) 条同范围生效偏好已省略预览，完整请求共携带 \(request.appliedPreferences.count) 条"
     }
 
-    public func dismissMessages() {
-        errorMessage = nil
-        statusBannerMessage = nil
-    }
-
     @discardableResult
     public func reload() -> Bool {
         guard let activeStore = ensureStore() else {
@@ -138,23 +133,58 @@ public final class PreferenceMemoryViewModel {
             return false
         }
         do {
+            let localToday = today
+            isPreferenceInjectionEnabled = try activeStore.fetchPreferenceInjectionEnabled()
+            let prunedCount = try activeStore.pruneExpiredPreferencesAndCaches(on: localToday)
+            if prunedCount > 0 {
+                previousRun = nil
+            }
             preferences = try activeStore.fetchAllPreferences()
             rebuildCachedPartitions()
-            let persistedRuns = try activeStore.fetchSuggestionRuns(limit: 2)
+            let persistedRuns = try activeStore.fetchSuggestionRuns(limit: 2, on: localToday)
             if let persistedLatest = persistedRuns.first {
                 latestRun = persistedLatest
                 if persistedRuns.count > 1 {
                     previousRun = persistedRuns[1]
                     latestDiff = PreferenceContextAssembler.diff(before: persistedRuns[1], after: persistedLatest)
+                } else {
+                    latestDiff = nil
                 }
             } else {
                 latestRun = nil
+                latestDiff = nil
             }
             _ = refreshScopedPreviewOnly(scope: selectedScope)
             return true
         } catch {
             errorMessage = "无法读取个人偏好，请重试"
             return false
+        }
+    }
+
+    public func setPreferenceInjectionEnabled(_ enabled: Bool) {
+        guard let activeStore = ensureStore() else {
+            errorMessage = "无法打开本机档案，请重试"
+            return
+        }
+        cancelInFlightSuggestion()
+        do {
+            try activeStore.setPreferenceInjectionEnabled(enabled)
+            isPreferenceInjectionEnabled = enabled
+            lastForgottenSourceEntryId = nil
+            lastForgottenNoticeActive = false
+            if !enabled {
+                previousRun = nil
+                latestRun = nil
+                latestDiff = nil
+            }
+            _ = reload()
+            errorMessage = nil
+            statusBannerMessage = enabled
+                ? "已恢复按范围注入个人偏好"
+                : "已暂停偏好注入（回退开关）：后续建议请求不再携带任何个人偏好，已有偏好与原文均保留"
+        } catch {
+            errorMessage = "切换偏好注入开关失败，请重试"
         }
     }
 
@@ -173,12 +203,14 @@ public final class PreferenceMemoryViewModel {
         }
         do {
             let localToday = today
-            let indexedItems = try activeStore.fetchActivePreferences(scope: scope, on: localToday)
+            let indexedItems: [PreferenceContextItem] = isPreferenceInjectionEnabled
+                ? try activeStore.fetchActivePreferences(scope: scope, on: localToday)
+                : []
             let totalCount = try activeStore.countAllPreferences()
             let memoryEpoch = try activeStore.fetchPreferenceMemoryEpoch()
             let wipeEpoch = try activeStore.fetchPrivacyWipeEpoch()
 
-            let effectivePrompt = (prompt ?? customPrompt).trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectivePrompt = (prompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let request = PreferenceContextAssembler.buildScopedRequest(
                 scope: scope,
                 prompt: effectivePrompt.isEmpty ? scope.defaultPrompt : effectivePrompt,
@@ -186,7 +218,8 @@ public final class PreferenceMemoryViewModel {
                 memoryEpoch: memoryEpoch,
                 privacyWipeEpoch: wipeEpoch,
                 indexedItems: indexedItems,
-                totalStoredPreferences: totalCount
+                totalStoredPreferences: totalCount,
+                isInjectionEnabled: isPreferenceInjectionEnabled
             )
             latestRequestPreview = request
             latestRequestPreviewDisplayJSON = Self.buildDisplayPreviewJSON(for: request)
@@ -206,6 +239,8 @@ public final class PreferenceMemoryViewModel {
             return 0
         }
         do {
+            lastForgottenSourceEntryId = nil
+            lastForgottenNoticeActive = false
             let entries = try activeStore.fetchEntries()
             let beforePendingIds = Set(pendingPreferences.map(\.id))
             var newlyCreated = 0
@@ -236,6 +271,8 @@ public final class PreferenceMemoryViewModel {
             return []
         }
         do {
+            lastForgottenSourceEntryId = nil
+            lastForgottenNoticeActive = false
             let found = try activeStore.scanNoteForPreferenceCandidates(entryId: entryId)
             _ = reload()
             errorMessage = nil
@@ -258,6 +295,8 @@ public final class PreferenceMemoryViewModel {
             return nil
         }
         do {
+            lastForgottenSourceEntryId = nil
+            lastForgottenNoticeActive = false
             let result = try activeStore.proposePreferenceCandidate(
                 valueText: valueText,
                 suggestedScope: scope,
@@ -269,14 +308,15 @@ public final class PreferenceMemoryViewModel {
             )
             _ = reload()
             errorMessage = nil
-            switch result {
-            case .created(let pref), .existing(let pref):
+            if case .created(let pref) = result {
                 statusBannerMessage = "已添加待确认偏好，确认后才会用于「\(pref.scope.displayTitle)」建议"
                 return pref
-            case .suppressed:
-                statusBannerMessage = "该偏好此前已被忘记，未自动恢复"
-                return nil
             }
+            if case .existing(let pref) = result {
+                statusBannerMessage = "已添加待确认偏好，确认后才会用于「\(pref.scope.displayTitle)」建议"
+                return pref
+            }
+            return nil
         } catch {
             errorMessage = errorText(for: error, fallback: "添加待确认偏好失败，请重试")
             return nil
@@ -308,6 +348,7 @@ public final class PreferenceMemoryViewModel {
                 valueText: valueText,
                 expiresOnDay: expiresOnDay
             )
+            lastForgottenSourceEntryId = nil
             lastForgottenNoticeActive = false
             _ = reload()
             errorMessage = nil
@@ -335,7 +376,31 @@ public final class PreferenceMemoryViewModel {
             errorMessage = "未找到该偏好"
             return nil
         }
-        // Snapshot current run in memory so the next suggestion shows the exact edit diff.
+        let trimmedValue = valueText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isNoOp = (existing.valueText == trimmedValue
+            && existing.scope == scope
+            && existing.expiresOnDay == expiresOnDay)
+        if isNoOp {
+            do {
+                let unchanged = try activeStore.updatePreference(
+                    id: id,
+                    expectedRevision: existing.revision,
+                    valueText: valueText,
+                    scope: scope,
+                    expiresOnDay: expiresOnDay
+                )
+                lastForgottenSourceEntryId = nil
+                lastForgottenNoticeActive = false
+                errorMessage = nil
+                statusBannerMessage = "偏好设置未变更"
+                return unchanged
+            } catch {
+                errorMessage = errorText(for: error, fallback: "保存偏好修改失败，原有内容未受影响，请重试")
+                return nil
+            }
+        }
+        // Snapshot current run in memory so the next suggestion shows the exact edit diff,
+        // while immediately clearing displayed latestRun / latestDiff so pre-edit values never linger.
         if let currentRun = latestRun {
             previousRun = currentRun
         }
@@ -348,6 +413,10 @@ public final class PreferenceMemoryViewModel {
                 scope: scope,
                 expiresOnDay: expiresOnDay
             )
+            lastForgottenSourceEntryId = nil
+            lastForgottenNoticeActive = false
+            latestRun = nil
+            latestDiff = nil
             _ = reload()
             errorMessage = nil
             statusBannerMessage = "已更新为「\(updated.valueText)」（范围：\(updated.scope.displayTitle)），旧缓存已清空"
@@ -383,6 +452,7 @@ public final class PreferenceMemoryViewModel {
             lastForgottenSourceEntryId = receipt.sourceEntryId
             lastForgottenNoticeActive = true
             latestRun = nil
+            latestDiff = nil
             _ = reload()
             errorMessage = nil
             statusBannerMessage = "已忘记该偏好，缓存与索引已清空，原文仍保留在时光中，可点击重新提问验证"
@@ -417,23 +487,27 @@ public final class PreferenceMemoryViewModel {
         let expectedGeneration = generationCounter
 
         let request: PreferenceScopedSuggestionRequest
+        let localTodayBefore = today
         do {
-            let localToday = today
-            let indexedItems = try activeStore.fetchActivePreferences(scope: targetScope, on: localToday)
+            isPreferenceInjectionEnabled = try activeStore.fetchPreferenceInjectionEnabled()
+            let indexedItems: [PreferenceContextItem] = isPreferenceInjectionEnabled
+                ? try activeStore.fetchActivePreferences(scope: targetScope, on: localTodayBefore)
+                : []
             let totalCount = try activeStore.countAllPreferences()
             let memoryEpochBefore = try activeStore.fetchPreferenceMemoryEpoch()
             let wipeEpochBefore = try activeStore.fetchPrivacyWipeEpoch()
-            let rawPrompt = (prompt ?? customPrompt).trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawPrompt = (prompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
             request = PreferenceContextAssembler.buildScopedRequest(
                 requestId: requestId,
                 scope: targetScope,
                 prompt: rawPrompt.isEmpty ? targetScope.defaultPrompt : rawPrompt,
-                localToday: localToday,
+                localToday: localTodayBefore,
                 memoryEpoch: memoryEpochBefore,
                 privacyWipeEpoch: wipeEpochBefore,
                 indexedItems: indexedItems,
-                totalStoredPreferences: totalCount
+                totalStoredPreferences: totalCount,
+                isInjectionEnabled: isPreferenceInjectionEnabled
             )
             latestRequestPreview = request
             latestRequestPreviewDisplayJSON = Self.buildDisplayPreviewJSON(for: request)
@@ -449,7 +523,9 @@ public final class PreferenceMemoryViewModel {
         // Default production channel makes ZERO outbound calls and shows local sanitized preview.
         if !channel.isAvailable {
             let offlineText: String
-            if request.appliedPreferences.isEmpty {
+            if !isPreferenceInjectionEnabled {
+                offlineText = "偏好注入已暂停（回退开关），本次未携带任何个人偏好。当前无已获准模型通道，未发起任何网络外发。"
+            } else if request.appliedPreferences.isEmpty {
                 offlineText = "未携带任何个人偏好。当前无已获准模型通道，以下为本地组装的脱敏请求预览（零网络外发）。"
             } else {
                 let vals = request.appliedPreferences.map(\.valueText).joined(separator: "、")
@@ -468,7 +544,7 @@ public final class PreferenceMemoryViewModel {
                 memoryEpoch: request.memoryEpoch,
                 createdAt: clock.now()
             )
-            return persistAndPublishRun(run, request: request, store: activeStore)
+            return persistAndPublishRun(run, request: request, localToday: today, store: activeStore)
         }
 
         isProcessingSuggestion = true
@@ -477,15 +553,22 @@ public final class PreferenceMemoryViewModel {
 
         let raceResult = await raceSuggestionChannel(request: request)
 
-        // Strict in-flight invalidation check: discard immediately if forgotten/edited/wiped mid-flight.
+        // Strict in-flight invalidation check: discard immediately if forgotten/edited/wiped/expired mid-flight.
         guard expectedGeneration == generationCounter else {
             return nil
         }
+        let localTodayAfter = today
         let memoryEpochAfter = (try? activeStore.fetchPreferenceMemoryEpoch()) ?? request.memoryEpoch
         let wipeEpochAfter = (try? activeStore.fetchPrivacyWipeEpoch()) ?? request.privacyWipeEpoch
-        guard memoryEpochAfter == request.memoryEpoch, wipeEpochAfter == request.privacyWipeEpoch else {
+        let stillActive = (try? activeStore.areAppliedPreferencesStillActive(
+            request.appliedPreferences,
+            on: localTodayAfter
+        )) ?? false
+        guard memoryEpochAfter == request.memoryEpoch,
+              wipeEpochAfter == request.privacyWipeEpoch,
+              stillActive else {
             isProcessingSuggestion = false
-            statusBannerMessage = "偏好状态已在途变更，旧响应已作废，未恢复旧偏好"
+            statusBannerMessage = "偏好已在途过期或变更，旧响应已作废，未恢复旧偏好"
             _ = reload()
             return nil
         }
@@ -495,7 +578,11 @@ public final class PreferenceMemoryViewModel {
         switch raceResult {
         case .success(let response):
             do {
-                let validated = try PreferenceContextAssembler.validateResponse(response, for: request)
+                let validated = try PreferenceContextAssembler.validateResponse(
+                    response,
+                    for: request,
+                    currentLocalToday: localTodayAfter
+                )
                 let run = PreferenceSuggestionRun(
                     requestId: request.requestId,
                     stageLabel: effectiveStage,
@@ -509,7 +596,11 @@ public final class PreferenceMemoryViewModel {
                     memoryEpoch: request.memoryEpoch,
                     createdAt: clock.now()
                 )
-                return persistAndPublishRun(run, request: request, store: activeStore)
+                return persistAndPublishRun(run, request: request, localToday: localTodayAfter, store: activeStore)
+            } catch PreferenceSuggestionChannelError.malformedOutput("expired_preference_in_flight") {
+                statusBannerMessage = "偏好已在途过期，旧响应已作废，未恢复旧偏好"
+                _ = reload()
+                return nil
             } catch {
                 errorMessage = "模型返回格式无效或包含未授权偏好，已忽略"
                 return nil
@@ -562,13 +653,15 @@ public final class PreferenceMemoryViewModel {
     private func persistAndPublishRun(
         _ run: PreferenceSuggestionRun,
         request: PreferenceScopedSuggestionRequest,
+        localToday: EventCalendarDay,
         store: any PreferenceMemoryStore
     ) -> PreferenceSuggestionRun? {
         do {
             let saved = try store.saveSuggestionRun(
                 run,
                 expectedMemoryEpoch: request.memoryEpoch,
-                expectedPrivacyWipeEpoch: request.privacyWipeEpoch
+                expectedPrivacyWipeEpoch: request.privacyWipeEpoch,
+                localToday: localToday
             )
             let baseline = latestRun ?? previousRun
             if let baseline {
@@ -581,7 +674,7 @@ public final class PreferenceMemoryViewModel {
             lastForgottenNoticeActive = false
             return saved
         } catch TimelineStoreError.stalePreferenceMemoryEpoch, TimelineStoreError.stalePrivacyWipeEpoch {
-            statusBannerMessage = "偏好状态已变更，旧响应已作废"
+            statusBannerMessage = "偏好状态已变更或已过期，旧响应已作废"
             _ = reload()
             return nil
         } catch {

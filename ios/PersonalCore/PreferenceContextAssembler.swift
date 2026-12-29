@@ -24,21 +24,28 @@ public enum PreferenceContextAssembler {
         memoryEpoch: Int64,
         privacyWipeEpoch: Int64,
         indexedItems: [PreferenceContextItem],
-        totalStoredPreferences: Int
+        totalStoredPreferences: Int,
+        isInjectionEnabled: Bool = true
     ) -> PreferenceScopedSuggestionRequest {
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectivePrompt = trimmedPrompt.isEmpty ? scope.defaultPrompt : trimmedPrompt
 
         // Defense-in-depth filter even on already-indexed rows:
-        // strictly enforce scope match and non-expiration on localToday.
-        let eligible = indexedItems.filter { item in
-            guard item.scope == scope else { return false }
-            if let expISO = item.expiresOnDayISO,
-               let expDay = EventCalendarDay(strictISOString: expISO),
-               expDay < localToday {
-                return false
+        // strictly enforce rollback toggle, scope match, and non-expiration on localToday.
+        let eligible: [PreferenceContextItem]
+        if isInjectionEnabled {
+            eligible = indexedItems.filter { item in
+                guard item.scope == scope else { return false }
+                if let expISO = item.expiresOnDayISO {
+                    guard let expDay = EventCalendarDay(strictISOString: expISO),
+                          expDay >= localToday else {
+                        return false
+                    }
+                }
+                return true
             }
-            return true
+        } else {
+            eligible = []
         }
 
         let excludedCount = max(0, totalStoredPreferences - eligible.count)
@@ -79,11 +86,12 @@ public enum PreferenceContextAssembler {
         )
     }
 
-    /// Validates that a channel response matches the exact request, protocol, scope, and epochs,
-    /// and never references any preference ID that was not explicitly authorized in `request`.
+    /// Validates that a channel response matches the exact request, protocol, scope, epochs,
+    /// current local calendar day expiration, and never references any preference ID not authorized in `request`.
     public static func validateResponse(
         _ response: PreferenceScopedSuggestionResponse,
-        for request: PreferenceScopedSuggestionRequest
+        for request: PreferenceScopedSuggestionRequest,
+        currentLocalToday: EventCalendarDay? = nil
     ) throws -> PreferenceScopedSuggestionResponse {
         guard response.protocolVersion == request.protocolVersion else {
             throw PreferenceSuggestionChannelError.malformedOutput("protocol_version_mismatch")
@@ -97,6 +105,16 @@ public enum PreferenceContextAssembler {
         guard response.memoryEpoch == request.memoryEpoch,
               response.privacyWipeEpoch == request.privacyWipeEpoch else {
             throw PreferenceSuggestionChannelError.malformedOutput("stale_epoch")
+        }
+        if let effectiveToday = currentLocalToday ?? EventCalendarDay(strictISOString: request.localTodayISO) {
+            for item in request.appliedPreferences {
+                if let expISO = item.expiresOnDayISO {
+                    guard let expDay = EventCalendarDay(strictISOString: expISO),
+                          expDay >= effectiveToday else {
+                        throw PreferenceSuggestionChannelError.malformedOutput("expired_preference_in_flight")
+                    }
+                }
+            }
         }
         let allowedIds = Set(request.appliedPreferences.map(\.preferenceId))
         guard Set(response.referencedPreferenceIds).isSubset(of: allowedIds) else {
@@ -136,7 +154,7 @@ public enum PreferenceContextAssembler {
                 results.append(
                     PreferenceDetectedCandidate(
                         valueText: phrase,
-                        suggestedScope: inferScope(from: trimmed),
+                        suggestedScope: inferScopeIfMatched(from: clause) ?? inferScope(from: trimmed),
                         sourceQuote: clause
                     )
                 )
@@ -146,7 +164,7 @@ public enum PreferenceContextAssembler {
         return results
     }
 
-    public static func inferScope(from text: String) -> PreferenceScope {
+    public static func inferScopeIfMatched(from text: String) -> PreferenceScope? {
         let travelKeywords = ["飞机", "航班", "高铁", "火车", "窗边", "靠窗", "走道", "过道", "酒店", "旅行", "出差", "机票", "座位"]
         if travelKeywords.contains(where: { text.contains($0) }) {
             return .travel
@@ -163,6 +181,10 @@ public enum PreferenceContextAssembler {
         if spendKeywords.contains(where: { text.contains($0) }) {
             return .spend
         }
-        return .general
+        return nil
+    }
+
+    public static func inferScope(from text: String) -> PreferenceScope {
+        inferScopeIfMatched(from: text) ?? .general
     }
 }

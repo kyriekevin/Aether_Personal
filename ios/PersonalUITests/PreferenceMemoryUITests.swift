@@ -88,15 +88,6 @@ final class PreferenceMemoryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["memory.scanNotesButton"].waitForExistence(timeout: 5))
     }
 
-    @MainActor
-    private func tapBack(in app: XCUIApplication) {
-        let navBar = app.navigationBars.firstMatch
-        XCTAssertTrue(navBar.waitForExistence(timeout: 5))
-        let back = navBar.buttons.element(boundBy: 0)
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
-        back.tap()
-    }
-
     // AC1 + AC2 + AC3 + AC4 end-to-end UI flow in Standard Light:
     // 1) Save note "这次坐飞机喜欢窗边" -> open 我的 -> 个人偏好 -> scan -> ONLY pending (0 approved).
     // 2) Run suggestion before approval -> 0 preferences in sanitized request.
@@ -143,6 +134,8 @@ final class PreferenceMemoryUITests: XCTestCase {
         scrollToElement(appliedBefore, in: app, maxSwipes: 8)
         XCTAssertTrue(appliedBefore.waitForExistence(timeout: 5))
         XCTAssertTrue(appliedBefore.label.contains("0 条"))
+        // Verify primary view shows clean Chinese structured summary and keeps raw wire JSON collapsed by default.
+        XCTAssertFalse(app.staticTexts["memory.preview.payloadJSON"].exists, "Raw wire JSON must stay collapsed by default")
         saveScreenshot("ac4_01_before_approval")
 
         // 3. Approve pending candidate with scope 旅行
@@ -152,8 +145,12 @@ final class PreferenceMemoryUITests: XCTestCase {
         approveBtn.tap()
 
         let approvedVal = app.staticTexts["memory.approved.value"].firstMatch
-        scrollToElement(approvedVal, in: app, maxSwipes: 8)
         XCTAssertTrue(approvedVal.waitForExistence(timeout: 5))
+        scrollToElement(approvedVal, in: app, direction: .down, maxSwipes: 12)
+        if !approvedVal.isHittable {
+            scrollToElement(approvedVal, in: app, direction: .up, maxSwipes: 12)
+        }
+        XCTAssertTrue(approvedVal.isHittable)
         XCTAssertEqual(approvedVal.label, "喜欢窗边")
 
         // Run travel suggestion AFTER approval -> carries "喜欢窗边", diff shows 新增：喜欢窗边
@@ -309,8 +306,14 @@ final class PreferenceMemoryUITests: XCTestCase {
         approveBtn.tap()
 
         let approvedVal = app.staticTexts["memory.approved.value"].firstMatch
-        scrollToElement(approvedVal, in: app, maxSwipes: 18)
         XCTAssertTrue(approvedVal.waitForExistence(timeout: 5))
+        // Pending section collapsed above the fold after approving, so scroll UP toward the top
+        // (direction: .down) until the approved preference card is visibly on-screen and hittable.
+        scrollToElement(approvedVal, in: app, direction: .down, maxSwipes: 18)
+        if !approvedVal.isHittable {
+            scrollToElement(approvedVal, in: app, direction: .up, maxSwipes: 18)
+        }
+        XCTAssertTrue(approvedVal.isHittable, "Approved preference value must be visibly on-screen before screenshot")
         XCTAssertEqual(approvedVal.label, "喜欢窗边")
         saveScreenshot("\(screenshotPrefix)_01_memory_approved")
 
@@ -331,6 +334,7 @@ final class PreferenceMemoryUITests: XCTestCase {
         scrollToElement(applied, in: app, maxSwipes: 16)
         XCTAssertTrue(applied.waitForExistence(timeout: 5))
         XCTAssertTrue(applied.label.contains("喜欢窗边"))
+        XCTAssertFalse(app.staticTexts["memory.preview.payloadJSON"].exists, "Raw wire JSON must stay collapsed by default in AX5")
         saveScreenshot("\(screenshotPrefix)_02_diff_and_retry")
     }
 }

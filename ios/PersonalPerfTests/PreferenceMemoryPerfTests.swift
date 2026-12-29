@@ -107,6 +107,7 @@ final class PreferenceMemoryPerfTests: XCTestCase {
         var measuredMs: [Double] = []
         var failureCount = 0
         var renderedVisibleCount = 0
+        var pixelDiffCount = 0
         var failureNotes: [String] = []
         var windowSizeText = "390x844"
 
@@ -154,39 +155,58 @@ final class PreferenceMemoryPerfTests: XCTestCase {
             let rendererFormat = UIGraphicsImageRendererFormat()
             rendererFormat.scale = 1.0
             let renderer = UIGraphicsImageRenderer(bounds: window.bounds, format: rendererFormat)
-            let alternatingScopes: [PreferenceScope] = [.travel, .dining, .work, .spend, .general]
+            // Start with .dining because initial selectedScope is .travel, ensuring every single
+            // iteration switches to a distinct scope and changes visible rendered pixels.
+            let alternatingScopes: [PreferenceScope] = [.dining, .work, .spend, .general, .travel]
 
             for index in 0..<(warmupCount + measuredCount) {
                 let targetScope = alternatingScopes[index % alternatingScopes.count]
                 let ms = autoreleasepool { () -> Double in
+                    let preImage = renderer.image { _ in
+                        window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                    }
+                    let preRender = renderedImageFingerprint(
+                        image: preImage,
+                        window: window,
+                        hostingController: hostingVC
+                    )
+
                     let start = continuousClock.now
                     let request = vm.refreshScopedPreviewOnly(scope: targetScope)
                     hostingVC.view.setNeedsLayout()
                     window.layoutIfNeeded()
                     CATransaction.flush()
                     RunLoop.main.run(until: Date())
-                    let renderedImage = renderer.image { _ in
+                    let postImage = renderer.image { _ in
                         window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
                     }
                     let elapsed = start.duration(to: continuousClock.now)
                     let elapsedMs = durationMilliseconds(elapsed)
 
-                    let renderCheck = renderedImageFingerprint(
-                        image: renderedImage,
+                    let postRender = renderedImageFingerprint(
+                        image: postImage,
                         window: window,
                         hostingController: hostingVC
                     )
+                    let pixelsChanged = preRender.ok
+                        && postRender.ok
+                        && preRender.digest != nil
+                        && postRender.digest != nil
+                        && postRender.digest != preRender.digest
                     let stateOK = request?.scope == targetScope
                         && request?.appliedPreferences.count == expectedActivePerScope
                         && request?.excludedPreferenceCount == (totalPreferences - expectedActivePerScope)
                         && request?.appliedPreferences.allSatisfy({ $0.scope == targetScope }) == true
 
-                    if stateOK && renderCheck.ok && renderCheck.digest != nil && elapsedMs <= timeoutMs {
+                    if stateOK && pixelsChanged && elapsedMs <= timeoutMs {
                         renderedVisibleCount += 1
+                        pixelDiffCount += 1
                     } else {
                         failureCount += 1
                         if failureNotes.count < 5 {
-                            failureNotes.append("iter=\(index) scope=\(targetScope.rawValue) stateOK=\(stateOK) renderOK=\(renderCheck.ok) ms=\(String(format: "%.3f", elapsedMs))")
+                            failureNotes.append(
+                                "iter=\(index) scope=\(targetScope.rawValue) stateOK=\(stateOK) preOK=\(preRender.ok) postOK=\(postRender.ok) pixelDiff=\(pixelsChanged) ms=\(String(format: "%.3f", elapsedMs))"
+                            )
                         }
                     }
                     return elapsedMs
@@ -223,6 +243,7 @@ final class PreferenceMemoryPerfTests: XCTestCase {
         measured_count=\(measuredCount)
         timeout_ms=\(Int(timeoutMs))
         rendered_ui_visible_runs=\(renderedVisibleCount)/\(warmupCount + measuredCount)
+        visible_pixel_diff_runs=\(pixelDiffCount)/\(warmupCount + measuredCount)
         failures=\(failureCount)
         failure_notes=\(failureNoteList)
         min_ms=\(String(format: "%.3f", minMs))
@@ -236,6 +257,7 @@ final class PreferenceMemoryPerfTests: XCTestCase {
         """)
 
         XCTAssertEqual(renderedVisibleCount, warmupCount + measuredCount, "PreferenceMemoryScreen must render visibly in every run")
+        XCTAssertEqual(pixelDiffCount, warmupCount + measuredCount, "Every scope switch must visibly change rendered pixels (postDigest != preDigest)")
         XCTAssertEqual(failureCount, 0, "Zero benchmark runs may fail or time out")
         XCTAssertLessThanOrEqual(p95Ms, 150.0, "P95 scoped filtering over 1,000 preferences must be <= 150 ms (actual: \(p95Ms) ms)")
         #endif

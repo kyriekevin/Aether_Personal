@@ -585,13 +585,38 @@ public protocol PreferenceMemoryStore: Sendable {
     func fetchActivePreferences(scope: PreferenceScope, on localToday: EventCalendarDay) throws -> [PreferenceContextItem]
     func countAllPreferences() throws -> Int
     func fetchPreferenceMemoryEpoch() throws -> Int64
+    func fetchPreferenceInjectionEnabled() throws -> Bool
+    func setPreferenceInjectionEnabled(_ enabled: Bool) throws
+    @discardableResult
+    func pruneExpiredPreferencesAndCaches(on localToday: EventCalendarDay) throws -> Int
+    func areAppliedPreferencesStillActive(_ items: [PreferenceContextItem], on localToday: EventCalendarDay) throws -> Bool
 
     func saveSuggestionRun(
         _ run: PreferenceSuggestionRun,
         expectedMemoryEpoch: Int64,
-        expectedPrivacyWipeEpoch: Int64
+        expectedPrivacyWipeEpoch: Int64,
+        localToday: EventCalendarDay?
     ) throws -> PreferenceSuggestionRun
 
-    func fetchSuggestionRuns(limit: Int) throws -> [PreferenceSuggestionRun]
+    func fetchSuggestionRuns(limit: Int, on localToday: EventCalendarDay?) throws -> [PreferenceSuggestionRun]
     func fetchSuppressionCount() throws -> Int
+}
+
+public extension PreferenceMemoryStore {
+    func saveSuggestionRun(
+        _ run: PreferenceSuggestionRun,
+        expectedMemoryEpoch: Int64,
+        expectedPrivacyWipeEpoch: Int64
+    ) throws -> PreferenceSuggestionRun {
+        try saveSuggestionRun(
+            run,
+            expectedMemoryEpoch: expectedMemoryEpoch,
+            expectedPrivacyWipeEpoch: expectedPrivacyWipeEpoch,
+            localToday: nil
+        )
+    }
+
+    func fetchSuggestionRuns(limit: Int = 20) throws -> [PreferenceSuggestionRun] {
+        try fetchSuggestionRuns(limit: limit, on: nil)
+    }
 }

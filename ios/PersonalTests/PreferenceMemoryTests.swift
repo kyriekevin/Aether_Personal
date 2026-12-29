@@ -611,4 +611,379 @@ final class PreferenceMemoryTests: XCTestCase {
         let inv = try migrated.fetchPrivacyInventory()
         XCTAssertFalse(inv.hasUnregisteredTables, "All PA-20 tables must be registered in PrivacyDataRegistry")
     }
+
+    // Spec A1 (a): In-flight async response spanning midnight expiration MUST be discarded without persisting.
+    @MainActor
+    func testAC3_InFlightResponseSpanningMidnightExpirationDiscardedWithoutPersisting() async throws {
+        let clock = MutableMemoryClock(
+            date: try makeLocalDate(year: 2026, month: 12, day: 27, hour: 23, minute: 59),
+            timeZone: shanghaiTZ
+        )
+        let store = try makeStore(fileName: "ac3-inflight-midnight.sqlite", clock: clock)
+        let delayedChannel = GatedDelayedPreferenceChannel()
+        let vm = PreferenceMemoryViewModel(store: store, channel: delayedChannel, clock: clock)
+
+        let cand = try XCTUnwrap(vm.proposeManualCandidate(
+            valueText: "喜欢窗边",
+            scope: .travel,
+            expiresOnDay: EventCalendarDay(year: 2026, month: 12, day: 27),
+            requestId: "exp-inflight-1"
+        ))
+        let approved = try XCTUnwrap(vm.approvePreference(
+            id: cand.id,
+            scope: .travel,
+            valueText: "喜欢窗边",
+            expiresOnDay: EventCalendarDay(year: 2026, month: 12, day: 27)
+        ))
+
+        let inFlight = Task { @MainActor in
+            await vm.runScopedSuggestion(scope: .travel, stageLabel: "跨午夜在途请求", requestId: "req-midnight-1")
+        }
+        await delayedChannel.waitUntilStarted()
+        XCTAssertTrue(vm.isProcessingSuggestion)
+
+        // Advance clock past local midnight to 2026-12-28 00:01 while response is still in flight!
+        clock.setDate(try makeLocalDate(year: 2026, month: 12, day: 28, hour: 0, minute: 1))
+        delayedChannel.release()
+
+        let result = await inFlight.value
+        XCTAssertNil(result, "In-flight response whose applied preference expired across midnight must be discarded")
+        XCTAssertNil(vm.latestRun)
+        XCTAssertTrue(try store.fetchSuggestionRuns(limit: 20).isEmpty)
+        XCTAssertEqual(vm.activeApprovedCount, 0)
+        XCTAssertEqual(vm.expiredApprovedCount, 1)
+
+        // Direct validator check against post-midnight localToday also rejects expired applied preference
+        let staleReq = PreferenceScopedSuggestionRequest(
+            requestId: "req-validate-exp",
+            scope: .travel,
+            prompt: "test",
+            localTodayISO: "2026-12-27",
+            memoryEpoch: try store.fetchPreferenceMemoryEpoch(),
+            privacyWipeEpoch: try store.fetchPrivacyWipeEpoch(),
+            appliedPreferences: [
+                PreferenceContextItem(
+                    preferenceId: approved.id,
+                    scope: .travel,
+                    valueText: "喜欢窗边",
+                    expiresOnDayISO: "2026-12-27",
+                    revision: approved.revision
+                )
+            ],
+            excludedPreferenceCount: 0
+        )
+        let resp = PreferenceScopedSuggestionResponse(
+            channelVersion: "test",
+            requestId: staleReq.requestId,
+            scope: .travel,
+            memoryEpoch: staleReq.memoryEpoch,
+            privacyWipeEpoch: staleReq.privacyWipeEpoch,
+            suggestionText: "stale",
+            referencedPreferenceIds: [approved.id]
+        )
+        XCTAssertThrowsError(
+            try PreferenceContextAssembler.validateResponse(
+                resp,
+                for: staleReq,
+                currentLocalToday: EventCalendarDay(year: 2026, month: 12, day: 28)
+            )
+        ) { error in
+            XCTAssertEqual(error as? PreferenceSuggestionChannelError, .malformedOutput("expired_preference_in_flight"))
+        }
+
+        // Direct store-level saveSuggestionRun also rejects expired applied preference
+        let expiredRun = PreferenceSuggestionRun(
+            requestId: "direct-expired-run",
+            stageLabel: "过期写入",
+            scope: .travel,
+            prompt: "test",
+            appliedPreferences: staleReq.appliedPreferences,
+            sanitizedPayloadJSON: staleReq.canonicalSanitizedJSON(),
+            suggestionText: "stale",
+            channelStatus: .completedDebugDouble,
+            channelVersion: "test",
+            memoryEpoch: staleReq.memoryEpoch,
+            createdAt: clock.now()
+        )
+        XCTAssertThrowsError(
+            try store.saveSuggestionRun(
+                expiredRun,
+                expectedMemoryEpoch: staleReq.memoryEpoch,
+                expectedPrivacyWipeEpoch: staleReq.privacyWipeEpoch
+            )
+        ) { error in
+            XCTAssertEqual(error as? TimelineStoreError, .stalePreferenceMemoryEpoch)
+        }
+    }
+
+    // Spec A1 (b): Cold-restarting directly after midnight expiration (WITHOUT running a new query first)
+    // MUST purge expired scope index rows AND expired cached runs so no expired run resurfaces!
+    @MainActor
+    func testAC3_ColdRestartDirectlyAfterMidnightDoesNotResurfaceExpiredCachedRun() async throws {
+        let clock = MutableMemoryClock(
+            date: try makeLocalDate(year: 2026, month: 12, day: 27, hour: 20, minute: 0),
+            timeZone: shanghaiTZ
+        )
+        let storeURL = tempDir.appendingPathComponent("ac3-cold-restart-midnight.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let channel = RecordingPreferenceSuggestionChannel()
+        let vm = PreferenceMemoryViewModel(store: store, channel: channel, clock: clock)
+
+        let cand = try XCTUnwrap(vm.proposeManualCandidate(
+            valueText: "喜欢窗边",
+            scope: .travel,
+            expiresOnDay: EventCalendarDay(year: 2026, month: 12, day: 27),
+            requestId: "exp-restart-1"
+        ))
+        _ = try XCTUnwrap(vm.approvePreference(
+            id: cand.id,
+            scope: .travel,
+            valueText: "喜欢窗边",
+            expiresOnDay: EventCalendarDay(year: 2026, month: 12, day: 27)
+        ))
+
+        // Persist a cached run on 2026-12-27 while preference is still active
+        let runOn27 = await vm.runScopedSuggestion(scope: .travel, stageLabel: "过期前")
+        XCTAssertEqual(runOn27?.appliedPreferences.map(\.valueText), ["喜欢窗边"])
+        XCTAssertEqual(try store.fetchSuggestionRuns(limit: 20).count, 1)
+
+        // Advance clock past midnight to 2026-12-28 and cold-restart WITHOUT running any new query!
+        clock.setDate(try makeLocalDate(year: 2026, month: 12, day: 28, hour: 0, minute: 5))
+        let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let restartedVM = PreferenceMemoryViewModel(store: restartedStore, channel: channel, clock: clock)
+        XCTAssertTrue(restartedVM.reload())
+
+        XCTAssertNil(restartedVM.latestRun, "Cold restart after midnight must NOT resurface expired cached run")
+        XCTAssertNil(restartedVM.latestDiff)
+        XCTAssertEqual(restartedVM.activeApprovedCount, 0)
+        XCTAssertEqual(restartedVM.expiredApprovedCount, 1)
+        XCTAssertTrue(restartedVM.latestRequestPreview?.appliedPreferences.isEmpty == true)
+        XCTAssertTrue(try restartedStore.fetchSuggestionRuns(limit: 20).isEmpty)
+        XCTAssertTrue(try restartedStore.fetchActivePreferences(scope: .travel, on: restartedVM.today).isEmpty)
+    }
+
+    // Spec A3: Forgetting preference from Note A blocks automatic resurrection from OTHER pre-existing old Note B!
+    @MainActor
+    func testAC3_MultiNoteForgetSuppressionPreventsOtherPreExistingNoteFromResurrecting() throws {
+        let clock = MutableMemoryClock(date: baseDate, timeZone: shanghaiTZ)
+        let store = try makeStore(fileName: "ac3-multi-note-suppress.sqlite", clock: clock)
+        let vm = PreferenceMemoryViewModel(store: store, clock: clock)
+
+        // Two pre-existing old notes both mentioning "喜欢窗边"
+        let noteA = try store.saveCapture(rawText: "坐飞机喜欢窗边", requestId: "cap-note-a")
+        let noteB = try store.saveCapture(rawText: "高铁喜欢窗边", requestId: "cap-note-b")
+
+        // Scan Note A, approve, then forget!
+        let foundA = vm.scanNoteForCandidates(entryId: noteA.entry.id)
+        XCTAssertEqual(foundA.count, 1)
+        let approvedA = try XCTUnwrap(vm.approvePreference(id: try XCTUnwrap(foundA.first?.id), scope: .travel))
+        XCTAssertNotNil(vm.forgetPreference(id: approvedA.id))
+
+        // Scanning ALL notes (including pre-existing Note B) MUST NOT resurrect "喜欢窗边"!
+        XCTAssertEqual(vm.scanAllNotesForCandidates(), 0)
+        XCTAssertTrue(vm.preferences.isEmpty, "Pre-existing Note B must not resurrect forgotten preference from Note A")
+        XCTAssertTrue(vm.scanNoteForCandidates(entryId: noteB.entry.id).isEmpty)
+
+        // Both original notes remain intact!
+        XCTAssertEqual(try store.fetchEntry(id: noteA.entry.id)?.rawText, "坐飞机喜欢窗边")
+        XCTAssertEqual(try store.fetchEntry(id: noteB.entry.id)?.rawText, "高铁喜欢窗边")
+    }
+
+    // Spec C1: latestDiff cleared immediately on forgetPreference & updatePreference;
+    // lastForgottenSourceEntryId preserved through post-forget retry and cleared on unrelated actions.
+    @MainActor
+    func testSpecC1_LatestDiffClearedImmediatelyOnForgetAndEditAndForgottenSourceClearedOnUnrelatedActions() async throws {
+        let clock = MutableMemoryClock(date: baseDate, timeZone: shanghaiTZ)
+        let store = try makeStore(fileName: "spec-c1-diff-clear.sqlite", clock: clock)
+        let channel = RecordingPreferenceSuggestionChannel()
+        let vm = PreferenceMemoryViewModel(store: store, channel: channel, clock: clock)
+
+        let note = try store.saveCapture(rawText: "这次坐飞机喜欢窗边", requestId: "cap-c1")
+        let found = vm.scanNoteForCandidates(entryId: note.entry.id)
+        let cand = try XCTUnwrap(found.first)
+
+        // Create a non-nil latestDiff via two runs (before & after approval)
+        _ = await vm.runScopedSuggestion(scope: .travel, stageLabel: "确认前")
+        let approved = try XCTUnwrap(vm.approvePreference(id: cand.id, scope: .travel))
+        _ = await vm.runScopedSuggestion(scope: .travel, stageLabel: "确认后")
+        XCTAssertNotNil(vm.latestDiff)
+
+        // Update preference -> latestDiff MUST be nil immediately BEFORE retry!
+        let edited = try XCTUnwrap(vm.updatePreference(id: approved.id, valueText: "喜欢走道", scope: .travel, expiresOnDay: nil))
+        XCTAssertNil(vm.latestDiff, "Pre-edit latestDiff must be cleared immediately on updatePreference")
+        XCTAssertNil(vm.latestRun)
+
+        // Run post-edit suggestion -> fresh diff reflects edit
+        _ = await vm.runScopedSuggestion(scope: .travel, stageLabel: "修改后")
+        XCTAssertEqual(vm.latestDiff?.addedValues, ["喜欢走道"])
+        XCTAssertEqual(vm.latestDiff?.removedValues, ["喜欢窗边"])
+
+        // Forget preference -> latestDiff MUST be nil immediately BEFORE retry, lastForgottenSourceEntryId set!
+        XCTAssertNotNil(vm.forgetPreference(id: edited.id))
+        XCTAssertNil(vm.latestDiff, "Forgotten value must not linger in latestDiff before retry")
+        XCTAssertNil(vm.latestRun)
+        XCTAssertEqual(vm.lastForgottenSourceEntryId, note.entry.id)
+
+        // Post-forget retry preserves lastForgottenSourceEntryId so user can inspect intact source note
+        _ = await vm.runScopedSuggestion(scope: .travel, stageLabel: "忘记后重试")
+        XCTAssertEqual(vm.lastForgottenSourceEntryId, note.entry.id)
+        XCTAssertEqual(vm.latestDiff?.removedValues, ["喜欢走道"])
+
+        // Unrelated action (proposeManualCandidate / approvePreference / scanAllNotesForCandidates) clears lastForgottenSourceEntryId
+        let manual = try XCTUnwrap(vm.proposeManualCandidate(valueText: "偏好安静车厢", scope: .travel, requestId: "c1-man-1"))
+        XCTAssertNil(vm.lastForgottenSourceEntryId)
+        _ = vm.approvePreference(id: manual.id, scope: .travel)
+        XCTAssertNil(vm.lastForgottenSourceEntryId)
+        _ = vm.scanAllNotesForCandidates()
+        XCTAssertNil(vm.lastForgottenSourceEntryId)
+    }
+
+    // Spec A4: Rollback switch ("回退：禁用偏好注入") forces empty appliedPreferences while preserving
+    // stored preferences and original notes across cold restart.
+    @MainActor
+    func testRollbackSwitchDisablesPreferenceInjectionWhilePreservingPreferencesAndNotes() async throws {
+        let clock = MutableMemoryClock(date: baseDate, timeZone: shanghaiTZ)
+        let storeURL = tempDir.appendingPathComponent("rollback-switch.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let channel = RecordingPreferenceSuggestionChannel()
+        let vm = PreferenceMemoryViewModel(store: store, channel: channel, clock: clock)
+
+        let note = try store.saveCapture(rawText: "坐飞机喜欢窗边", requestId: "cap-rb")
+        let found = vm.scanNoteForCandidates(entryId: note.entry.id)
+        _ = try XCTUnwrap(vm.approvePreference(id: try XCTUnwrap(found.first?.id), scope: .travel))
+
+        // Enabled by default: travel carries "喜欢窗边"
+        XCTAssertTrue(vm.isPreferenceInjectionEnabled)
+        let enabledRun = await vm.runScopedSuggestion(scope: .travel)
+        XCTAssertEqual(enabledRun?.appliedPreferences.map(\.valueText), ["喜欢窗边"])
+
+        // Disable injection (rollback switch): forces empty appliedPreferences while keeping preferences & notes
+        vm.setPreferenceInjectionEnabled(false)
+        XCTAssertFalse(vm.isPreferenceInjectionEnabled)
+        XCTAssertEqual(vm.latestRequestPreview?.appliedPreferences.count, 0)
+        let disabledRun = await vm.runScopedSuggestion(scope: .travel)
+        XCTAssertTrue(disabledRun?.appliedPreferences.isEmpty == true)
+        XCTAssertEqual(vm.approvedPreferences.count, 1)
+        XCTAssertEqual(try store.fetchEntry(id: note.entry.id)?.rawText, "坐飞机喜欢窗边")
+
+        // Persists disabled state across cold restart
+        let restartedStore = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let restartedVM = PreferenceMemoryViewModel(store: restartedStore, channel: channel, clock: clock)
+        XCTAssertTrue(restartedVM.reload())
+        XCTAssertFalse(restartedVM.isPreferenceInjectionEnabled)
+        let restartedDisabledRun = await restartedVM.runScopedSuggestion(scope: .travel)
+        XCTAssertTrue(restartedDisabledRun?.appliedPreferences.isEmpty == true)
+
+        // Re-enabling restores scoped injection
+        restartedVM.setPreferenceInjectionEnabled(true)
+        let restoredRun = await restartedVM.runScopedSuggestion(scope: .travel)
+        XCTAssertEqual(restoredRun?.appliedPreferences.map(\.valueText), ["喜欢窗边"])
+    }
+
+    // Spec C3/C4 & Store Hygiene: no-op edit guard, approve requires .pending, already-expired approve
+    // not indexed, and clause-first scope inference.
+    @MainActor
+    func testStoreGuards_NoOpEditDoubleApproveAlreadyExpiredAndClauseFirstScopeInference() async throws {
+        let clock = MutableMemoryClock(date: baseDate, timeZone: shanghaiTZ)
+        let store = try makeStore(fileName: "store-hygiene.sqlite", clock: clock)
+        let channel = RecordingPreferenceSuggestionChannel()
+        let vm = PreferenceMemoryViewModel(store: store, channel: channel, clock: clock)
+
+        // Clause-first scope inference: multi-clause note infers travel for clause 1 and dining for clause 2
+        let multiDetected = PreferenceContextAssembler.detectCandidates(in: "这次坐飞机喜欢窗边，平时不吃香菜")
+        XCTAssertEqual(multiDetected.count, 2)
+        XCTAssertEqual(multiDetected[0].valueText, "喜欢窗边")
+        XCTAssertEqual(multiDetected[0].suggestedScope, .travel)
+        XCTAssertEqual(multiDetected[1].valueText, "不吃香菜")
+        XCTAssertEqual(multiDetected[1].suggestedScope, .dining)
+
+        // Approve requires .pending
+        let cand = try XCTUnwrap(vm.proposeManualCandidate(valueText: "喜欢窗边", scope: .travel, requestId: "hyg-1"))
+        let approved = try XCTUnwrap(vm.approvePreference(id: cand.id, scope: .travel))
+        XCTAssertThrowsError(
+            try store.approvePreference(
+                id: approved.id,
+                expectedRevision: approved.revision,
+                scope: .travel,
+                valueText: "喜欢窗边",
+                expiresOnDay: nil
+            )
+        ) { error in
+            guard case TimelineStoreError.invalidPreference = error else {
+                return XCTFail("Expected invalidPreference when approving already-approved preference, got \(error)")
+            }
+        }
+
+        // No-op edit returns unchanged preference without bogus revision or cache wipe
+        _ = await vm.runScopedSuggestion(scope: .travel, stageLabel: "编辑前")
+        let epochBefore = try store.fetchPreferenceMemoryEpoch()
+        let unchanged = try XCTUnwrap(vm.updatePreference(
+            id: approved.id,
+            valueText: "喜欢窗边",
+            scope: .travel,
+            expiresOnDay: nil
+        ))
+        XCTAssertEqual(unchanged.revision, approved.revision)
+        XCTAssertEqual(unchanged.revisions.count, approved.revisions.count)
+        XCTAssertEqual(try store.fetchPreferenceMemoryEpoch(), epochBefore)
+        XCTAssertEqual(try store.fetchSuggestionRuns(limit: 10).count, 1)
+
+        // Approving with an already-expired date must NOT insert into preference_scope_index
+        let expiredDay = EventCalendarDay(year: 2026, month: 12, day: 20)
+        let expCand = try XCTUnwrap(vm.proposeManualCandidate(
+            valueText: "过去临时偏好",
+            scope: .work,
+            expiresOnDay: expiredDay,
+            requestId: "hyg-exp"
+        ))
+        _ = try XCTUnwrap(vm.approvePreference(id: expCand.id, scope: .work, valueText: "过去临时偏好", expiresOnDay: expiredDay))
+        XCTAssertTrue(try store.fetchActivePreferences(scope: .work, on: EventCalendarDay(year: 2026, month: 12, day: 19)).isEmpty)
+    }
+
+    // Channel error handling through runScopedSuggestion: .timedOut & .malformedOutput
+    @MainActor
+    func testChannelErrors_TimedOutAndMalformedOutputThroughRunScopedSuggestion() async throws {
+        struct SlowTimeoutChannel: PreferenceSuggestionChannel {
+            let channelVersion = "test-timeout-v1"
+            let isAvailable = true
+            func suggest(_ request: PreferenceScopedSuggestionRequest) async throws -> PreferenceScopedSuggestionResponse {
+                try await Task.sleep(for: .seconds(5))
+                throw PreferenceSuggestionChannelError.timedOut
+            }
+        }
+        struct MalformedChannel: PreferenceSuggestionChannel {
+            let channelVersion = "test-malformed-v1"
+            let isAvailable = true
+            func suggest(_ request: PreferenceScopedSuggestionRequest) async throws -> PreferenceScopedSuggestionResponse {
+                throw PreferenceSuggestionChannelError.malformedOutput("invalid_json")
+            }
+        }
+
+        let clock = MutableMemoryClock(date: baseDate, timeZone: shanghaiTZ)
+        let store = try makeStore(fileName: "channel-errors.sqlite", clock: clock)
+
+        let timeoutVM = PreferenceMemoryViewModel(
+            store: store,
+            channel: SlowTimeoutChannel(),
+            clock: clock,
+            timeoutDuration: .milliseconds(80)
+        )
+        let timedOutRun = await timeoutVM.runScopedSuggestion(scope: .travel)
+        XCTAssertNil(timedOutRun)
+        XCTAssertFalse(timeoutVM.isProcessingSuggestion)
+        XCTAssertTrue(timeoutVM.errorMessage?.contains("超时") == true)
+        XCTAssertNotNil(timeoutVM.latestRequestPreview)
+        XCTAssertTrue(try store.fetchSuggestionRuns(limit: 10).isEmpty)
+
+        let malformedVM = PreferenceMemoryViewModel(
+            store: store,
+            channel: MalformedChannel(),
+            clock: clock
+        )
+        let malformedRun = await malformedVM.runScopedSuggestion(scope: .travel)
+        XCTAssertNil(malformedRun)
+        XCTAssertFalse(malformedVM.isProcessingSuggestion)
+        XCTAssertTrue(malformedVM.errorMessage?.contains("格式无效") == true)
+        XCTAssertTrue(try store.fetchSuggestionRuns(limit: 10).isEmpty)
+    }
 }
