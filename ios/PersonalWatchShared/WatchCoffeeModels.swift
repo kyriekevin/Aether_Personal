@@ -1,5 +1,24 @@
 import Foundation
 
+/// Shared WatchConnectivity wire & applicationContext keys used by Watch and iPhone.
+public enum WatchCoffeeWireKey {
+    public static let kind = "kind"
+    public static let kindOperation = "watch_coffee_op"
+    public static let kindAck = "watch_coffee_ack"
+    public static let protocolVersion = "protocolVersion"
+    public static let operationId = "operationId"
+    public static let pairedDeviceEpochId = "pairedDeviceEpochId"
+    public static let pairingEpochId = "pairingEpochId"
+    public static let occurredAtMs = "occurredAtMs"
+    public static let occurredTimeZoneId = "occurredTimeZoneId"
+    public static let occurredUtcOffsetSeconds = "occurredUtcOffsetSeconds"
+    public static let localEventDayISO = "localEventDayISO"
+    public static let status = "status"
+    public static let phoneLogId = "phoneLogId"
+    public static let wasDeduplicated = "wasDeduplicated"
+    public static let confirmedAtMs = "confirmedAtMs"
+}
+
 /// Protocol constants and helpers shared by the watchOS app and iOS receiver.
 public enum WatchCoffeeProtocol {
     public static let version: Int = 1
@@ -48,7 +67,6 @@ public struct WatchCoffeeOperation: Identifiable, Codable, Sendable, Equatable {
     public let occurredTimeZoneId: String
     public let occurredUtcOffsetSeconds: Int
     public let localEventDay: EventCalendarDay
-    public let caffeineMg: Int?
     public var state: WatchCoffeeOperationState
     public var attemptCount: Int
     public let createdAtMs: Int64
@@ -63,7 +81,6 @@ public struct WatchCoffeeOperation: Identifiable, Codable, Sendable, Equatable {
         occurredTimeZoneId: String,
         occurredUtcOffsetSeconds: Int,
         localEventDay: EventCalendarDay,
-        caffeineMg: Int? = nil,
         state: WatchCoffeeOperationState,
         attemptCount: Int,
         createdAtMs: Int64,
@@ -75,7 +92,6 @@ public struct WatchCoffeeOperation: Identifiable, Codable, Sendable, Equatable {
         self.occurredTimeZoneId = occurredTimeZoneId
         self.occurredUtcOffsetSeconds = occurredUtcOffsetSeconds
         self.localEventDay = localEventDay
-        self.caffeineMg = caffeineMg
         self.state = state
         self.attemptCount = attemptCount
         self.createdAtMs = createdAtMs
@@ -98,9 +114,73 @@ public struct WatchCoffeeOperation: Identifiable, Codable, Sendable, Equatable {
             occurredAtMs: Int64((occurredAt.timeIntervalSince1970 * 1000.0).rounded()),
             occurredTimeZoneId: occurredTimeZoneId,
             occurredUtcOffsetSeconds: occurredUtcOffsetSeconds,
-            localEventDayISO: localEventDay.isoString,
-            caffeineMg: caffeineMg
+            localEventDayISO: localEventDay.isoString
         )
+    }
+}
+
+/// Compact receipt retained in bounded per-epoch summary after an acknowledged operation is
+/// cleared from the Watch outbox queue (`回执后清队列`).
+public struct WatchCoffeeDeliveredReceipt: Identifiable, Codable, Sendable, Equatable {
+    public let operationId: UUID
+    public let pairedDeviceEpochId: String
+    public let occurredAt: Date
+    public let localEventDay: EventCalendarDay
+    public let attemptCount: Int
+    public let deliveredAtMs: Int64
+
+    public var id: UUID { operationId }
+
+    public init(
+        operationId: UUID,
+        pairedDeviceEpochId: String,
+        occurredAt: Date,
+        localEventDay: EventCalendarDay,
+        attemptCount: Int,
+        deliveredAtMs: Int64
+    ) {
+        self.operationId = operationId
+        self.pairedDeviceEpochId = pairedDeviceEpochId
+        self.occurredAt = occurredAt
+        self.localEventDay = localEventDay
+        self.attemptCount = attemptCount
+        self.deliveredAtMs = deliveredAtMs
+    }
+}
+
+/// O(1) bounded delivery summary scoped to a single paired-phone epoch.
+public struct WatchCoffeeEpochDeliverySummary: Codable, Sendable, Equatable {
+    public static let maxRecentReceipts = 20
+
+    public var deliveredCount: Int
+    public var lastDeliveredOperationId: UUID?
+    public var lastDeliveredAtMs: Int64?
+    public var recentReceipts: [WatchCoffeeDeliveredReceipt]
+
+    public init(
+        deliveredCount: Int = 0,
+        lastDeliveredOperationId: UUID? = nil,
+        lastDeliveredAtMs: Int64? = nil,
+        recentReceipts: [WatchCoffeeDeliveredReceipt] = []
+    ) {
+        self.deliveredCount = deliveredCount
+        self.lastDeliveredOperationId = lastDeliveredOperationId
+        self.lastDeliveredAtMs = lastDeliveredAtMs
+        self.recentReceipts = Array(recentReceipts.suffix(Self.maxRecentReceipts))
+    }
+
+    public mutating func record(_ receipt: WatchCoffeeDeliveredReceipt) {
+        guard lastDeliveredOperationId != receipt.operationId,
+              !recentReceipts.contains(where: { $0.operationId == receipt.operationId }) else {
+            return
+        }
+        deliveredCount += 1
+        lastDeliveredOperationId = receipt.operationId
+        lastDeliveredAtMs = receipt.deliveredAtMs
+        recentReceipts.append(receipt)
+        if recentReceipts.count > Self.maxRecentReceipts {
+            recentReceipts.removeFirst(recentReceipts.count - Self.maxRecentReceipts)
+        }
     }
 }
 
@@ -113,7 +193,6 @@ public struct WatchCoffeeTransferPayload: Codable, Sendable, Equatable {
     public let occurredTimeZoneId: String
     public let occurredUtcOffsetSeconds: Int
     public let localEventDayISO: String
-    public let caffeineMg: Int?
 
     public init(
         protocolVersion: Int = WatchCoffeeProtocol.version,
@@ -122,8 +201,7 @@ public struct WatchCoffeeTransferPayload: Codable, Sendable, Equatable {
         occurredAtMs: Int64,
         occurredTimeZoneId: String,
         occurredUtcOffsetSeconds: Int,
-        localEventDayISO: String,
-        caffeineMg: Int? = nil
+        localEventDayISO: String
     ) {
         self.protocolVersion = protocolVersion
         self.operationId = operationId
@@ -132,7 +210,6 @@ public struct WatchCoffeeTransferPayload: Codable, Sendable, Equatable {
         self.occurredTimeZoneId = occurredTimeZoneId
         self.occurredUtcOffsetSeconds = occurredUtcOffsetSeconds
         self.localEventDayISO = localEventDayISO
-        self.caffeineMg = caffeineMg
     }
 
     public var occurredAt: Date {
@@ -149,35 +226,30 @@ public struct WatchCoffeeTransferPayload: Codable, Sendable, Equatable {
 
     /// Property-list safe dictionary for `WCSession.transferUserInfo` / `sendMessage`.
     public func toUserInfoDictionary() -> [String: Any] {
-        var dict: [String: Any] = [
-            "kind": "watch_coffee_op",
-            "protocolVersion": protocolVersion,
-            "operationId": operationId.uuidString,
-            "pairedDeviceEpochId": pairedDeviceEpochId,
-            "occurredAtMs": occurredAtMs,
-            "occurredTimeZoneId": occurredTimeZoneId,
-            "occurredUtcOffsetSeconds": occurredUtcOffsetSeconds,
-            "localEventDayISO": localEventDayISO
+        [
+            WatchCoffeeWireKey.kind: WatchCoffeeWireKey.kindOperation,
+            WatchCoffeeWireKey.protocolVersion: protocolVersion,
+            WatchCoffeeWireKey.operationId: operationId.uuidString,
+            WatchCoffeeWireKey.pairedDeviceEpochId: pairedDeviceEpochId,
+            WatchCoffeeWireKey.occurredAtMs: occurredAtMs,
+            WatchCoffeeWireKey.occurredTimeZoneId: occurredTimeZoneId,
+            WatchCoffeeWireKey.occurredUtcOffsetSeconds: occurredUtcOffsetSeconds,
+            WatchCoffeeWireKey.localEventDayISO: localEventDayISO
         ]
-        if let caffeineMg {
-            dict["caffeineMg"] = caffeineMg
-        }
-        return dict
     }
 
     public static func fromUserInfoDictionary(_ dict: [String: Any]) -> WatchCoffeeTransferPayload? {
-        guard (dict["kind"] as? String) == "watch_coffee_op",
-              let protocolVersion = dict["protocolVersion"] as? Int,
-              let opIdStr = dict["operationId"] as? String,
+        guard (dict[WatchCoffeeWireKey.kind] as? String) == WatchCoffeeWireKey.kindOperation,
+              let protocolVersion = dict[WatchCoffeeWireKey.protocolVersion] as? Int,
+              let opIdStr = dict[WatchCoffeeWireKey.operationId] as? String,
               let operationId = UUID(uuidString: opIdStr),
-              let pairedEpoch = dict["pairedDeviceEpochId"] as? String,
-              let occurredAtMs = (dict["occurredAtMs"] as? NSNumber)?.int64Value,
-              let tzId = dict["occurredTimeZoneId"] as? String,
-              let utcOffset = (dict["occurredUtcOffsetSeconds"] as? NSNumber)?.intValue,
-              let dayISO = dict["localEventDayISO"] as? String else {
+              let pairedEpoch = dict[WatchCoffeeWireKey.pairedDeviceEpochId] as? String,
+              let occurredAtMs = (dict[WatchCoffeeWireKey.occurredAtMs] as? NSNumber)?.int64Value,
+              let tzId = dict[WatchCoffeeWireKey.occurredTimeZoneId] as? String,
+              let utcOffset = (dict[WatchCoffeeWireKey.occurredUtcOffsetSeconds] as? NSNumber)?.intValue,
+              let dayISO = dict[WatchCoffeeWireKey.localEventDayISO] as? String else {
             return nil
         }
-        let caffeineMg = (dict["caffeineMg"] as? NSNumber)?.intValue
         return WatchCoffeeTransferPayload(
             protocolVersion: protocolVersion,
             operationId: operationId,
@@ -185,8 +257,7 @@ public struct WatchCoffeeTransferPayload: Codable, Sendable, Equatable {
             occurredAtMs: occurredAtMs,
             occurredTimeZoneId: tzId,
             occurredUtcOffsetSeconds: utcOffset,
-            localEventDayISO: dayISO,
-            caffeineMg: caffeineMg
+            localEventDayISO: dayISO
         )
     }
 }
@@ -227,33 +298,33 @@ public struct WatchCoffeeAck: Codable, Sendable, Equatable {
 
     public func toUserInfoDictionary() -> [String: Any] {
         var dict: [String: Any] = [
-            "kind": "watch_coffee_ack",
-            "protocolVersion": protocolVersion,
-            "operationId": operationId.uuidString,
-            "pairedDeviceEpochId": pairedDeviceEpochId,
-            "status": status.rawValue,
-            "wasDeduplicated": wasDeduplicated,
-            "confirmedAtMs": confirmedAtMs
+            WatchCoffeeWireKey.kind: WatchCoffeeWireKey.kindAck,
+            WatchCoffeeWireKey.protocolVersion: protocolVersion,
+            WatchCoffeeWireKey.operationId: operationId.uuidString,
+            WatchCoffeeWireKey.pairedDeviceEpochId: pairedDeviceEpochId,
+            WatchCoffeeWireKey.status: status.rawValue,
+            WatchCoffeeWireKey.wasDeduplicated: wasDeduplicated,
+            WatchCoffeeWireKey.confirmedAtMs: confirmedAtMs
         ]
         if let phoneLogId {
-            dict["phoneLogId"] = phoneLogId.uuidString
+            dict[WatchCoffeeWireKey.phoneLogId] = phoneLogId.uuidString
         }
         return dict
     }
 
     public static func fromUserInfoDictionary(_ dict: [String: Any]) -> WatchCoffeeAck? {
-        guard (dict["kind"] as? String) == "watch_coffee_ack",
-              let protocolVersion = dict["protocolVersion"] as? Int,
-              let opIdStr = dict["operationId"] as? String,
+        guard (dict[WatchCoffeeWireKey.kind] as? String) == WatchCoffeeWireKey.kindAck,
+              let protocolVersion = dict[WatchCoffeeWireKey.protocolVersion] as? Int,
+              let opIdStr = dict[WatchCoffeeWireKey.operationId] as? String,
               let operationId = UUID(uuidString: opIdStr),
-              let pairedEpoch = dict["pairedDeviceEpochId"] as? String,
-              let statusRaw = dict["status"] as? String,
+              let pairedEpoch = dict[WatchCoffeeWireKey.pairedDeviceEpochId] as? String,
+              let statusRaw = dict[WatchCoffeeWireKey.status] as? String,
               let status = WatchCoffeeAckStatus(rawValue: statusRaw),
-              let wasDeduplicated = dict["wasDeduplicated"] as? Bool,
-              let confirmedAtMs = (dict["confirmedAtMs"] as? NSNumber)?.int64Value else {
+              let wasDeduplicated = dict[WatchCoffeeWireKey.wasDeduplicated] as? Bool,
+              let confirmedAtMs = (dict[WatchCoffeeWireKey.confirmedAtMs] as? NSNumber)?.int64Value else {
             return nil
         }
-        let phoneLogId = (dict["phoneLogId"] as? String).flatMap(UUID.init(uuidString:))
+        let phoneLogId = (dict[WatchCoffeeWireKey.phoneLogId] as? String).flatMap(UUID.init(uuidString:))
         return WatchCoffeeAck(
             protocolVersion: protocolVersion,
             operationId: operationId,
@@ -267,42 +338,100 @@ public struct WatchCoffeeAck: Codable, Sendable, Equatable {
 }
 
 /// Persisted snapshot of the Watch outbox container.
+/// Acknowledged operations are removed from `operations` (`回执后清队列`) and summarized in
+/// bounded per-epoch `deliveredSummariesByEpoch` so the persisted JSON stays O(1) bounded.
 public struct WatchCoffeeOutboxSnapshot: Codable, Sendable, Equatable {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
 
     public let schemaVersion: Int
     public var activePairedDeviceEpochId: String?
     public var isDeliveryPaused: Bool
     public var operations: [WatchCoffeeOperation]
+    public var deliveredSummariesByEpoch: [String: WatchCoffeeEpochDeliverySummary]
 
     public init(
         schemaVersion: Int = WatchCoffeeOutboxSnapshot.currentSchemaVersion,
         activePairedDeviceEpochId: String? = nil,
         isDeliveryPaused: Bool = false,
-        operations: [WatchCoffeeOperation] = []
+        operations: [WatchCoffeeOperation] = [],
+        deliveredSummariesByEpoch: [String: WatchCoffeeEpochDeliverySummary] = [:]
     ) {
         self.schemaVersion = schemaVersion
         self.activePairedDeviceEpochId = activePairedDeviceEpochId
         self.isDeliveryPaused = isDeliveryPaused
         self.operations = operations
+        self.deliveredSummariesByEpoch = deliveredSummariesByEpoch
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case activePairedDeviceEpochId
+        case isDeliveryPaused
+        case operations
+        case deliveredSummariesByEpoch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        self.activePairedDeviceEpochId = try container.decodeIfPresent(String.self, forKey: .activePairedDeviceEpochId)
+        self.isDeliveryPaused = try container.decodeIfPresent(Bool.self, forKey: .isDeliveryPaused) ?? false
+        let rawOperations = try container.decodeIfPresent([WatchCoffeeOperation].self, forKey: .operations) ?? []
+        var summaries = try container.decodeIfPresent(
+            [String: WatchCoffeeEpochDeliverySummary].self,
+            forKey: .deliveredSummariesByEpoch
+        ) ?? [:]
+
+        // Migrate any v1 delivered rows out of `operations` into bounded per-epoch summaries.
+        var activeOperations: [WatchCoffeeOperation] = []
+        activeOperations.reserveCapacity(rawOperations.count)
+        for op in rawOperations {
+            if op.state == .deliveredToPhone {
+                var summary = summaries[op.pairedDeviceEpochId] ?? WatchCoffeeEpochDeliverySummary()
+                summary.record(
+                    WatchCoffeeDeliveredReceipt(
+                        operationId: op.operationId,
+                        pairedDeviceEpochId: op.pairedDeviceEpochId,
+                        occurredAt: op.occurredAt,
+                        localEventDay: op.localEventDay,
+                        attemptCount: op.attemptCount,
+                        deliveredAtMs: op.deliveredAtMs ?? op.createdAtMs
+                    )
+                )
+                summaries[op.pairedDeviceEpochId] = summary
+            } else {
+                activeOperations.append(op)
+            }
+        }
+        self.schemaVersion = max(decodedVersion, Self.currentSchemaVersion)
+        self.operations = activeOperations
+        self.deliveredSummariesByEpoch = summaries
     }
 
     public var pendingOperations: [WatchCoffeeOperation] {
         operations.filter { $0.state == .pendingOnWatch }
     }
 
-    public var deliveredOperations: [WatchCoffeeOperation] {
-        operations.filter { $0.state == .deliveredToPhone }
-    }
-
     public var unpairedBlockedOperations: [WatchCoffeeOperation] {
         operations.filter { $0.state == .unpairedBlocked }
+    }
+
+    public var activeEpochSummary: WatchCoffeeEpochDeliverySummary? {
+        guard let epoch = activePairedDeviceEpochId, !epoch.isEmpty else { return nil }
+        return deliveredSummariesByEpoch[epoch]
+    }
+
+    public var activeDeliveredCount: Int {
+        activeEpochSummary?.deliveredCount ?? 0
+    }
+
+    public var activeRecentDeliveredReceipts: [WatchCoffeeDeliveredReceipt] {
+        activeEpochSummary?.recentReceipts ?? []
     }
 }
 
 public enum WatchCoffeeError: Error, Sendable, Equatable {
     case unpairedCannotRecord
-    case invalidDose
     case diskWriteFailed(String)
     case storageUnavailable(String)
     case operationNotFound

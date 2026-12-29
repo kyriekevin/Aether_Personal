@@ -235,7 +235,7 @@ struct PrivacyScreen: View {
                     .accessibilityIdentifier("privacy.watch.lastStatus")
             }
 
-            Text("手表点一次先存本地队列，恢复配对连接后按稳定操作号幂等入库；不走独立蜂窝网络与语音识别。")
+            Text("离线时先存在手表里，连上手机后自动补传且不会重复计入；仅通过已配对连接传输。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

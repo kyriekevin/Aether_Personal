@@ -103,7 +103,7 @@ if [ -z "$$UDID" ]; then \
 fi
 endef
 
-.PHONY: ios-ensure-sim ios-generate ios-build ios-test-unit ios-test-ui ios-perf-release verify-ios ios-demo watch-ensure-sim watch-build watch-test-unit
+.PHONY: ios-ensure-sim ios-generate ios-build ios-test-unit ios-test-ui ios-perf-release verify-ios ios-demo watch-ensure-sim watch-build watch-test-unit watch-perf-release
 
 ios-ensure-sim:
 	@UDID=$$($(FIND_SIM_UDID)); \
@@ -259,7 +259,7 @@ ios-perf-release: ios-generate ios-ensure-sim
 		-only-testing:PersonalPerfTests \
 		CODE_SIGN_IDENTITY=-
 
-verify-ios: ios-test-unit ios-test-ui ios-perf-release
+verify-ios: ios-test-unit watch-test-unit ios-test-ui ios-perf-release
 
 ios-demo: ios-build
 	@$(REQUIRE_SIM_UDID); \
@@ -307,4 +307,15 @@ watch-test-unit: ios-generate watch-ensure-sim
 		-destination "platform=watchOS Simulator,id=$$WUDID" \
 		-derivedDataPath "$(IOS_DERIVED_DATA)-watch" \
 		-only-testing:PersonalWatchTests \
+		CODE_SIGN_IDENTITY=-
+
+watch-perf-release: ios-generate watch-ensure-sim
+	@WUDID=$$($(FIND_WATCH_SIM_UDID)); \
+	xcodebuild test \
+		-project $(IOS_PROJECT) \
+		-scheme $(WATCH_SCHEME) \
+		-configuration Release \
+		-destination "platform=watchOS Simulator,id=$$WUDID" \
+		-derivedDataPath "$(IOS_DERIVED_DATA)-watch-release" \
+		-only-testing:PersonalWatchTests/PersonalWatchTests/testAC5_WatchOSSimulatorReleaseLocalConfirmationP95Under300ms \
 		CODE_SIGN_IDENTITY=-

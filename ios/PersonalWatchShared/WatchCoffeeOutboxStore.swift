@@ -1,8 +1,9 @@
 import Foundation
 
-/// Persistent Watch-side outbox store. Every tap is durably written atomically with complete file
-/// protection BEFORE the Watch UI reports "已存手表 · 待送达", so killing the Watch process never
-/// loses a pending coffee capture.
+/// Persistent Watch-side outbox store. Every tap is durably written atomically with background-safe
+/// file protection (`.completeFileProtectionUntilFirstUserAuthentication`) BEFORE the Watch UI
+/// reports "已存手表 · 待送达", so killing the Watch process never loses a pending coffee capture
+/// and background `WCSession` ack persistence works while wrist-locked after first unlock.
 public final class WatchCoffeeOutboxStore: @unchecked Sendable {
     public let storageURL: URL
     private let clock: any TimelineClock
@@ -33,7 +34,7 @@ public final class WatchCoffeeOutboxStore: @unchecked Sendable {
         try FileManager.default.createDirectory(
             at: directory,
             withIntermediateDirectories: true,
-            attributes: [.protectionKey: FileProtectionType.complete]
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
         )
     }
 
@@ -47,6 +48,14 @@ public final class WatchCoffeeOutboxStore: @unchecked Sendable {
         return appSupport
             .appendingPathComponent("PersonalWatch", isDirectory: true)
             .appendingPathComponent("watch-coffee-outbox.json")
+    }
+
+    /// True iff a persisted outbox snapshot already exists on disk (used on cold relaunch so a
+    /// persisted `nil` unpaired state is never overwritten back to paired).
+    public var hasPersistedSnapshot: Bool {
+        lock.withLock {
+            hasPersistedSnapshotLocked()
+        }
     }
 
     public func loadSnapshot() throws -> WatchCoffeeOutboxSnapshot {
@@ -65,8 +74,9 @@ public final class WatchCoffeeOutboxStore: @unchecked Sendable {
         let resolvedEpoch = (normalized?.isEmpty == true) ? nil : normalized
 
         return try lock.withLock {
+            let hadFile = hasPersistedSnapshotLocked()
             var snapshot = try readSnapshotLocked()
-            var changed = snapshot.activePairedDeviceEpochId != resolvedEpoch
+            var changed = !hadFile || snapshot.activePairedDeviceEpochId != resolvedEpoch
             snapshot.activePairedDeviceEpochId = resolvedEpoch
 
             for index in snapshot.operations.indices where snapshot.operations[index].state == .pendingOnWatch {
@@ -98,14 +108,8 @@ public final class WatchCoffeeOutboxStore: @unchecked Sendable {
 
     /// Persists a brand-new Watch coffee tap as `.pendingOnWatch`.
     /// Captures the Watch's occurrence instant, local time zone, and local calendar day.
-    public func enqueueTap(
-        operationId: UUID = UUID(),
-        caffeineMg: Int? = nil
-    ) throws -> WatchCoffeeOperation {
-        if let caffeineMg, caffeineMg <= 0 {
-            throw WatchCoffeeError.invalidDose
-        }
-        return try lock.withLock {
+    public func enqueueTap(operationId: UUID = UUID()) throws -> WatchCoffeeOperation {
+        try lock.withLock {
             var snapshot = try readSnapshotLocked()
             guard let epochId = snapshot.activePairedDeviceEpochId, !epochId.isEmpty else {
                 throw WatchCoffeeError.unpairedCannotRecord
@@ -126,7 +130,6 @@ public final class WatchCoffeeOutboxStore: @unchecked Sendable {
                 occurredTimeZoneId: occurredZone.identifier,
                 occurredUtcOffsetSeconds: occurredZone.utcOffsetSeconds,
                 localEventDay: localDay,
-                caffeineMg: caffeineMg,
                 state: .pendingOnWatch,
                 attemptCount: 0,
                 createdAtMs: createdAtMs,
@@ -156,9 +159,10 @@ public final class WatchCoffeeOutboxStore: @unchecked Sendable {
     }
 
     /// Applies an acknowledgement returned by iPhone.
-    /// - `.confirmed` transitions the matching pending operation to `.deliveredToPhone` and clears
-    ///   it from `pendingOperations`.
-    /// - `.rejectedPairingMismatch` transitions it to `.unpairedBlocked` so it stops retrying.
+    /// - `.confirmed`: removes the acknowledged pending operation from `snapshot.operations`
+    ///   (`回执后清队列`) and records a compact receipt in `deliveredSummariesByEpoch` (capped at
+    ///   20 recent receipts per epoch) so the outbox file remains O(1) bounded.
+    /// - `.rejectedPairingMismatch`: transitions the operation to `.unpairedBlocked`.
     @discardableResult
     public func applyAck(_ ack: WatchCoffeeAck) throws -> WatchCoffeeOperation? {
         try lock.withLock {
@@ -177,7 +181,21 @@ public final class WatchCoffeeOutboxStore: @unchecked Sendable {
                 }
                 op.state = .deliveredToPhone
                 op.deliveredAtMs = ack.confirmedAtMs
-                snapshot.operations[index] = op
+                snapshot.operations.remove(at: index)
+
+                var summary = snapshot.deliveredSummariesByEpoch[op.pairedDeviceEpochId]
+                    ?? WatchCoffeeEpochDeliverySummary()
+                summary.record(
+                    WatchCoffeeDeliveredReceipt(
+                        operationId: op.operationId,
+                        pairedDeviceEpochId: op.pairedDeviceEpochId,
+                        occurredAt: op.occurredAt,
+                        localEventDay: op.localEventDay,
+                        attemptCount: op.attemptCount,
+                        deliveredAtMs: ack.confirmedAtMs
+                    )
+                )
+                snapshot.deliveredSummariesByEpoch[op.pairedDeviceEpochId] = summary
                 try writeSnapshotLocked(snapshot)
                 return op
             case .rejectedPairingMismatch:
@@ -211,9 +229,12 @@ public final class WatchCoffeeOutboxStore: @unchecked Sendable {
 
     // MARK: - Private Locked Helpers
 
+    private func hasPersistedSnapshotLocked() -> Bool {
+        FileManager.default.fileExists(atPath: storageURL.path)
+    }
+
     private func readSnapshotLocked() throws -> WatchCoffeeOutboxSnapshot {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: storageURL.path) else {
+        guard hasPersistedSnapshotLocked() else {
             return WatchCoffeeOutboxSnapshot()
         }
         do {
@@ -233,7 +254,7 @@ public final class WatchCoffeeOutboxStore: @unchecked Sendable {
         }
         do {
             let data = try encoder.encode(snapshot)
-            try data.write(to: storageURL, options: [.atomic, .completeFileProtection])
+            try data.write(to: storageURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
             throw WatchCoffeeError.diskWriteFailed("手表本地保存失败：\(error.localizedDescription)")
         }

@@ -29,10 +29,39 @@ private final class WatchOfflineDemoTransport: WatchCoffeeOutboundTransport, @un
 }
 #endif
 
+private struct WatchCoffeeStartupErrorView: View {
+    let message: String
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "cup.and.saucer.fill")
+                        .foregroundStyle(.indigo)
+                        .accessibilityHidden(true)
+                    Text("咖啡捷径")
+                        .font(.headline)
+                }
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("watch.coffee.error")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("watch.coffee.screen")
+    }
+}
+
 @main
 struct PersonalWatchApp: App {
     @Environment(\.scenePhase) private var scenePhase
-    @State private var viewModel: WatchCoffeeViewModel
+    @State private var viewModel: WatchCoffeeViewModel?
+    private let startupErrorMessage: String?
 
     init() {
         #if DEBUG
@@ -44,55 +73,102 @@ struct PersonalWatchApp: App {
         let clock = Self.resolveClock(arguments: args)
         let customEpoch = Self.stringValue(after: "--watch-pairing-epoch", in: args)
         let forceOffline = args.contains("--watch-demo-offline")
-        let transport: any WatchCoffeeOutboundTransport = forceOffline
-            ? WatchOfflineDemoTransport(epochId: customEpoch ?? "wc-paired-watch-session")
-            : WCSessionWatchCoffeeTransport(epochIdProvider: {
-                customEpoch ?? WCSessionWatchCoffeeTransport.defaultPairingEpochId()
-            })
-        let store = (try? WatchCoffeeOutboxStore(storageURL: outboxURL, clock: clock))
-            ?? (try! WatchCoffeeOutboxStore(
-                storageURL: FileManager.default.temporaryDirectory.appendingPathComponent("watch-fallback.json"),
-                clock: clock
-            ))
-        let vm = WatchCoffeeViewModel(
-            store: store,
-            transport: transport,
-            initialPairingEpochId: customEpoch ?? "wc-paired-watch-session",
-            initiallyConnected: !forceOffline && transport.isConnected
-        )
-        if args.contains("--watch-demo-auto-tap") {
-            _ = vm.tapRecordCoffee()
+        let transport: any WatchCoffeeOutboundTransport
+        if forceOffline {
+            transport = WatchOfflineDemoTransport(epochId: customEpoch)
+        } else {
+            let provider: (@Sendable () -> String?)? = customEpoch.map { epoch in
+                { @Sendable in epoch }
+            }
+            transport = WCSessionWatchCoffeeTransport(epochIdProvider: provider)
         }
-        if args.contains("--watch-demo-pause") {
-            _ = vm.setDeliveryPaused(true)
+
+        switch Self.makeStore(primaryURL: outboxURL, clock: clock) {
+        case .success(let store):
+            let vm = WatchCoffeeViewModel(
+                store: store,
+                transport: transport,
+                initialPairingEpochId: customEpoch,
+                initiallyConnected: !forceOffline && transport.isConnected
+            )
+            if args.contains("--watch-demo-auto-tap") {
+                _ = vm.tapRecordCoffee()
+            }
+            if args.contains("--watch-demo-pause") {
+                _ = vm.setDeliveryPaused(true)
+            }
+            if args.contains("--watch-demo-unpair") {
+                vm.updateConnectionState(connected: false, pairedDeviceEpochId: nil)
+            }
+            _viewModel = State(initialValue: vm)
+            startupErrorMessage = nil
+        case .failure(let error):
+            _viewModel = State(initialValue: nil)
+            startupErrorMessage = Self.displayStartupError(error)
         }
-        if args.contains("--watch-demo-unpair") {
-            vm.updateConnectionState(connected: false, pairedDeviceEpochId: nil)
-        }
-        _viewModel = State(initialValue: vm)
         #else
-        let outboxURL = (try? WatchCoffeeOutboxStore.defaultStorageURL())
+        let primaryURL = (try? WatchCoffeeOutboxStore.defaultStorageURL())
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("watch-coffee-outbox.json")
-        let store = try! WatchCoffeeOutboxStore(storageURL: outboxURL, clock: SystemTimelineClock())
-        let transport = WCSessionWatchCoffeeTransport()
-        let vm = WatchCoffeeViewModel(
-            store: store,
-            transport: transport,
-            initialPairingEpochId: WCSessionWatchCoffeeTransport.defaultPairingEpochId(),
-            initiallyConnected: transport.isConnected
-        )
-        _viewModel = State(initialValue: vm)
+        switch Self.makeStore(primaryURL: primaryURL, clock: SystemTimelineClock()) {
+        case .success(let store):
+            let transport = WCSessionWatchCoffeeTransport()
+            let vm = WatchCoffeeViewModel(
+                store: store,
+                transport: transport,
+                initialPairingEpochId: nil,
+                initiallyConnected: transport.isConnected
+            )
+            _viewModel = State(initialValue: vm)
+            startupErrorMessage = nil
+        case .failure(let error):
+            _viewModel = State(initialValue: nil)
+            startupErrorMessage = Self.displayStartupError(error)
+        }
         #endif
     }
 
     var body: some Scene {
         WindowGroup {
-            WatchCoffeeQuickView(viewModel: viewModel)
-                .onChange(of: scenePhase) { _, newPhase in
-                    guard newPhase == .active else { return }
-                    _ = viewModel.reloadFromDisk()
-                    _ = viewModel.flushPendingDeliveries()
-                }
+            if let viewModel {
+                WatchCoffeeQuickView(viewModel: viewModel)
+                    .onChange(of: scenePhase) { _, newPhase in
+                        guard newPhase == .active else { return }
+                        viewModel.handleSceneBecameActive()
+                    }
+            } else {
+                WatchCoffeeStartupErrorView(
+                    message: startupErrorMessage ?? "手表本地存储初始化失败，请稍后重试"
+                )
+            }
+        }
+    }
+
+    private static func makeStore(
+        primaryURL: URL,
+        clock: any TimelineClock
+    ) -> Result<WatchCoffeeOutboxStore, Error> {
+        do {
+            return .success(try WatchCoffeeOutboxStore(storageURL: primaryURL, clock: clock))
+        } catch {
+            let fallbackURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("PersonalWatchFallback", isDirectory: true)
+                .appendingPathComponent("watch-coffee-outbox.json")
+            do {
+                return .success(try WatchCoffeeOutboxStore(storageURL: fallbackURL, clock: clock))
+            } catch let fallbackError {
+                return .failure(fallbackError)
+            }
+        }
+    }
+
+    private static func displayStartupError(_ error: Error) -> String {
+        switch error {
+        case WatchCoffeeError.storageUnavailable(let msg):
+            return msg
+        case WatchCoffeeError.diskWriteFailed(let msg):
+            return msg
+        default:
+            return "手表本地存储初始化失败，请稍后重试"
         }
     }
 

@@ -124,6 +124,9 @@ targets:
         SKIP_INSTALL: YES
         SUPPORTS_MACCATALYST: NO
         ENABLE_PREVIEWS: NO
+      configs:
+        Release:
+          ENABLE_TESTABILITY: YES
   PersonalWatchTests:
     type: bundle.unit-test
     platform: watchOS

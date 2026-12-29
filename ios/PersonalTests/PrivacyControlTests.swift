@@ -1456,4 +1456,62 @@ final class PrivacyControlTests: XCTestCase {
         XCTAssertTrue(try store.fetchResearchBriefs().isEmpty)
         XCTAssertTrue(briefsVM.briefs.isEmpty)
     }
+
+    @MainActor
+    func testPA25_WatchOriginQuickCoffeeExportedAndClearedByOwnPersonalWipeAndResetsIntakeVM() throws {
+        let storeURL = tempDir.appendingPathComponent("pa25-privacy.sqlite")
+        let shareQueue = ShareHandoffQueue(baseDirectory: tempDir.appendingPathComponent("share-pa25", isDirectory: true))
+        let clock = makeClock()
+        let makeStore: @Sendable () throws -> SQLiteTimelineStore = {
+            try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        }
+        let store = try makeStore()
+        let epochId = "pa25-privacy-epoch"
+        let intakeVM = WatchCoffeeIntakeViewModel(
+            storeFactory: makeStore,
+            clock: clock,
+            expectedPairedDeviceEpochId: epochId
+        )
+
+        let opId = UUID()
+        let tapTime = clock.now()
+        let tz = clock.currentTimeZone()
+        let payload = WatchCoffeeTransferPayload(
+            operationId: opId,
+            pairedDeviceEpochId: epochId,
+            occurredAtMs: Int64((tapTime.timeIntervalSince1970 * 1000.0).rounded()),
+            occurredTimeZoneId: tz.identifier,
+            occurredUtcOffsetSeconds: tz.secondsFromGMT(for: tapTime),
+            localEventDayISO: EventCalendarDay(date: tapTime, timeZone: tz).isoString
+        )
+        let ack = try XCTUnwrap(intakeVM.handleIncomingPayload(payload))
+        XCTAssertEqual(ack.status, .confirmed)
+        XCTAssertEqual(intakeVM.watchReceivedCupCount, 1)
+        XCTAssertEqual(intakeVM.lastIntakeStatusMessage, "已收到来自手表的 1 杯咖啡")
+
+        // 1. Inventory has 0 unregistered tables and includes the Watch-origin cup under own.quick_coffee.
+        let inventory = try store.fetchPrivacyInventory(shareQueue: shareQueue)
+        XCTAssertFalse(inventory.hasUnregisteredTables, "Unregistered tables: \(inventory.unregisteredSQLiteTables)")
+        XCTAssertEqual(inventory.categories.first(where: { $0.id == "own.quick_coffee" })?.itemCount, 1)
+
+        // 2. Personal archive export includes the Watch-origin cup with its stable watch-coffee request_id.
+        let exportPayload = try store.encodePersonalArchiveExportJSON()
+        XCTAssertEqual(exportPayload.archive.quickCoffeeLogs.count, 1)
+        XCTAssertEqual(
+            exportPayload.archive.quickCoffeeLogs.first?.requestId,
+            WatchCoffeeProtocol.quickCoffeeRequestId(for: opId)
+        )
+
+        // 3. Selective wipe `.importedSourcesAndCaches` MUST preserve the Watch-origin cup.
+        _ = try store.confirmDeletion(scope: .importedSourcesAndCaches, shareQueue: shareQueue)
+        XCTAssertEqual(try store.fetchQuickCoffeeLogs().count, 1)
+
+        // 4. Wipe `.ownPersonalData` MUST remove Watch-origin quick_coffee_logs & reset WatchCoffeeIntakeViewModel.
+        _ = try store.confirmDeletion(scope: .ownPersonalData, shareQueue: shareQueue)
+        intakeVM.resetAfterPrivacyWipe()
+        XCTAssertTrue(try store.fetchQuickCoffeeLogs().isEmpty)
+        XCTAssertEqual(intakeVM.watchReceivedCupCount, 0)
+        XCTAssertNil(intakeVM.lastWatchReceiptTimeText)
+        XCTAssertNil(intakeVM.lastIntakeStatusMessage)
+    }
 }

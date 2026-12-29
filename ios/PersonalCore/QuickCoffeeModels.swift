@@ -140,6 +140,8 @@ public protocol WatchCoffeeIntakeStore: QuickCoffeeStore {
         originalTimeZone: EventTimeZone,
         occurredDay: EventCalendarDay
     ) throws -> QuickCoffeeRecordReceipt
+
+    func fetchPrivacyWipeEpoch() throws -> Int64
 }
 
 extension QuickCoffeeLog {

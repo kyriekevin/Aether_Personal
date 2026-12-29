@@ -58,6 +58,27 @@ final class WatchIntakeUITests: XCTestCase {
         XCTAssertLessThanOrEqual(element.frame.maxX, windowFrame.maxX + 1, "\(name) clipped on trailing edge")
     }
 
+    @MainActor
+    private func scrollWatchCardIntoFullView(in app: XCUIApplication) {
+        let windowFrame = app.windows.firstMatch.frame
+        let watchCard = app.otherElements["privacy.watchCard"]
+        let watchLastStatus = app.staticTexts["privacy.watch.lastStatus"]
+        for _ in 0..<6 {
+            let statusVisible = watchLastStatus.exists
+                && watchLastStatus.frame.minY >= windowFrame.minY + 40
+                && watchLastStatus.frame.maxY <= windowFrame.maxY - 24
+            let cardTopVisible = !watchCard.exists || watchCard.frame.minY >= windowFrame.minY + 20
+            if statusVisible && cardTopVisible {
+                return
+            }
+            // Gentle scroll so the full Apple Watch card sits cleanly inside the AX5 viewport.
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+            start.press(forDuration: 0.05, thenDragTo: end)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+    }
+
     /// AC2 + AC4 iPhone intake check: duplicate delivery of the same Watch operationId produces
     /// EXACTLY 1 cup on iPhone (labelled "来自手表") and surfaces cleanly in Quick Coffee & "我的".
     @MainActor
@@ -90,7 +111,7 @@ final class WatchIntakeUITests: XCTestCase {
         XCTAssertEqual(firstItem.label, "来自手表 12:34 · 1 杯 · 剂量 未知")
         saveScreenshot("pa25_iphone_quickcoffee_watch_cup")
 
-        // Open "我的" (no 5th Tab!) and verify Apple Watch shortcut card.
+        // Open "我的" (no 5th Tab!) and verify Apple Watch shortcut card with everyday Chinese copy.
         let openPrivacy = app.buttons["timeline.openPrivacy"]
         XCTAssertTrue(openPrivacy.waitForExistence(timeout: 5))
         openPrivacy.tap()
@@ -98,6 +119,10 @@ final class WatchIntakeUITests: XCTestCase {
         let watchSummary = app.staticTexts["privacy.watch.summary"]
         XCTAssertTrue(watchSummary.waitForExistence(timeout: 5))
         XCTAssertTrue(watchSummary.label.contains("已从手表收到 1 杯"))
+
+        let watchLastStatus = app.staticTexts["privacy.watch.lastStatus"]
+        XCTAssertTrue(watchLastStatus.waitForExistence(timeout: 5))
+        XCTAssertTrue(watchLastStatus.label.contains("已确认来自手表的同一杯记录，未重复计入"))
         saveScreenshot("pa25_iphone_privacy_watch_card")
     }
 
@@ -144,12 +169,18 @@ final class WatchIntakeUITests: XCTestCase {
 
         let watchSummary = app.staticTexts["privacy.watch.summary"]
         XCTAssertTrue(watchSummary.waitForExistence(timeout: 5))
+        scrollWatchCardIntoFullView(in: app)
         XCTAssertTrue(watchSummary.label.contains("已从手表收到 1 杯"))
         assertNotClippedHorizontally(watchSummary, named: "watchSummary", in: app)
 
         let watchConn = app.staticTexts["privacy.watch.connection"]
         XCTAssertTrue(watchConn.waitForExistence(timeout: 5))
         assertNotClippedHorizontally(watchConn, named: "watchConnection", in: app)
+
+        let watchLastStatus = app.staticTexts["privacy.watch.lastStatus"]
+        XCTAssertTrue(watchLastStatus.waitForExistence(timeout: 5))
+        XCTAssertTrue(watchLastStatus.label.contains("已确认来自手表的同一杯记录，未重复计入"))
+        assertNotClippedHorizontally(watchLastStatus, named: "watchLastStatus", in: app)
         saveScreenshot("\(screenshotPrefix)_privacy")
     }
 }

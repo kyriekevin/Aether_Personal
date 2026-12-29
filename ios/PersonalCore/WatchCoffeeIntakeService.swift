@@ -56,7 +56,7 @@ public final class WatchCoffeeIntakeService: @unchecked Sendable {
         let requestId = WatchCoffeeProtocol.quickCoffeeRequestId(for: payload.operationId)
         let receipt = try store.recordQuickCoffee(
             requestId: requestId,
-            caffeineMg: payload.caffeineMg,
+            caffeineMg: nil,
             occurredAt: payload.occurredAt,
             originalTimeZone: payload.occurredTimeZone,
             occurredDay: localDay

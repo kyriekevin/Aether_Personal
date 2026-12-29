@@ -156,45 +156,25 @@ struct PersonalApp: App {
 
         #if DEBUG
         let watchEpoch = Self.stringValue(after: "--personal-watch-pairing-epoch", in: args)
+            ?? WCSessionWatchCoffeeTransport.persistentPhonePairingEpochId()
         let watchDropAckCount = Self.intValue(after: "--personal-watch-drop-next-ack", in: args) ?? 0
-        #else
-        let watchEpoch: String? = nil
-        let watchDropAckCount = 0
-        #endif
-        let watchTransport = WCSessionWatchCoffeeTransport(epochIdProvider: {
-            watchEpoch ?? WCSessionWatchCoffeeTransport.defaultPairingEpochId()
-        })
+        let watchTransport = WCSessionWatchCoffeeTransport(epochIdProvider: { watchEpoch })
         let watchIntakeVM = WatchCoffeeIntakeViewModel(
             storeFactory: makeStore,
             clock: clock,
             transport: watchTransport,
             expectedPairedDeviceEpochId: watchEpoch,
-            dropNextAckCount: watchDropAckCount,
-            onDidReceiveWatchCoffee: {
-                _ = quickCoffeeVM.loadLogs()
-            }
+            dropNextAckCount: watchDropAckCount
         )
-        #if DEBUG
-        if let demoOpIdStr = Self.stringValue(after: "--personal-watch-demo-receive-op", in: args),
-           let demoOpId = UUID(uuidString: demoOpIdStr) {
-            let demoEpoch = watchEpoch ?? "wc-paired-watch-session"
-            let tapTime = clock.now()
-            let tapTZ = clock.currentTimeZone()
-            let demoDay = EventCalendarDay(date: tapTime, timeZone: tapTZ)
-            let payload = WatchCoffeeTransferPayload(
-                operationId: demoOpId,
-                pairedDeviceEpochId: demoEpoch,
-                occurredAtMs: Int64((tapTime.timeIntervalSince1970 * 1000.0).rounded()),
-                occurredTimeZoneId: tapTZ.identifier,
-                occurredUtcOffsetSeconds: tapTZ.secondsFromGMT(for: tapTime),
-                localEventDayISO: demoDay.isoString,
-                caffeineMg: nil
-            )
-            _ = watchIntakeVM.handleIncomingPayload(payload)
-            if args.contains("--personal-watch-demo-receive-duplicate") {
-                _ = watchIntakeVM.handleIncomingPayload(payload)
-            }
-        }
+        #else
+        let watchEpoch = WCSessionWatchCoffeeTransport.persistentPhonePairingEpochId()
+        let watchTransport = WCSessionWatchCoffeeTransport(epochIdProvider: { watchEpoch })
+        let watchIntakeVM = WatchCoffeeIntakeViewModel(
+            storeFactory: makeStore,
+            clock: clock,
+            transport: watchTransport,
+            expectedPairedDeviceEpochId: watchEpoch
+        )
         #endif
 
         let noteParseVM = NoteParseViewModel(
@@ -294,7 +274,7 @@ struct PersonalApp: App {
                     photoReviewVM.resetAfterPrivacyWipe()
                     stageReviewVM.resetAfterPrivacyWipe()
                     _ = quickCoffeeVM.loadLogs()
-                    watchIntakeVM.reloadSummary()
+                    watchIntakeVM.resetAfterPrivacyWipe()
                     _ = matterVM.loadMatters()
                     _ = spendVM.reload()
                     spendAskVM.resetAfterPrivacyWipe()
@@ -314,7 +294,7 @@ struct PersonalApp: App {
                     photoReviewVM.resetAfterPrivacyWipe()
                     stageReviewVM.resetAfterPrivacyWipe()
                     _ = quickCoffeeVM.loadLogs()
-                    watchIntakeVM.reloadSummary()
+                    watchIntakeVM.resetAfterPrivacyWipe()
                     _ = matterVM.loadMatters()
                     _ = spendVM.reload()
                     spendAskVM.resetAfterPrivacyWipe()
@@ -329,6 +309,35 @@ struct PersonalApp: App {
             }
         )
         privacyVM.loadInventory()
+
+        watchIntakeVM.onDidReceiveWatchCoffee = {
+            _ = quickCoffeeVM.loadLogs()
+            _ = privacyVM.loadInventory()
+            _ = stageReviewVM.reload()
+            _ = experimentVM.reload()
+            _ = todayVM.reload()
+        }
+
+        #if DEBUG
+        if let demoOpIdStr = Self.stringValue(after: "--personal-watch-demo-receive-op", in: args),
+           let demoOpId = UUID(uuidString: demoOpIdStr) {
+            let tapTime = clock.now()
+            let tapTZ = clock.currentTimeZone()
+            let demoDay = EventCalendarDay(date: tapTime, timeZone: tapTZ)
+            let payload = WatchCoffeeTransferPayload(
+                operationId: demoOpId,
+                pairedDeviceEpochId: watchEpoch,
+                occurredAtMs: Int64((tapTime.timeIntervalSince1970 * 1000.0).rounded()),
+                occurredTimeZoneId: tapTZ.identifier,
+                occurredUtcOffsetSeconds: tapTZ.secondsFromGMT(for: tapTime),
+                localEventDayISO: demoDay.isoString
+            )
+            _ = watchIntakeVM.handleIncomingPayload(payload)
+            if args.contains("--personal-watch-demo-receive-duplicate") {
+                _ = watchIntakeVM.handleIncomingPayload(payload)
+            }
+        }
+        #endif
 
         _viewModel = State(initialValue: vm)
         _spacesViewModel = State(initialValue: spacesVM)

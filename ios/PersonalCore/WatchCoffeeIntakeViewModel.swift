@@ -12,13 +12,17 @@ public final class WatchCoffeeIntakeViewModel {
     public private(set) var lastWatchReceiptTimeText: String?
     public private(set) var lastIntakeStatusMessage: String?
 
+    public var onDidReceiveWatchCoffee: (@MainActor () -> Void)?
+
     private let storeFactory: @Sendable () throws -> any WatchCoffeeIntakeStore
     private let clock: any TimelineClock
     private let transport: (any PhoneCoffeeInboundTransport)?
     private let expectedPairedDeviceEpochId: String?
-    private let onDidReceiveWatchCoffee: (@MainActor () -> Void)?
-    private var remainingDroppedAcks: Int
+    #if DEBUG
+    private let dropCounterBox: DropCounterBox
+    #endif
 
+    #if DEBUG
     public init(
         storeFactory: @escaping @Sendable () throws -> any WatchCoffeeIntakeStore,
         clock: any TimelineClock = SystemTimelineClock(),
@@ -31,16 +35,35 @@ public final class WatchCoffeeIntakeViewModel {
         self.clock = clock
         self.transport = transport
         self.expectedPairedDeviceEpochId = expectedPairedDeviceEpochId
-        self.remainingDroppedAcks = max(0, dropNextAckCount)
+        self.dropCounterBox = DropCounterBox(remaining: dropNextAckCount)
         self.onDidReceiveWatchCoffee = onDidReceiveWatchCoffee
         self.isWatchConnected = transport?.isWatchConnected ?? false
 
         bindTransport()
         reloadSummary()
     }
+    #else
+    public init(
+        storeFactory: @escaping @Sendable () throws -> any WatchCoffeeIntakeStore,
+        clock: any TimelineClock = SystemTimelineClock(),
+        transport: (any PhoneCoffeeInboundTransport)? = nil,
+        expectedPairedDeviceEpochId: String? = nil,
+        onDidReceiveWatchCoffee: (@MainActor () -> Void)? = nil
+    ) {
+        self.storeFactory = storeFactory
+        self.clock = clock
+        self.transport = transport
+        self.expectedPairedDeviceEpochId = expectedPairedDeviceEpochId
+        self.onDidReceiveWatchCoffee = onDidReceiveWatchCoffee
+        self.isWatchConnected = transport?.isWatchConnected ?? false
+
+        bindTransport()
+        reloadSummary()
+    }
+    #endif
 
     public var connectionStatusText: String {
-        isWatchConnected ? "已连接配对 Apple Watch" : "未连接 Apple Watch（手表离线记录会本地排队）"
+        isWatchConnected ? "已连接配对 Apple Watch" : "未连接 Apple Watch（离线记录会先存在手表里）"
     }
 
     public var summaryText: String {
@@ -58,7 +81,14 @@ public final class WatchCoffeeIntakeViewModel {
               let logs = try? store.fetchQuickCoffeeLogs() else {
             return
         }
-        let watchLogs = logs.filter { $0.isFromWatch && $0.state == .confirmed }
+        let watchLogs = logs
+            .filter { $0.isFromWatch && $0.state == .confirmed }
+            .sorted { lhs, rhs in
+                if lhs.occurredAt != rhs.occurredAt {
+                    return lhs.occurredAt < rhs.occurredAt
+                }
+                return lhs.createdAt < rhs.createdAt
+            }
         watchReceivedCupCount = watchLogs.count
         if let latest = watchLogs.last {
             lastWatchReceiptTimeText = "\(latest.occurredDay.month)月\(latest.occurredDay.day)日 \(latest.occurredTimeText)"
@@ -67,30 +97,33 @@ public final class WatchCoffeeIntakeViewModel {
         }
     }
 
-    /// Processes an incoming Watch coffee transfer payload through `WatchCoffeeIntakeService`.
+    /// Clears all in-memory Watch intake UI state after a PA-21 privacy wipe and reloads from disk.
+    public func resetAfterPrivacyWipe() {
+        lastIntakeStatusMessage = nil
+        lastWatchReceiptTimeText = nil
+        watchReceivedCupCount = 0
+        reloadSummary()
+    }
+
+    /// Processes an incoming Watch coffee transfer payload through the single shared intake path.
     @discardableResult
     public func handleIncomingPayload(_ payload: WatchCoffeeTransferPayload) -> WatchCoffeeAck? {
-        guard let store = try? storeFactory() else { return nil }
-        let service = WatchCoffeeIntakeService(
-            store: store,
+        #if DEBUG
+        let dropBox: DropCounterBox? = dropCounterBox
+        #else
+        let dropBox: DropCounterBox? = nil
+        #endif
+        guard let outcome = Self.executeIntake(
+            payload: payload,
+            storeFactory: storeFactory,
             clock: clock,
-            expectedPairedDeviceEpochId: expectedPairedDeviceEpochId
-        )
-        guard let ack = try? service.receive(payload) else { return nil }
-        reloadSummary()
-        onDidReceiveWatchCoffee?()
-        if ack.status == .confirmed {
-            lastIntakeStatusMessage = ack.wasDeduplicated
-                ? "已去重确认来自手表的咖啡记录"
-                : "已收到来自手表的 1 杯咖啡"
-        } else if ack.status == .rejectedPairingMismatch {
-            lastIntakeStatusMessage = "已拦截配对不匹配的手表旧记录"
-        }
-        if remainingDroppedAcks > 0 {
-            remainingDroppedAcks -= 1
+            expectedPairedDeviceEpochId: expectedPairedDeviceEpochId,
+            dropBox: dropBox
+        ) else {
             return nil
         }
-        return ack
+        applyIntakeOutcomeOnMainActor(outcome)
+        return outcome.outboundAck
     }
 
     private func bindTransport() {
@@ -98,31 +131,26 @@ public final class WatchCoffeeIntakeViewModel {
         let factory = storeFactory
         let clockRef = clock
         let expectedEpoch = expectedPairedDeviceEpochId
-        let dropBox = DropCounterBox(remaining: remainingDroppedAcks)
+        #if DEBUG
+        let dropBox: DropCounterBox? = dropCounterBox
+        #else
+        let dropBox: DropCounterBox? = nil
+        #endif
 
         transport.onOperationReceived = { [weak self] payload in
-            guard let store = try? factory() else { return nil }
-            let service = WatchCoffeeIntakeService(
-                store: store,
+            guard let outcome = Self.executeIntake(
+                payload: payload,
+                storeFactory: factory,
                 clock: clockRef,
-                expectedPairedDeviceEpochId: expectedEpoch
-            )
-            guard let ack = try? service.receive(payload) else { return nil }
-            Task { @MainActor [weak self] in
-                self?.reloadSummary()
-                self?.onDidReceiveWatchCoffee?()
-                if ack.status == .confirmed {
-                    self?.lastIntakeStatusMessage = ack.wasDeduplicated
-                        ? "已去重确认来自手表的咖啡记录"
-                        : "已收到来自手表的 1 杯咖啡"
-                } else if ack.status == .rejectedPairingMismatch {
-                    self?.lastIntakeStatusMessage = "已拦截配对不匹配的手表旧记录"
-                }
-            }
-            if dropBox.consumeIfArmed() {
+                expectedPairedDeviceEpochId: expectedEpoch,
+                dropBox: dropBox
+            ) else {
                 return nil
             }
-            return ack
+            Task { @MainActor [weak self] in
+                self?.applyIntakeOutcomeOnMainActor(outcome)
+            }
+            return outcome.outboundAck
         }
         transport.onWatchConnectionStateChanged = { [weak self] connected in
             Task { @MainActor [weak self] in
@@ -130,6 +158,56 @@ public final class WatchCoffeeIntakeViewModel {
             }
         }
         transport.activate()
+    }
+
+    private func applyIntakeOutcomeOnMainActor(_ outcome: IntakeExecutionOutcome) {
+        if let currentStore = try? storeFactory(),
+           let currentWipeEpoch = try? currentStore.fetchPrivacyWipeEpoch(),
+           currentWipeEpoch != outcome.wipeEpoch {
+            resetAfterPrivacyWipe()
+            return
+        }
+        reloadSummary()
+        onDidReceiveWatchCoffee?()
+        switch outcome.ack.status {
+        case .confirmed:
+            lastIntakeStatusMessage = outcome.ack.wasDeduplicated
+                ? "已确认来自手表的同一杯记录，未重复计入"
+                : "已收到来自手表的 1 杯咖啡"
+        case .rejectedPairingMismatch:
+            lastIntakeStatusMessage = "未接收已更换配对的旧手表记录"
+        case .rejectedInvalidPayload:
+            break
+        }
+    }
+
+    private struct IntakeExecutionOutcome: Sendable {
+        let ack: WatchCoffeeAck
+        let outboundAck: WatchCoffeeAck?
+        let wipeEpoch: Int64
+    }
+
+    private nonisolated static func executeIntake(
+        payload: WatchCoffeeTransferPayload,
+        storeFactory: @Sendable () throws -> any WatchCoffeeIntakeStore,
+        clock: any TimelineClock,
+        expectedPairedDeviceEpochId: String?,
+        dropBox: DropCounterBox?
+    ) -> IntakeExecutionOutcome? {
+        guard let store = try? storeFactory() else { return nil }
+        let service = WatchCoffeeIntakeService(
+            store: store,
+            clock: clock,
+            expectedPairedDeviceEpochId: expectedPairedDeviceEpochId
+        )
+        guard let ack = try? service.receive(payload) else { return nil }
+        let wipeEpoch = (try? store.fetchPrivacyWipeEpoch()) ?? 0
+        let shouldDrop = dropBox?.consumeIfArmed() ?? false
+        return IntakeExecutionOutcome(
+            ack: ack,
+            outboundAck: shouldDrop ? nil : ack,
+            wipeEpoch: wipeEpoch
+        )
     }
 }
 

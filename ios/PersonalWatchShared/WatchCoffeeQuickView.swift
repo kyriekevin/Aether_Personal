@@ -4,14 +4,9 @@ import SwiftUI
 /// confirmation latency benchmark (`WatchCoffeePerfTests`).
 public struct WatchCoffeeQuickView: View {
     @Bindable var viewModel: WatchCoffeeViewModel
-    let onTapRecord: (() -> Void)?
 
-    public init(
-        viewModel: WatchCoffeeViewModel,
-        onTapRecord: (() -> Void)? = nil
-    ) {
+    public init(viewModel: WatchCoffeeViewModel) {
         self.viewModel = viewModel
-        self.onTapRecord = onTapRecord
     }
 
     public var body: some View {
@@ -42,6 +37,19 @@ public struct WatchCoffeeQuickView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("watch.coffee.screen")
+    }
+
+    /// Pure SwiftUI confirmation summary (header + status pill + counts) exposed for native
+    /// watchOS `ImageRenderer` verification without `ScrollView` / `Toggle` flattening restrictions.
+    public var confirmationStatusSnapshotView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            headerRow
+            statusPill
+            countsRow
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var headerRow: some View {
@@ -110,11 +118,7 @@ public struct WatchCoffeeQuickView: View {
 
     private var primaryTapButton: some View {
         Button {
-            if let onTapRecord {
-                onTapRecord()
-            } else {
-                _ = viewModel.tapRecordCoffee()
-            }
+            _ = viewModel.tapRecordCoffee()
         } label: {
             Label("记一杯咖啡", systemImage: "plus.circle.fill")
                 .font(.headline)
@@ -128,7 +132,7 @@ public struct WatchCoffeeQuickView: View {
 
     private var retryButton: some View {
         Button {
-            _ = viewModel.flushPendingDeliveries()
+            _ = viewModel.flushPendingDeliveries(force: true)
         } label: {
             Label("重试发送到手机", systemImage: "arrow.clockwise")
                 .font(.footnote.weight(.semibold))
@@ -139,17 +143,33 @@ public struct WatchCoffeeQuickView: View {
         .accessibilityIdentifier("watch.coffee.retryButton")
     }
 
+    private var pendingCountLabel: some View {
+        Text("待送达 \(viewModel.pendingCount)")
+            .font(.caption.weight(.semibold).monospacedDigit())
+            .foregroundStyle(viewModel.pendingCount > 0 ? Color.indigo : Color.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("watch.coffee.pendingCount")
+    }
+
+    private var deliveredCountLabel: some View {
+        Text("已到手机 \(viewModel.deliveredCount)")
+            .font(.caption.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("watch.coffee.deliveredCount")
+    }
+
     private var countsRow: some View {
-        HStack(spacing: 8) {
-            Text("待送达 \(viewModel.pendingCount)")
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(viewModel.pendingCount > 0 ? Color.indigo : Color.secondary)
-                .accessibilityIdentifier("watch.coffee.pendingCount")
-            Spacer(minLength: 4)
-            Text("已到手机 \(viewModel.deliveredCount)")
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("watch.coffee.deliveredCount")
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                pendingCountLabel
+                Spacer(minLength: 4)
+                deliveredCountLabel
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                pendingCountLabel
+                deliveredCountLabel
+            }
         }
         .padding(.horizontal, 4)
     }
