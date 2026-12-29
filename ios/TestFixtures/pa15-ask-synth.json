@@ -1,0 +1,89 @@
+{
+  "package_version": 1,
+  "kind": "personal.readonly-space-package",
+  "source_instance": "spaces-mcp/0.8.0/kapi-pa15",
+  "space": {
+    "id": "finance-pa15",
+    "name": "支付与财富（PA-15合成）"
+  },
+  "observed_at": "2026-12-26T04:34:00Z",
+  "scope": {
+    "complete": true,
+    "categories": [
+      {
+        "space_id": "finance-pa15",
+        "category_key": "expense",
+        "category_name": "消费明细",
+        "kind": "business",
+        "fields": [
+          "amount",
+          "category",
+          "currency",
+          "date",
+          "evidence_ref"
+        ]
+      }
+    ]
+  },
+  "entry_count": 3,
+  "content_fingerprint": "3cdfdde13c3fd8a20582b3c7d9fed4a43be6c6b576da20e1b25cd1a263731d1b",
+  "entries": [
+    {
+      "id": "exp-mon-20",
+      "space_id": "finance-pa15",
+      "category_key": "expense",
+      "title": "周一早餐铺",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "amount": 20,
+        "category": "餐饮",
+        "currency": "CNY",
+        "date": "2026-12-21",
+        "evidence_ref": "kapi:2026-12-21#mon-20"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "1f276796a833f52736ea36069d5b04c88a5fb525181d7240fcfd0a6ef9845ec0",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "exp-sun-90",
+      "space_id": "finance-pa15",
+      "category_key": "expense",
+      "title": "上周日晚餐",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "amount": 90,
+        "category": "餐饮",
+        "currency": "CNY",
+        "date": "2026-12-20",
+        "evidence_ref": "kapi:2026-12-20#sun-90"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "33c38f327735d49b90c1150c460408296c535bfcffec71badcc24947683996ff",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "exp-tue-30",
+      "space_id": "finance-pa15",
+      "category_key": "expense",
+      "title": "周二午饭食堂",
+      "status": "已核",
+      "phase": "done",
+      "values": {
+        "amount": 30,
+        "category": "餐饮",
+        "currency": "CNY",
+        "date": "2026-12-22",
+        "evidence_ref": "kapi:2026-12-22#tue-30"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "ee94111be08b1bd116045079803cdaf83429b4adf99c82b87c82f80b75b573da",
+      "observed_at": "2026-12-26T04:34:00Z"
+    }
+  ]
+}

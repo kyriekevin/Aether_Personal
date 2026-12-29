@@ -167,6 +167,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createTodayTablesIfNeeded()
         try createExperimentTablesIfNeeded()
         try createDeviceAssetsTablesIfNeeded()
+        try createSpendAskTablesIfNeeded()
         try createPrivacyMetaTablesIfNeeded()
     }
 
@@ -2217,6 +2218,7 @@ extension SQLiteTimelineStore: PersonalStore {
             }
             if replacedExisting {
                 try reconcileDeviceAssetsAfterSourceRefreshLocked(sourceId: package.sourceId, nowMs: nowMs)
+                try reconcileSpendAskRecordsAfterSourceRefreshLocked(sourceId: package.sourceId, nowMs: nowMs)
             }
             try exec("COMMIT TRANSACTION;")
         } catch {
@@ -2357,6 +2359,11 @@ extension SQLiteTimelineStore: PersonalStore {
             try detachSpendLinksForRevokedSourcesLocked(sourceIds: ids, nowMs: revokeNowMs)
             try detachExperimentCoffeeLinksForRevokedSourcesLocked(sourceIds: ids, nowMs: revokeNowMs)
             try detachDeviceRepairBindingsForRevokedSourcesLocked(sourceIds: ids, nowMs: revokeNowMs)
+            try invalidateSpendAskRecordsForSourcesLocked(
+                sourceIds: ids,
+                reason: "对应外部账源已撤权，历史金额与凭证已清除",
+                nowMs: revokeNowMs
+            )
             try deleteSourceRows(ids: ids)
             try exec("COMMIT TRANSACTION;")
         } catch {

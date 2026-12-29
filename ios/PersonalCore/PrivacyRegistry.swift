@@ -240,6 +240,15 @@ public enum PrivacyDataRegistry {
             deletionScopes: [.importedSourcesAndCaches, .ownPersonalData, .allLocalData],
             ownershipNote: "你为已导入设备记录的纯当地启用与停用日期，随对应来源撤权或清除一并移除，不含外来正文"
         ),
+        PrivacyRegisteredModule(
+            id: "spend_ask_records",
+            storageKind: .sqliteTable,
+            displayName: "消费提问元数据",
+            ownership: .ownPersonal,
+            exportInclusion: .metadataOnly,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "仅保存你提出的问题、时间窗与状态元数据；个人导出严禁包含外部金额、商户标题与凭证，撤权或清除外来来源时立即清空所有金额与明细"
+        ),
 
         // MARK: Imported external read-only source copies
         PrivacyRegisteredModule(
@@ -297,6 +306,15 @@ public enum PrivacyDataRegistry {
             exportInclusion: .userOverridesOnly,
             deletionScopes: [.importedSourcesAndCaches, .ownPersonalData, .allLocalData],
             ownershipNote: "自动推荐为本机派生缓存；仅导出你手动替换的日期覆盖记录"
+        ),
+        PrivacyRegisteredModule(
+            id: "spend_ask_source_refs",
+            storageKind: .sqliteTable,
+            displayName: "消费提问来源依赖索引",
+            ownership: .derivedLocalCacheAndPending,
+            exportInclusion: .excluded,
+            deletionScopes: [.importedSourcesAndCaches, .ownPersonalData, .allLocalData],
+            ownershipNote: "仅用于来源撤权或更新时立即令历史消费提问失效的本机依赖索引，不混入个人导出"
         ),
         PrivacyRegisteredModule(
             id: "privacy_meta",

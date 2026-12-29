@@ -972,6 +972,48 @@ public struct ExportedDeviceAssetsData: Codable, Sendable, Equatable {
     }
 }
 
+/// Strictly metadata-only export for PA-15 spend ask history.
+/// NEVER exports imported amounts, totals, merchant titles, coverage summaries, or voucher citations.
+public struct ExportedSpendAskMetadata: Codable, Sendable, Equatable {
+    public let id: String
+    public let requestId: String
+    public let question: String
+    public let windowKind: String
+    public let windowStartDay: String
+    public let windowEndDayExclusive: String
+    public let windowTimeZoneId: String
+    public let status: String
+    public let channelVersion: String
+    public let createdAtMs: Int64
+    public let updatedAtMs: Int64
+
+    public init(
+        id: String,
+        requestId: String,
+        question: String,
+        windowKind: String,
+        windowStartDay: String,
+        windowEndDayExclusive: String,
+        windowTimeZoneId: String,
+        status: String,
+        channelVersion: String,
+        createdAtMs: Int64,
+        updatedAtMs: Int64
+    ) {
+        self.id = id
+        self.requestId = requestId
+        self.question = question
+        self.windowKind = windowKind
+        self.windowStartDay = windowStartDay
+        self.windowEndDayExclusive = windowEndDayExclusive
+        self.windowTimeZoneId = windowTimeZoneId
+        self.status = status
+        self.channelVersion = channelVersion
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
 public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
 
@@ -994,6 +1036,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public let todayPreferences: ExportedTodayPreferences
     public let experimentPreferences: ExportedExperimentPreferences
     public let deviceAssets: ExportedDeviceAssetsData
+    public let spendAskMetadata: [ExportedSpendAskMetadata]
 
     public init(
         schemaVersion: Int = PersonalArchiveExport.currentSchemaVersion,
@@ -1018,7 +1061,8 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         entryReviewMetadata: [ExportedEntryReviewMetadata] = [],
         todayPreferences: ExportedTodayPreferences = ExportedTodayPreferences(),
         experimentPreferences: ExportedExperimentPreferences = ExportedExperimentPreferences(),
-        deviceAssets: ExportedDeviceAssetsData = ExportedDeviceAssetsData()
+        deviceAssets: ExportedDeviceAssetsData = ExportedDeviceAssetsData(),
+        spendAskMetadata: [ExportedSpendAskMetadata] = []
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
@@ -1039,6 +1083,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         self.todayPreferences = todayPreferences
         self.experimentPreferences = experimentPreferences
         self.deviceAssets = deviceAssets
+        self.spendAskMetadata = spendAskMetadata
     }
 
     public var totalOwnRecordCount: Int {
@@ -1056,6 +1101,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
             + todayPreferences.recordCount
             + experimentPreferences.recordCount
             + deviceAssets.recordCount
+            + spendAskMetadata.count
     }
 }
 

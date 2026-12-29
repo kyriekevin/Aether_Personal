@@ -67,6 +67,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             let experimentCoffeeLinksCount = try tableRowCountLocked("experiment_coffee_evidence_links")
             let deviceRepairBindingsCount = try tableRowCountLocked("device_repair_bindings")
             let deviceLifecycleDatesCount = try tableRowCountLocked("device_lifecycle_dates")
+            let spendAskRecordsCount = try tableRowCountLocked("spend_ask_records")
 
             let importedSourcesCount = try tableRowCountLocked("space_sources")
             let importedEntriesCount = try tableRowCountLocked("space_entries")
@@ -74,6 +75,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
 
             let parseRequestsCount = try tableRowCountLocked("note_parse_requests")
             let parseCandidatesCount = try tableRowCountLocked("note_parse_candidates")
+            let spendAskSourceRefsCount = try tableRowCountLocked("spend_ask_source_refs")
             let photoAutoCacheCount = try queryCountLocked(
                 "SELECT COUNT(*) FROM photo_recommendations WHERE source = 'automatic';"
             )
@@ -225,6 +227,15 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     exportIncluded: true,
                     ownershipNote: "你为设备记录的本地启用与停用日期（纯日期）"
                 ),
+                PrivacyDataCategoryCount(
+                    id: "own.spend_ask_records",
+                    displayName: "消费提问元数据",
+                    ownership: .ownPersonal,
+                    itemCount: spendAskRecordsCount,
+                    unit: "条",
+                    exportIncluded: true,
+                    ownershipNote: "仅导出问题、时间窗与状态元数据，严禁包含外部金额、商户标题与凭证"
+                ),
 
                 // Imported external read-only source copies
                 PrivacyDataCategoryCount(
@@ -273,6 +284,15 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "条",
                     exportIncluded: false,
                     ownershipNote: "自动挑选的每日照片标识缓存"
+                ),
+                PrivacyDataCategoryCount(
+                    id: "derived.spend_ask_source_refs",
+                    displayName: "消费提问来源依赖索引",
+                    ownership: .derivedLocalCacheAndPending,
+                    itemCount: spendAskSourceRefsCount,
+                    unit: "条",
+                    exportIncluded: false,
+                    ownershipNote: "用于来源撤权或清除时立即失效历史提问的本机依赖索引"
                 ),
                 PrivacyDataCategoryCount(
                     id: "derived.share_queue",
@@ -381,6 +401,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     }
                     try detachAllBoundDeviceRepairBindingsLocked(nowMs: nowMs)
                     try deleteAllDeviceLifecycleDatesLocked()
+                    try invalidateAllSpendAskRecordsForPrivacyWipeLocked(nowMs: nowMs)
                     try runStatement("DELETE FROM space_search_index;", bind: { _ in })
                     try runStatement("DELETE FROM space_entries;", bind: { _ in })
                     try runStatement("DELETE FROM space_sources;", bind: { _ in })
@@ -486,6 +507,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
 
     private func deleteOwnPersonalTablesLocked(includeAllPhotoRecommendations: Bool) throws {
         // Strict FK leaf-to-root order so `PRAGMA foreign_keys = ON` always succeeds cleanly.
+        try runStatement("DELETE FROM spend_ask_source_refs;", bind: { _ in })
+        try runStatement("DELETE FROM spend_ask_records;", bind: { _ in })
         try runStatement("DELETE FROM device_repair_bindings;", bind: { _ in })
         try runStatement("DELETE FROM device_lifecycle_dates;", bind: { _ in })
         try runStatement("DELETE FROM experiment_coffee_evidence_links;", bind: { _ in })
@@ -615,6 +638,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             let experimentCoffeeLinks = try tableRowCountLocked("experiment_coffee_evidence_links")
             let deviceRepairBindings = try tableRowCountLocked("device_repair_bindings")
             let deviceLifecycleDates = try tableRowCountLocked("device_lifecycle_dates")
+            let spendAskRecords = try tableRowCountLocked("spend_ask_records")
+            let spendAskSourceRefs = try tableRowCountLocked("spend_ask_source_refs")
             let parseCache = try tableRowCountLocked("note_parse_requests")
                 + (try tableRowCountLocked("note_parse_candidates"))
             let shareFiles = countShareQueueArtifacts(shareQueue: shareQueue)
@@ -636,6 +661,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 PrivacyDeletionImpactItem(id: "own.experiment_coffee_links", displayName: "咖啡来源判重关联元数据", count: experimentCoffeeLinks, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.device_repair_bindings", displayName: "设备维修关联元数据", count: deviceRepairBindings, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.device_lifecycle_dates", displayName: "设备启用与停用日期", count: deviceLifecycleDates, unit: "条", actionSummary: "清除"),
+                PrivacyDeletionImpactItem(id: "own.spend_ask_records", displayName: "消费提问历史记录", count: spendAskRecords, unit: "条", actionSummary: "清除"),
+                PrivacyDeletionImpactItem(id: "derived.spend_ask_source_refs", displayName: "消费提问来源依赖索引", count: spendAskSourceRefs, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.note_parse", displayName: "单条解析缓存", count: parseCache, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.share_queue", displayName: "待处理分享任务与查重索引", count: shareFiles, unit: "份", actionSummary: "清除")
             ])
@@ -698,6 +725,24 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "条",
                     actionSummary: "随来源一并清除"
                 ))
+                let activeSpendAsks = try queryCountLocked(
+                    "SELECT COUNT(*) FROM spend_ask_records WHERE status != 'invalidated_source_revoked';"
+                )
+                items.append(PrivacyDeletionImpactItem(
+                    id: "own.spend_ask_records.invalidate",
+                    displayName: "历史消费提问结果",
+                    count: activeSpendAsks,
+                    unit: "条",
+                    actionSummary: "立即失效并清除金额与凭证缓存（保留提问元数据）"
+                ))
+                let spendAskRefs = try tableRowCountLocked("spend_ask_source_refs")
+                items.append(PrivacyDeletionImpactItem(
+                    id: "derived.spend_ask_source_refs",
+                    displayName: "消费提问来源依赖索引",
+                    count: spendAskRefs,
+                    unit: "条",
+                    actionSummary: "清除"
+                ))
             }
         }
 
@@ -706,7 +751,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         switch scope {
         case .importedSourcesAndCaches:
             try appendImportedAndCacheItems(includeSpendDetach: true, includeParseCache: true, photoCacheOnlyAuto: true)
-            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记、今日页布局与那年今日偏好、明确无咖啡日与咖啡判重元数据，以及已断开的设备维修关联元数据（关联外部设备的启用与停用日期将随来源一并清除）。"
+            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记、今日页布局与那年今日偏好、明确无咖啡日与咖啡判重元数据、已断开的设备维修关联元数据（关联外部设备的启用与停用日期将随来源一并清除），以及已失效的消费提问元数据（已清除金额与来源明细）。"
         case .ownPersonalData:
             try appendOwnItems()
             preservedSummary = "将保留已导入的外来只读 Persona 空间副本与搜索索引。"
@@ -779,6 +824,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         let todayPreferences = try exportTodayPreferencesLocked()
         let experimentPreferences = try exportExperimentPreferencesLocked()
         let deviceAssets = try exportDeviceAssetsLocked()
+        let spendAskMetadata = try exportSpendAskMetadataLocked()
 
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -806,7 +852,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             entryReviewMetadata: reviewMetadata,
             todayPreferences: todayPreferences,
             experimentPreferences: experimentPreferences,
-            deviceAssets: deviceAssets
+            deviceAssets: deviceAssets,
+            spendAskMetadata: spendAskMetadata
         )
     }
 
@@ -1474,6 +1521,43 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             repairBindings: repairBindings,
             lifecycleDates: lifecycleDates
         )
+    }
+
+    private func exportSpendAskMetadataLocked() throws -> [ExportedSpendAskMetadata] {
+        // Strictly export metadata ONLY — NEVER export `currency_totals_json` or `coverage_json`
+        // so zero external amounts, merchant titles, or voucher citations leak into personal exports.
+        try queryExportRowsLocked(
+            sql: """
+                SELECT id, request_id, question, window_kind, window_start_day, window_end_day_exclusive,
+                       window_tz_id, status, channel_version, created_at_ms, updated_at_ms
+                FROM spend_ask_records
+                ORDER BY created_at_ms DESC, id ASC;
+                """,
+            context: "消费提问元数据"
+        ) { stmt in
+            guard let id = columnText(stmt, 0),
+                  let requestId = columnText(stmt, 1),
+                  let question = columnText(stmt, 2),
+                  let windowKind = columnText(stmt, 3),
+                  let startDay = columnText(stmt, 4),
+                  let endDayExcl = columnText(stmt, 5),
+                  let tzId = columnText(stmt, 6),
+                  let status = columnText(stmt, 7),
+                  let channelVersion = columnText(stmt, 8) else { return nil }
+            return ExportedSpendAskMetadata(
+                id: id,
+                requestId: requestId,
+                question: question,
+                windowKind: windowKind,
+                windowStartDay: startDay,
+                windowEndDayExclusive: endDayExcl,
+                windowTimeZoneId: tzId,
+                status: status,
+                channelVersion: channelVersion,
+                createdAtMs: sqlite3_column_int64(stmt, 9),
+                updatedAtMs: sqlite3_column_int64(stmt, 10)
+            )
+        }
     }
 
     // MARK: - File-Backed Storage Helpers
