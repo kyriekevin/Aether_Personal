@@ -77,12 +77,15 @@ public struct QuickCoffeeRecordReceipt: Sendable, Equatable {
 /// discriminate by source rather than matching on localized display text.
 public enum QuickCoffeeDetailSource: String, Sendable, Equatable {
     case quickTap
+    case watchTap
     case manualEntry
 
     public var title: String {
         switch self {
         case .quickTap:
             return "一点记"
+        case .watchTap:
+            return "来自手表"
         case .manualEntry:
             return "来自记录"
         }
@@ -125,6 +128,25 @@ public protocol QuickCoffeeStore: Sendable {
     func recordQuickCoffee(requestId: String, caffeineMg: Int?) throws -> QuickCoffeeRecordReceipt
     func undoQuickCoffee(id: UUID) throws -> QuickCoffeeLog
     func fetchQuickCoffeeLogs() throws -> [QuickCoffeeLog]
+}
+
+/// Extended persistence seam used by Apple Watch intake to reuse PA-06 storage while preserving
+/// the Watch's original occurrence instant, time zone, and local calendar day (AC3 cross-midnight).
+public protocol WatchCoffeeIntakeStore: QuickCoffeeStore {
+    func recordQuickCoffee(
+        requestId: String,
+        caffeineMg: Int?,
+        occurredAt: Date,
+        originalTimeZone: EventTimeZone,
+        occurredDay: EventCalendarDay
+    ) throws -> QuickCoffeeRecordReceipt
+}
+
+extension QuickCoffeeLog {
+    /// True when this coffee log was received from the paired Apple Watch.
+    public var isFromWatch: Bool {
+        WatchCoffeeProtocol.isWatchRequestId(requestId)
+    }
 }
 
 /// Immutable per-day input derived once from logs, entries and local results. Every count, dose
@@ -179,7 +201,7 @@ public struct QuickCoffeeSnapshot: Sendable, Equatable {
         let quickItems = confirmedLogs.map { log in
             QuickCoffeeDetailItem(
                 id: log.id.uuidString,
-                source: .quickTap,
+                source: log.isFromWatch ? .watchTap : .quickTap,
                 timeText: log.occurredTimeText,
                 cups: 1,
                 doseText: log.doseText

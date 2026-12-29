@@ -27,6 +27,7 @@ struct PersonalArchiveDocument: FileDocument {
 struct PrivacyScreen: View {
     @Bindable var viewModel: PrivacyViewModel
     let preferenceMemoryViewModel: PreferenceMemoryViewModel?
+    let watchIntakeViewModel: WatchCoffeeIntakeViewModel?
     let timelineViewModel: TimelineViewModel?
     let noteParseViewModel: NoteParseViewModel?
     let matterViewModel: MatterViewModel?
@@ -44,6 +45,7 @@ struct PrivacyScreen: View {
     init(
         viewModel: PrivacyViewModel,
         preferenceMemoryViewModel: PreferenceMemoryViewModel? = nil,
+        watchIntakeViewModel: WatchCoffeeIntakeViewModel? = nil,
         timelineViewModel: TimelineViewModel? = nil,
         noteParseViewModel: NoteParseViewModel? = nil,
         matterViewModel: MatterViewModel? = nil,
@@ -52,6 +54,7 @@ struct PrivacyScreen: View {
     ) {
         self.viewModel = viewModel
         self.preferenceMemoryViewModel = preferenceMemoryViewModel
+        self.watchIntakeViewModel = watchIntakeViewModel
         self.timelineViewModel = timelineViewModel
         self.noteParseViewModel = noteParseViewModel
         self.matterViewModel = matterViewModel
@@ -62,6 +65,7 @@ struct PrivacyScreen: View {
     init(
         viewModel: PrivacyViewModel,
         preferenceMemoryViewModel: PreferenceMemoryViewModel? = nil,
+        watchIntakeViewModel: WatchCoffeeIntakeViewModel? = nil,
         timelineViewModel: TimelineViewModel? = nil,
         noteParseViewModel: NoteParseViewModel? = nil,
         matterViewModel: MatterViewModel? = nil,
@@ -69,6 +73,7 @@ struct PrivacyScreen: View {
     ) {
         self.viewModel = viewModel
         self.preferenceMemoryViewModel = preferenceMemoryViewModel
+        self.watchIntakeViewModel = watchIntakeViewModel
         self.timelineViewModel = timelineViewModel
         self.noteParseViewModel = noteParseViewModel
         self.matterViewModel = matterViewModel
@@ -91,6 +96,10 @@ struct PrivacyScreen: View {
                     preferenceMemoryEntryCard(preferenceMemoryViewModel)
                 }
 
+                if let watchIntakeViewModel {
+                    watchShortcutCard(watchIntakeViewModel)
+                }
+
                 inventoryCard
                 exportCard
                 deletionCard
@@ -104,6 +113,7 @@ struct PrivacyScreen: View {
         .onAppear {
             _ = viewModel.loadInventory()
             _ = preferenceMemoryViewModel?.reload()
+            watchIntakeViewModel?.reloadSummary()
         }
         .fileExporter(
             isPresented: $isFileExporterPresented,
@@ -188,6 +198,56 @@ struct PrivacyScreen: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("privacy.openPreferenceMemory")
         .accessibilityLabel("个人偏好")
+    }
+
+    private func watchShortcutCard(_ watchVM: WatchCoffeeIntakeViewModel) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
+                Label("Apple Watch 捷径", systemImage: "applewatch")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+            } trailing: {
+                Label(
+                    watchVM.isWatchConnected ? "已连手表" : "待连接",
+                    systemImage: watchVM.isWatchConnected ? "checkmark.circle.fill" : "clock.arrow.circlepath"
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.indigo)
+            }
+
+            Text(watchVM.summaryText)
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("privacy.watch.summary")
+
+            Text(watchVM.connectionStatusText)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("privacy.watch.connection")
+
+            if let lastStatus = watchVM.lastIntakeStatusMessage {
+                Label(lastStatus, systemImage: "checkmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.indigo)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("privacy.watch.lastStatus")
+            }
+
+            Text("手表点一次先存本地队列，恢复配对连接后按稳定操作号幂等入库；不走独立蜂窝网络与语音识别。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("privacy.watchCard")
     }
 
     private var inventoryCard: some View {

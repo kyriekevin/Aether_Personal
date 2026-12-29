@@ -41,6 +41,12 @@ IOS_PA20_AX_LIGHT_TEST := PersonalUITests/PreferenceMemoryUITests/testAX_LargeTe
 IOS_PA20_AX_DARK_TEST := PersonalUITests/PreferenceMemoryUITests/testAX_LargeTextDarkModePreferenceMemoryUsable
 IOS_PA22_AX_LIGHT_TEST := PersonalUITests/ResearchBriefsUITests/testAX_LargeTextLightModeResearchBriefsUsable
 IOS_PA22_AX_DARK_TEST := PersonalUITests/ResearchBriefsUITests/testAX_LargeTextDarkModeResearchBriefsUsable
+IOS_PA25_AX_LIGHT_TEST := PersonalUITests/WatchIntakeUITests/testAX_LargeTextLightModeWatchIntakeUsable
+IOS_PA25_AX_DARK_TEST := PersonalUITests/WatchIntakeUITests/testAX_LargeTextDarkModeWatchIntakeUsable
+WATCH_SCHEME := PersonalWatch
+WATCH_SIM_NAME ?= Personal-PA25-Watch
+WATCH_SIM_DEVICE_TYPE ?= com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-42mm
+WATCH_SIM_RUNTIME ?= com.apple.CoreSimulator.SimRuntime.watchOS-26-5
 # Optional override for the AC4 Mac-generated package demo; verify-ios leaves this empty and
 # uses the committed shared fixtures in ios/TestFixtures (no installed Spaces binary needed).
 PA03_PACKAGE_DIR ?=
@@ -80,8 +86,10 @@ PA15_EVIDENCE_DIR ?=
 PA20_EVIDENCE_DIR ?=
 # Optional output directory for PA-22 demo & accessibility screenshots.
 PA22_EVIDENCE_DIR ?=
+# Optional output directory for PA-25 watch intake demo & accessibility screenshots.
+PA25_EVIDENCE_DIR ?=
 # Test-runner environment shared by the UI and accessibility stages below.
-IOS_TEST_RUNNER_ENV := TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" TEST_RUNNER_PA04_EVIDENCE_DIR="$(PA04_EVIDENCE_DIR)" TEST_RUNNER_PA05_EVIDENCE_DIR="$(PA05_EVIDENCE_DIR)" TEST_RUNNER_PA29_EVIDENCE_DIR="$(PA29_AX_EVIDENCE_DIR)" TEST_RUNNER_PA06_EVIDENCE_DIR="$(PA06_EVIDENCE_DIR)" TEST_RUNNER_PA07_EVIDENCE_DIR="$(PA07_EVIDENCE_DIR)" TEST_RUNNER_PA08_EVIDENCE_DIR="$(PA08_EVIDENCE_DIR)" TEST_RUNNER_PA09_EVIDENCE_DIR="$(PA09_EVIDENCE_DIR)" TEST_RUNNER_PA10_EVIDENCE_DIR="$(PA10_EVIDENCE_DIR)" TEST_RUNNER_PA13_EVIDENCE_DIR="$(PA13_EVIDENCE_DIR)" TEST_RUNNER_PA14_EVIDENCE_DIR="$(PA14_EVIDENCE_DIR)" TEST_RUNNER_PA21_EVIDENCE_DIR="$(PA21_EVIDENCE_DIR)" TEST_RUNNER_PA30_EVIDENCE_DIR="$(PA30_EVIDENCE_DIR)" TEST_RUNNER_PA31_EVIDENCE_DIR="$(PA31_EVIDENCE_DIR)" TEST_RUNNER_PA17_EVIDENCE_DIR="$(PA17_EVIDENCE_DIR)" TEST_RUNNER_PA18_EVIDENCE_DIR="$(PA18_EVIDENCE_DIR)" TEST_RUNNER_PA15_EVIDENCE_DIR="$(PA15_EVIDENCE_DIR)" TEST_RUNNER_PA20_EVIDENCE_DIR="$(PA20_EVIDENCE_DIR)" TEST_RUNNER_PA22_EVIDENCE_DIR="$(PA22_EVIDENCE_DIR)"
+IOS_TEST_RUNNER_ENV := TEST_RUNNER_PA03_PACKAGE_DIR="$(PA03_PACKAGE_DIR)" TEST_RUNNER_PA04_EVIDENCE_DIR="$(PA04_EVIDENCE_DIR)" TEST_RUNNER_PA05_EVIDENCE_DIR="$(PA05_EVIDENCE_DIR)" TEST_RUNNER_PA29_EVIDENCE_DIR="$(PA29_AX_EVIDENCE_DIR)" TEST_RUNNER_PA06_EVIDENCE_DIR="$(PA06_EVIDENCE_DIR)" TEST_RUNNER_PA07_EVIDENCE_DIR="$(PA07_EVIDENCE_DIR)" TEST_RUNNER_PA08_EVIDENCE_DIR="$(PA08_EVIDENCE_DIR)" TEST_RUNNER_PA09_EVIDENCE_DIR="$(PA09_EVIDENCE_DIR)" TEST_RUNNER_PA10_EVIDENCE_DIR="$(PA10_EVIDENCE_DIR)" TEST_RUNNER_PA13_EVIDENCE_DIR="$(PA13_EVIDENCE_DIR)" TEST_RUNNER_PA14_EVIDENCE_DIR="$(PA14_EVIDENCE_DIR)" TEST_RUNNER_PA21_EVIDENCE_DIR="$(PA21_EVIDENCE_DIR)" TEST_RUNNER_PA30_EVIDENCE_DIR="$(PA30_EVIDENCE_DIR)" TEST_RUNNER_PA31_EVIDENCE_DIR="$(PA31_EVIDENCE_DIR)" TEST_RUNNER_PA17_EVIDENCE_DIR="$(PA17_EVIDENCE_DIR)" TEST_RUNNER_PA18_EVIDENCE_DIR="$(PA18_EVIDENCE_DIR)" TEST_RUNNER_PA15_EVIDENCE_DIR="$(PA15_EVIDENCE_DIR)" TEST_RUNNER_PA20_EVIDENCE_DIR="$(PA20_EVIDENCE_DIR)" TEST_RUNNER_PA22_EVIDENCE_DIR="$(PA22_EVIDENCE_DIR)" TEST_RUNNER_PA25_EVIDENCE_DIR="$(PA25_EVIDENCE_DIR)"
 
 define FIND_SIM_UDID
 xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(IOS_SIM_NAME)'), ''))"
@@ -95,7 +103,7 @@ if [ -z "$$UDID" ]; then \
 fi
 endef
 
-.PHONY: ios-ensure-sim ios-generate ios-build ios-test-unit ios-test-ui ios-perf-release verify-ios ios-demo
+.PHONY: ios-ensure-sim ios-generate ios-build ios-test-unit ios-test-ui ios-perf-release verify-ios ios-demo watch-ensure-sim watch-build watch-test-unit
 
 ios-ensure-sim:
 	@UDID=$$($(FIND_SIM_UDID)); \
@@ -177,6 +185,8 @@ ios-test-ui: ios-generate ios-ensure-sim
 		-skip-testing:$(IOS_PA20_AX_DARK_TEST) \
 		-skip-testing:$(IOS_PA22_AX_LIGHT_TEST) \
 		-skip-testing:$(IOS_PA22_AX_DARK_TEST) \
+		-skip-testing:$(IOS_PA25_AX_LIGHT_TEST) \
+		-skip-testing:$(IOS_PA25_AX_DARK_TEST) \
 		CODE_SIGN_IDENTITY=- && \
 	(xcrun simctl ui "$$UDID" content_size accessibility-extra-extra-large; \
 	xcrun simctl ui "$$UDID" appearance light; \
@@ -203,6 +213,7 @@ ios-test-ui: ios-generate ios-ensure-sim
 		-only-testing:$(IOS_PA15_AX_LIGHT_TEST) \
 		-only-testing:$(IOS_PA20_AX_LIGHT_TEST) \
 		-only-testing:$(IOS_PA22_AX_LIGHT_TEST) \
+		-only-testing:$(IOS_PA25_AX_LIGHT_TEST) \
 		CODE_SIGN_IDENTITY=-; \
 	RC=$$?; \
 	if [ $$RC -eq 0 ]; then \
@@ -229,6 +240,7 @@ ios-test-ui: ios-generate ios-ensure-sim
 			-only-testing:$(IOS_PA15_AX_DARK_TEST) \
 			-only-testing:$(IOS_PA20_AX_DARK_TEST) \
 			-only-testing:$(IOS_PA22_AX_DARK_TEST) \
+			-only-testing:$(IOS_PA25_AX_DARK_TEST) \
 			CODE_SIGN_IDENTITY=-; \
 		RC=$$?; \
 	fi; \
@@ -260,3 +272,39 @@ ios-demo: ios-build
 	xcrun simctl install "$$UDID" "$$APP_PATH"; \
 	xcrun simctl terminate "$$UDID" "$(IOS_BUNDLE_ID)" 2>/dev/null || true; \
 	xcrun simctl launch "$$UDID" "$(IOS_BUNDLE_ID)"
+
+define FIND_WATCH_SIM_UDID
+xcrun simctl list devices available -j | python3 -c "import sys,json; d=json.load(sys.stdin)['devices']; print(next((dev['udid'] for rt,devs in d.items() for dev in devs if dev['name']=='$(WATCH_SIM_NAME)'), ''))"
+endef
+
+watch-ensure-sim:
+	@WUDID=$$($(FIND_WATCH_SIM_UDID)); \
+	if [ -z "$$WUDID" ]; then \
+		WUDID=$$(xcrun simctl create "$(WATCH_SIM_NAME)" "$(WATCH_SIM_DEVICE_TYPE)" "$(WATCH_SIM_RUNTIME)"); \
+		echo "Created isolated Watch simulator $(WATCH_SIM_NAME) ($$WUDID)"; \
+	else \
+		echo "Using isolated Watch simulator $(WATCH_SIM_NAME) ($$WUDID)"; \
+	fi; \
+	xcrun simctl boot "$$WUDID" 2>/dev/null || true; \
+	xcrun simctl bootstatus "$$WUDID" -b
+
+watch-build: ios-generate watch-ensure-sim
+	@WUDID=$$($(FIND_WATCH_SIM_UDID)); \
+	xcodebuild build \
+		-project $(IOS_PROJECT) \
+		-scheme $(WATCH_SCHEME) \
+		-configuration Debug \
+		-destination "platform=watchOS Simulator,id=$$WUDID" \
+		-derivedDataPath "$(IOS_DERIVED_DATA)-watch" \
+		CODE_SIGN_IDENTITY=-
+
+watch-test-unit: ios-generate watch-ensure-sim
+	@WUDID=$$($(FIND_WATCH_SIM_UDID)); \
+	xcodebuild test \
+		-project $(IOS_PROJECT) \
+		-scheme $(WATCH_SCHEME) \
+		-configuration Debug \
+		-destination "platform=watchOS Simulator,id=$$WUDID" \
+		-derivedDataPath "$(IOS_DERIVED_DATA)-watch" \
+		-only-testing:PersonalWatchTests \
+		CODE_SIGN_IDENTITY=-

@@ -21,6 +21,7 @@ struct PersonalApp: App {
     @State private var photoReviewViewModel: PhotoReviewViewModel
     @State private var stageReviewViewModel: StageReviewViewModel
     @State private var quickCoffeeViewModel: QuickCoffeeViewModel
+    @State private var watchIntakeViewModel: WatchCoffeeIntakeViewModel
     @State private var noteParseViewModel: NoteParseViewModel
     @State private var matterViewModel: MatterViewModel
     @State private var spendViewModel: SpendViewModel
@@ -153,6 +154,49 @@ struct PersonalApp: App {
         )
         quickCoffeeVM.loadLogs()
 
+        #if DEBUG
+        let watchEpoch = Self.stringValue(after: "--personal-watch-pairing-epoch", in: args)
+        let watchDropAckCount = Self.intValue(after: "--personal-watch-drop-next-ack", in: args) ?? 0
+        #else
+        let watchEpoch: String? = nil
+        let watchDropAckCount = 0
+        #endif
+        let watchTransport = WCSessionWatchCoffeeTransport(epochIdProvider: {
+            watchEpoch ?? WCSessionWatchCoffeeTransport.defaultPairingEpochId()
+        })
+        let watchIntakeVM = WatchCoffeeIntakeViewModel(
+            storeFactory: makeStore,
+            clock: clock,
+            transport: watchTransport,
+            expectedPairedDeviceEpochId: watchEpoch,
+            dropNextAckCount: watchDropAckCount,
+            onDidReceiveWatchCoffee: {
+                _ = quickCoffeeVM.loadLogs()
+            }
+        )
+        #if DEBUG
+        if let demoOpIdStr = Self.stringValue(after: "--personal-watch-demo-receive-op", in: args),
+           let demoOpId = UUID(uuidString: demoOpIdStr) {
+            let demoEpoch = watchEpoch ?? "wc-paired-watch-session"
+            let tapTime = clock.now()
+            let tapTZ = clock.currentTimeZone()
+            let demoDay = EventCalendarDay(date: tapTime, timeZone: tapTZ)
+            let payload = WatchCoffeeTransferPayload(
+                operationId: demoOpId,
+                pairedDeviceEpochId: demoEpoch,
+                occurredAtMs: Int64((tapTime.timeIntervalSince1970 * 1000.0).rounded()),
+                occurredTimeZoneId: tapTZ.identifier,
+                occurredUtcOffsetSeconds: tapTZ.secondsFromGMT(for: tapTime),
+                localEventDayISO: demoDay.isoString,
+                caffeineMg: nil
+            )
+            _ = watchIntakeVM.handleIncomingPayload(payload)
+            if args.contains("--personal-watch-demo-receive-duplicate") {
+                _ = watchIntakeVM.handleIncomingPayload(payload)
+            }
+        }
+        #endif
+
         let noteParseVM = NoteParseViewModel(
             timelineViewModel: vm,
             storeFactory: makeStore,
@@ -250,6 +294,7 @@ struct PersonalApp: App {
                     photoReviewVM.resetAfterPrivacyWipe()
                     stageReviewVM.resetAfterPrivacyWipe()
                     _ = quickCoffeeVM.loadLogs()
+                    watchIntakeVM.reloadSummary()
                     _ = matterVM.loadMatters()
                     _ = spendVM.reload()
                     spendAskVM.resetAfterPrivacyWipe()
@@ -269,6 +314,7 @@ struct PersonalApp: App {
                     photoReviewVM.resetAfterPrivacyWipe()
                     stageReviewVM.resetAfterPrivacyWipe()
                     _ = quickCoffeeVM.loadLogs()
+                    watchIntakeVM.reloadSummary()
                     _ = matterVM.loadMatters()
                     _ = spendVM.reload()
                     spendAskVM.resetAfterPrivacyWipe()
@@ -291,6 +337,7 @@ struct PersonalApp: App {
         _photoReviewViewModel = State(initialValue: photoReviewVM)
         _stageReviewViewModel = State(initialValue: stageReviewVM)
         _quickCoffeeViewModel = State(initialValue: quickCoffeeVM)
+        _watchIntakeViewModel = State(initialValue: watchIntakeVM)
         _noteParseViewModel = State(initialValue: noteParseVM)
         _matterViewModel = State(initialValue: matterVM)
         _spendViewModel = State(initialValue: spendVM)
@@ -322,8 +369,10 @@ struct PersonalApp: App {
                 // clears cache; a full review load happens only while the review page is open.
                 photoReviewViewModel.recheckAuthorization()
                 stageReviewViewModel.reload()
-                // Republish the quick coffee card's local day on foreground.
+                // Republish the quick coffee card's local day and Watch intake summary on foreground.
                 quickCoffeeViewModel.refreshToday()
+                _ = quickCoffeeViewModel.loadLogs()
+                watchIntakeViewModel.reloadSummary()
                 // Re-evaluate due/actionable local matters against the current clock on foreground.
                 matterViewModel.loadMatters()
                 // Refresh read-only spend reconciliation view on foreground.
@@ -366,6 +415,7 @@ struct PersonalApp: App {
             photoReviewViewModel: photoReviewViewModel,
             stageReviewViewModel: stageReviewViewModel,
             quickCoffeeViewModel: quickCoffeeViewModel,
+            watchIntakeViewModel: watchIntakeViewModel,
             noteParseViewModel: noteParseViewModel,
             matterViewModel: matterViewModel,
             spendViewModel: spendViewModel,
@@ -389,6 +439,7 @@ struct PersonalApp: App {
             photoReviewViewModel: photoReviewViewModel,
             stageReviewViewModel: stageReviewViewModel,
             quickCoffeeViewModel: quickCoffeeViewModel,
+            watchIntakeViewModel: watchIntakeViewModel,
             noteParseViewModel: noteParseViewModel,
             matterViewModel: matterViewModel,
             spendViewModel: spendViewModel,

@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: local.personal
   deploymentTarget:
     iOS: "18.0"
+    watchOS: "11.0"
   xcodeVersion: "16.0"
   createIntermediateGroups: true
 settings:
@@ -20,6 +21,7 @@ targets:
     platform: iOS
     sources:
       - path: PersonalCore
+      - path: PersonalWatchShared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.personal.core
@@ -37,6 +39,8 @@ targets:
       - target: PersonalCore
         embed: true
       - target: PersonalShare
+        embed: true
+      - target: PersonalWatch
         embed: true
     settings:
       base:
@@ -102,6 +106,37 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: local.personal.perftests
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Personal.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Personal"
         BUNDLE_LOADER: "$(TEST_HOST)"
+  PersonalWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "11.0"
+    sources:
+      - path: PersonalWatch
+        excludes:
+          - Info.plist
+      - path: PersonalWatchShared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.personal.app.watchkitapp
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: PersonalWatch/Info.plist
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: YES
+        SUPPORTS_MACCATALYST: NO
+        ENABLE_PREVIEWS: NO
+  PersonalWatchTests:
+    type: bundle.unit-test
+    platform: watchOS
+    deploymentTarget: "11.0"
+    sources:
+      - path: PersonalWatchTests
+    dependencies:
+      - target: PersonalWatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.personal.watchtests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/PersonalWatch.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PersonalWatch"
+        BUNDLE_LOADER: "$(TEST_HOST)"
   PersonalUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -134,3 +169,14 @@ schemes:
         - PersonalTests
         - PersonalUITests
         - PersonalPerfTests
+  PersonalWatch:
+    build:
+      targets:
+        PersonalWatch: all
+        PersonalWatchTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - PersonalWatchTests
