@@ -1958,9 +1958,29 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         }
     }
 
-    // MARK: - Quick coffee (PA-06)
+    // MARK: - Quick coffee (PA-06) & Watch intake (PA-25)
 
     public func recordQuickCoffee(requestId: String, caffeineMg: Int?) throws -> QuickCoffeeRecordReceipt {
+        let now = clock.now()
+        let timeZone = clock.currentTimeZone()
+        let occurredZone = EventTimeZone(timeZone: timeZone, at: now)
+        let day = EventCalendarDay(date: now, timeZone: timeZone)
+        return try recordQuickCoffee(
+            requestId: requestId,
+            caffeineMg: caffeineMg,
+            occurredAt: now,
+            originalTimeZone: occurredZone,
+            occurredDay: day
+        )
+    }
+
+    public func recordQuickCoffee(
+        requestId: String,
+        caffeineMg: Int?,
+        occurredAt: Date,
+        originalTimeZone: EventTimeZone,
+        occurredDay: EventCalendarDay
+    ) throws -> QuickCoffeeRecordReceipt {
         let trimmedRequestId = requestId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedRequestId.isEmpty else {
             throw TimelineStoreError.invalidQuickCoffee("这次记录没有准备好，请再试一次")
@@ -1974,11 +1994,9 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             if let existing = try quickCoffeeByRequestLocked(requestId: trimmedRequestId) {
                 return QuickCoffeeRecordReceipt(log: existing, wasDeduplicated: true)
             }
-            let now = clock.now()
-            let timeZone = clock.currentTimeZone()
-            let occurredZone = EventTimeZone(timeZone: timeZone, at: now)
-            let day = EventCalendarDay(date: now, timeZone: timeZone)
-            let nowMs = Self.toEpochMs(now)
+            let receivedNow = clock.now()
+            let occurredMs = Self.toEpochMs(occurredAt)
+            let receivedMs = Self.toEpochMs(receivedNow)
             let nextSeq = try queryNextQuickCoffeeSequenceLocked()
             let id = UUID()
             try runStatement(
@@ -1990,17 +2008,17 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 bind: { stmt in
                     sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
                     sqlite3_bind_text(stmt, 2, trimmedRequestId, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 3, nowMs)
-                    sqlite3_bind_text(stmt, 4, occurredZone.identifier, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 5, Int64(occurredZone.utcOffsetSeconds))
-                    sqlite3_bind_text(stmt, 6, day.isoString, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 7, nowMs)
+                    sqlite3_bind_int64(stmt, 3, occurredMs)
+                    sqlite3_bind_text(stmt, 4, originalTimeZone.identifier, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 5, Int64(originalTimeZone.utcOffsetSeconds))
+                    sqlite3_bind_text(stmt, 6, occurredDay.isoString, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 7, receivedMs)
                     self.bindOptionalInt64(stmt, 8, caffeineMg.map(Int64.init))
                     sqlite3_bind_text(stmt, 9, QuickCoffeeState.confirmed.rawValue, -1, sqliteTransient)
                     sqlite3_bind_int64(stmt, 10, 1)
                     sqlite3_bind_int64(stmt, 11, nextSeq)
-                    sqlite3_bind_int64(stmt, 12, nowMs)
-                    sqlite3_bind_int64(stmt, 13, nowMs)
+                    sqlite3_bind_int64(stmt, 12, receivedMs)
+                    sqlite3_bind_int64(stmt, 13, receivedMs)
                 }
             )
             if faultInjector.consumeFailureIfArmed() {
@@ -2009,15 +2027,15 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             let log = QuickCoffeeLog(
                 id: id,
                 requestId: trimmedRequestId,
-                occurredAt: now,
-                originalTimeZone: occurredZone,
-                occurredDay: day,
-                receivedAt: now,
+                occurredAt: Self.fromEpochMs(occurredMs),
+                originalTimeZone: originalTimeZone,
+                occurredDay: occurredDay,
+                receivedAt: Self.fromEpochMs(receivedMs),
                 caffeineMg: caffeineMg,
                 state: .confirmed,
                 revision: 1,
-                createdAt: now,
-                updatedAt: now
+                createdAt: Self.fromEpochMs(receivedMs),
+                updatedAt: Self.fromEpochMs(receivedMs)
             )
             return QuickCoffeeRecordReceipt(log: log, wasDeduplicated: false)
         }
@@ -2639,3 +2657,4 @@ extension SQLiteTimelineStore: SavedLinksStore {
 }
 extension SQLiteTimelineStore: PhotoReviewStore {}
 extension SQLiteTimelineStore: QuickCoffeeStore {}
+extension SQLiteTimelineStore: WatchCoffeeIntakeStore {}

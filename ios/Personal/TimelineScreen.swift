@@ -22,6 +22,8 @@ struct TimelineScreen: View {
     let stageReviewViewModel: StageReviewViewModel?
     // Optional only so pre-PA-06 harnesses/tests can mount the timeline without the coffee quick action.
     let quickCoffeeViewModel: QuickCoffeeViewModel?
+    // Optional only so pre-PA-25 harnesses/tests can mount the timeline without Watch intake status.
+    let watchIntakeViewModel: WatchCoffeeIntakeViewModel?
     // Optional only so pre-PA-07 harnesses/tests can mount the timeline without single-note parsing.
     let noteParseViewModel: NoteParseViewModel?
     // Optional only so pre-PA-08 harnesses/tests can mount the timeline without local follow-up matters.
@@ -64,6 +66,7 @@ struct TimelineScreen: View {
         photoReviewViewModel: PhotoReviewViewModel? = nil,
         stageReviewViewModel: StageReviewViewModel? = nil,
         quickCoffeeViewModel: QuickCoffeeViewModel? = nil,
+        watchIntakeViewModel: WatchCoffeeIntakeViewModel? = nil,
         noteParseViewModel: NoteParseViewModel? = nil,
         matterViewModel: MatterViewModel? = nil,
         spendViewModel: SpendViewModel? = nil,
@@ -85,6 +88,7 @@ struct TimelineScreen: View {
         self.photoReviewViewModel = photoReviewViewModel
         self.stageReviewViewModel = stageReviewViewModel
         self.quickCoffeeViewModel = quickCoffeeViewModel
+        self.watchIntakeViewModel = watchIntakeViewModel
         self.noteParseViewModel = noteParseViewModel
         self.matterViewModel = matterViewModel
         self.spendViewModel = spendViewModel
@@ -108,6 +112,7 @@ struct TimelineScreen: View {
         photoReviewViewModel: PhotoReviewViewModel? = nil,
         stageReviewViewModel: StageReviewViewModel? = nil,
         quickCoffeeViewModel: QuickCoffeeViewModel? = nil,
+        watchIntakeViewModel: WatchCoffeeIntakeViewModel? = nil,
         noteParseViewModel: NoteParseViewModel? = nil,
         matterViewModel: MatterViewModel? = nil,
         spendViewModel: SpendViewModel? = nil,
@@ -127,6 +132,7 @@ struct TimelineScreen: View {
         self.photoReviewViewModel = photoReviewViewModel
         self.stageReviewViewModel = stageReviewViewModel
         self.quickCoffeeViewModel = quickCoffeeViewModel
+        self.watchIntakeViewModel = watchIntakeViewModel
         self.noteParseViewModel = noteParseViewModel
         self.matterViewModel = matterViewModel
         self.spendViewModel = spendViewModel
@@ -238,6 +244,7 @@ struct TimelineScreen: View {
                             PrivacyScreen(
                                 viewModel: privacyViewModel,
                                 preferenceMemoryViewModel: preferenceMemoryViewModel,
+                                watchIntakeViewModel: watchIntakeViewModel,
                                 timelineViewModel: viewModel,
                                 noteParseViewModel: noteParseViewModel,
                                 matterViewModel: matterViewModel,
@@ -248,6 +255,7 @@ struct TimelineScreen: View {
                             PrivacyScreen(
                                 viewModel: privacyViewModel,
                                 preferenceMemoryViewModel: preferenceMemoryViewModel,
+                                watchIntakeViewModel: watchIntakeViewModel,
                                 timelineViewModel: viewModel,
                                 noteParseViewModel: noteParseViewModel,
                                 matterViewModel: matterViewModel,
