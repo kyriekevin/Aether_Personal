@@ -58,71 +58,85 @@ extension SQLiteTimelineStore: MatterStore {
         lock.lock()
         defer { lock.unlock() }
         return try withTransaction {
-            if let existing = try matterBySourceLocalResultLocked(localResultId: localResultId) {
-                return MatterPromotionReceipt(matter: existing, wasDeduplicated: true)
-            }
-            guard let source = try localResultLocked(id: localResultId) else {
-                throw TimelineStoreError.localResultNotFound
-            }
-            guard case .promise(let promiseText) = source.kind, source.state == .confirmed else {
-                throw TimelineStoreError.invalidMatter("只能将已确认的承诺转为跟进事项")
-            }
-
-            let now = clock.now()
-            let nowMs = Self.toEpochMs(now)
-            let currentTZ = clock.currentTimeZone()
-            let nowTz = EventTimeZone(timeZone: currentTZ, at: now)
-            let finalNextStep = Self.nonEmptyTrimmed(nextStep) ?? promiseText
-            let resolvedTrigger = triggerAt ?? MatterTimeHelper.defaultTonightTrigger(from: now, in: nowTz.resolved)
-            let triggerMs = Self.toEpochMs(resolvedTrigger)
-            let triggerTz = EventTimeZone(timeZone: currentTZ, at: resolvedTrigger)
-            let matterId = UUID()
-            let nextSeq = try nextSequenceLocked(table: "matters") { .diskWriteFailed($0) }
-
-            try runStatement(
-                """
-                INSERT INTO matters
-                    (id, source_local_result_id, source_entry_id, source_version_number, title, next_step, state,
-                     trigger_at_ms, original_tz_id, original_utc_offset_s, waiting_on, terminal_reason, paused_reason,
-                     revision, seq, created_at_ms, updated_at_ms)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 1, ?, ?, ?);
-                """
-            ) { stmt in
-                sqlite3_bind_text(stmt, 1, matterId.uuidString, -1, sqliteTransient)
-                sqlite3_bind_text(stmt, 2, localResultId.uuidString, -1, sqliteTransient)
-                sqlite3_bind_text(stmt, 3, source.entryId.uuidString, -1, sqliteTransient)
-                sqlite3_bind_int64(stmt, 4, Int64(source.sourceVersionNumber))
-                sqlite3_bind_text(stmt, 5, promiseText, -1, sqliteTransient)
-                sqlite3_bind_text(stmt, 6, finalNextStep, -1, sqliteTransient)
-                sqlite3_bind_text(stmt, 7, MatterState.pending.rawValue, -1, sqliteTransient)
-                sqlite3_bind_int64(stmt, 8, triggerMs)
-                sqlite3_bind_text(stmt, 9, triggerTz.identifier, -1, sqliteTransient)
-                sqlite3_bind_int64(stmt, 10, Int64(triggerTz.utcOffsetSeconds))
-                sqlite3_bind_int64(stmt, 11, nextSeq)
-                sqlite3_bind_int64(stmt, 12, nowMs)
-                sqlite3_bind_int64(stmt, 13, nowMs)
-            }
-
-            try appendMatterHistoryLocked(
-                matterId: matterId,
-                kind: .promoted,
-                fromState: nil,
-                toState: .pending,
-                detail: "计划 \(triggerTz.format(resolvedTrigger, pattern: MatterTimeHelper.dateTimeFormatPattern)) 到时可处理",
-                triggerAtMs: triggerMs,
-                waitingOn: nil,
-                occurredAtMs: nowMs,
-                timeZone: nowTz
+            try promotePromiseLocked(
+                localResultId: localResultId,
+                nextStep: nextStep,
+                triggerAt: triggerAt,
+                consumeFault: true
             )
-
-            if faultInjector.consumeFailureIfArmed() {
-                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
-            }
-            guard let created = try matterLocked(id: matterId) else {
-                throw TimelineStoreError.storageUnavailable("Corrupt matter row")
-            }
-            return MatterPromotionReceipt(matter: created, wasDeduplicated: false)
         }
+    }
+
+    func promotePromiseLocked(
+        localResultId: UUID,
+        nextStep: String? = nil,
+        triggerAt: Date? = nil,
+        consumeFault: Bool = true
+    ) throws -> MatterPromotionReceipt {
+        if let existing = try matterBySourceLocalResultLocked(localResultId: localResultId) {
+            return MatterPromotionReceipt(matter: existing, wasDeduplicated: true)
+        }
+        guard let source = try localResultLocked(id: localResultId) else {
+            throw TimelineStoreError.localResultNotFound
+        }
+        guard case .promise(let promiseText) = source.kind, source.state == .confirmed else {
+            throw TimelineStoreError.invalidMatter("只能将已确认的承诺转为跟进事项")
+        }
+
+        let now = clock.now()
+        let nowMs = Self.toEpochMs(now)
+        let currentTZ = clock.currentTimeZone()
+        let nowTz = EventTimeZone(timeZone: currentTZ, at: now)
+        let finalNextStep = Self.nonEmptyTrimmed(nextStep) ?? promiseText
+        let resolvedTrigger = triggerAt ?? MatterTimeHelper.defaultTonightTrigger(from: now, in: nowTz.resolved)
+        let triggerMs = Self.toEpochMs(resolvedTrigger)
+        let triggerTz = EventTimeZone(timeZone: currentTZ, at: resolvedTrigger)
+        let matterId = UUID()
+        let nextSeq = try nextSequenceLocked(table: "matters") { .diskWriteFailed($0) }
+
+        try runStatement(
+            """
+            INSERT INTO matters
+                (id, source_local_result_id, source_entry_id, source_version_number, title, next_step, state,
+                 trigger_at_ms, original_tz_id, original_utc_offset_s, waiting_on, terminal_reason, paused_reason,
+                 revision, seq, created_at_ms, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 1, ?, ?, ?);
+            """
+        ) { stmt in
+            sqlite3_bind_text(stmt, 1, matterId.uuidString, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 2, localResultId.uuidString, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 3, source.entryId.uuidString, -1, sqliteTransient)
+            sqlite3_bind_int64(stmt, 4, Int64(source.sourceVersionNumber))
+            sqlite3_bind_text(stmt, 5, promiseText, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 6, finalNextStep, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 7, MatterState.pending.rawValue, -1, sqliteTransient)
+            sqlite3_bind_int64(stmt, 8, triggerMs)
+            sqlite3_bind_text(stmt, 9, triggerTz.identifier, -1, sqliteTransient)
+            sqlite3_bind_int64(stmt, 10, Int64(triggerTz.utcOffsetSeconds))
+            sqlite3_bind_int64(stmt, 11, nextSeq)
+            sqlite3_bind_int64(stmt, 12, nowMs)
+            sqlite3_bind_int64(stmt, 13, nowMs)
+        }
+
+        try appendMatterHistoryLocked(
+            matterId: matterId,
+            kind: .promoted,
+            fromState: nil,
+            toState: .pending,
+            detail: "计划 \(triggerTz.format(resolvedTrigger, pattern: MatterTimeHelper.dateTimeFormatPattern)) 到时可处理",
+            triggerAtMs: triggerMs,
+            waitingOn: nil,
+            occurredAtMs: nowMs,
+            timeZone: nowTz
+        )
+
+        if consumeFault, faultInjector.consumeFailureIfArmed() {
+            throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+        }
+        guard let created = try matterLocked(id: matterId) else {
+            throw TimelineStoreError.storageUnavailable("Corrupt matter row")
+        }
+        return MatterPromotionReceipt(matter: created, wasDeduplicated: false)
     }
 
     public func setMatterWaiting(
@@ -131,14 +145,35 @@ extension SQLiteTimelineStore: MatterStore {
         triggerAt: Date,
         nextStep: String? = nil
     ) throws -> Matter {
+        lock.lock()
+        defer { lock.unlock() }
+        return try withTransaction {
+            try setMatterWaitingLocked(
+                guardToken,
+                waitingOn: waitingOn,
+                triggerAt: triggerAt,
+                nextStep: nextStep,
+                consumeFault: true
+            )
+        }
+    }
+
+    func setMatterWaitingLocked(
+        _ guardToken: MatterGuard,
+        waitingOn: String,
+        triggerAt: Date,
+        nextStep: String? = nil,
+        consumeFault: Bool = true
+    ) throws -> Matter {
         guard let trimmedTarget = Self.nonEmptyTrimmed(waitingOn) else {
             throw TimelineStoreError.invalidMatter("请填写等待对象")
         }
 
-        return try performGuardedMatterTransition(
+        return try performGuardedMatterTransitionLocked(
             guardToken,
             to: .waitingForReply,
-            illegalTransitionMessage: "当前状态不能设置为等回复，请先手动重新打开"
+            illegalTransitionMessage: "当前状态不能设置为等回复，请先手动重新打开",
+            consumeFault: consumeFault
         ) { existing, now, nowMs, nowTz in
             guard triggerAt > now else {
                 throw TimelineStoreError.invalidMatter("最迟约定时间必须晚于当前时间")
@@ -459,28 +494,46 @@ extension SQLiteTimelineStore: MatterStore {
         lock.lock()
         defer { lock.unlock() }
         return try withTransaction {
-            guard let existing = try matterLocked(id: guardToken.id) else {
-                throw TimelineStoreError.matterNotFound
-            }
-            guard existing.revision == guardToken.expectedRevision else {
-                throw TimelineStoreError.staleMatterRevision
-            }
-            guard existing.state.canTransition(to: targetState, viaReopen: viaReopen) else {
-                throw TimelineStoreError.illegalMatterTransition(illegalTransitionMessage)
-            }
-            let now = clock.now()
-            let nowMs = Self.toEpochMs(now)
-            let nowTz = EventTimeZone(timeZone: clock.currentTimeZone(), at: now)
-            try apply(existing, now, nowMs, nowTz)
-
-            if faultInjector.consumeFailureIfArmed() {
-                throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
-            }
-            guard let updated = try matterLocked(id: existing.id) else {
-                throw TimelineStoreError.storageUnavailable("Corrupt matter row")
-            }
-            return updated
+            try performGuardedMatterTransitionLocked(
+                guardToken,
+                to: targetState,
+                viaReopen: viaReopen,
+                illegalTransitionMessage: illegalTransitionMessage,
+                consumeFault: true,
+                apply: apply
+            )
         }
+    }
+
+    private func performGuardedMatterTransitionLocked(
+        _ guardToken: MatterGuard,
+        to targetState: MatterState,
+        viaReopen: Bool = false,
+        illegalTransitionMessage: String,
+        consumeFault: Bool = true,
+        apply: (_ existing: Matter, _ now: Date, _ nowMs: Int64, _ nowTz: EventTimeZone) throws -> Void
+    ) throws -> Matter {
+        guard let existing = try matterLocked(id: guardToken.id) else {
+            throw TimelineStoreError.matterNotFound
+        }
+        guard existing.revision == guardToken.expectedRevision else {
+            throw TimelineStoreError.staleMatterRevision
+        }
+        guard existing.state.canTransition(to: targetState, viaReopen: viaReopen) else {
+            throw TimelineStoreError.illegalMatterTransition(illegalTransitionMessage)
+        }
+        let now = clock.now()
+        let nowMs = Self.toEpochMs(now)
+        let nowTz = EventTimeZone(timeZone: clock.currentTimeZone(), at: now)
+        try apply(existing, now, nowMs, nowTz)
+
+        if consumeFault, faultInjector.consumeFailureIfArmed() {
+            throw TimelineStoreError.diskWriteFailed("Disk write failed (injected fault)")
+        }
+        guard let updated = try matterLocked(id: existing.id) else {
+            throw TimelineStoreError.storageUnavailable("Corrupt matter row")
+        }
+        return updated
     }
 
     func appendMatterHistoryLocked(

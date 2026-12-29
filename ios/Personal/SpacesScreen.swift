@@ -7,6 +7,7 @@ struct SpacesScreen: View {
     let matterViewModel: MatterViewModel?
     let spendViewModel: SpendViewModel?
     let experimentViewModel: ExperimentViewModel?
+    let devicesViewModel: DevicesViewModel?
     let timelineViewModel: TimelineViewModel?
     let noteParseViewModel: NoteParseViewModel?
     let stageReviewViewModel: StageReviewViewModel?
@@ -19,6 +20,7 @@ struct SpacesScreen: View {
         matterViewModel: MatterViewModel? = nil,
         spendViewModel: SpendViewModel? = nil,
         experimentViewModel: ExperimentViewModel? = nil,
+        devicesViewModel: DevicesViewModel? = nil,
         timelineViewModel: TimelineViewModel? = nil,
         noteParseViewModel: NoteParseViewModel? = nil,
         stageReviewViewModel: StageReviewViewModel? = nil
@@ -27,6 +29,7 @@ struct SpacesScreen: View {
         self.matterViewModel = matterViewModel
         self.spendViewModel = spendViewModel
         self.experimentViewModel = experimentViewModel
+        self.devicesViewModel = devicesViewModel
         self.timelineViewModel = timelineViewModel
         self.noteParseViewModel = noteParseViewModel
         self.stageReviewViewModel = stageReviewViewModel
@@ -43,6 +46,9 @@ struct SpacesScreen: View {
                 }
                 if let experimentViewModel {
                     experimentEntryCard(experimentViewModel)
+                }
+                if let devicesViewModel {
+                    devicesEntryCard(devicesViewModel)
                 }
 
                 headerCard
@@ -73,6 +79,7 @@ struct SpacesScreen: View {
             _ = matterViewModel?.loadMatters()
             _ = spendViewModel?.reload()
             _ = experimentViewModel?.reload()
+            _ = devicesViewModel?.reload()
         }
         .navigationDestination(item: $viewModel.navigationTarget) { _ in
             SourceDetailScreen(viewModel: viewModel)
@@ -120,6 +127,7 @@ struct SpacesScreen: View {
                 viewModel.revokeSource(id: source.id)
                 _ = spendViewModel?.reload()
                 _ = experimentViewModel?.reload()
+                _ = devicesViewModel?.reload()
                 revokeCandidate = nil
             }
             .accessibilityIdentifier("spaces.revoke.confirm")
@@ -301,6 +309,78 @@ struct SpacesScreen: View {
         .accessibilityIdentifier("spaces.experiment.openButton")
         .accessibilityLabel("晚咖啡与次日睡眠，\(badgeText)，\(summaryText)")
         .accessibilityHint("轻点查看下午两点后咖啡摄入与明确无摄入两组的次日睡眠对比")
+    }
+
+    private func devicesEntryCard(_ devicesViewModel: DevicesViewModel) -> some View {
+        let snap = devicesViewModel.snapshot
+        let repairCount = snap.activeRepairCount
+        let badgeText: String
+        let badgeIcon: String
+        let isHighlighted: Bool
+        if repairCount > 0 {
+            badgeText = "维修中 \(repairCount) 项"
+            badgeIcon = "wrench.and.screwdriver.fill"
+            isHighlighted = true
+        } else if snap.hasDeviceSpaceImported {
+            badgeText = "在用 \(snap.activeDeviceCount) 台"
+            badgeIcon = "laptopcomputer"
+            isHighlighted = false
+        } else {
+            badgeText = "未导入"
+            badgeIcon = "laptopcomputer.slash"
+            isHighlighted = false
+        }
+        let summaryText = snap.hasDeviceSpaceImported
+            ? "在用 \(snap.activeDeviceCount) 台 · 跟进维修 \(repairCount) 项 · 已停用 \(snap.retiredDeviceCount) 台"
+            : (snap.detachedRepairs.isEmpty
+               ? "导入数码只读空间后为单台设备跟进维修进度与陪伴天数"
+               : "原设备来源已撤销 · 保留本人独立维修事项 \(snap.detachedRepairs.count) 项")
+
+        return NavigationLink {
+            DevicesScreen(
+                viewModel: devicesViewModel,
+                matterViewModel: matterViewModel,
+                timelineViewModel: timelineViewModel,
+                noteParseViewModel: noteParseViewModel
+            )
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 6) {
+                    Label("数码设备与维修", systemImage: "laptopcomputer.and.iphone")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                } trailing: {
+                    Label(badgeText, systemImage: badgeIcon)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(isHighlighted ? Color.white : Color.indigo)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(isHighlighted ? Color.indigo : Color.indigo.opacity(0.12))
+                        )
+                        .accessibilityIdentifier("spaces.devices.badge")
+                }
+
+                Text(summaryText)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("spaces.devices.summary")
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("spaces.devices.openButton")
+        .accessibilityLabel("数码设备与维修，\(badgeText)，\(summaryText)")
+        .accessibilityHint("轻点查看已导入数码设备、维修跟进与陪伴天数")
     }
 
     private var headerCard: some View {
@@ -528,6 +608,7 @@ struct SpacesScreen: View {
         let outcome = viewModel.confirmImport()
         _ = spendViewModel?.reload()
         _ = experimentViewModel?.reload()
+        _ = devicesViewModel?.reload()
         if outcome == nil, let error = viewModel.importErrorMessage {
             UIAccessibility.post(notification: .announcement, argument: error)
         }

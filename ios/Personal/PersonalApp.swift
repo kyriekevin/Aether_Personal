@@ -24,6 +24,7 @@ struct PersonalApp: App {
     @State private var matterViewModel: MatterViewModel
     @State private var spendViewModel: SpendViewModel
     @State private var experimentViewModel: ExperimentViewModel
+    @State private var devicesViewModel: DevicesViewModel
     @State private var screenshotViewModel: ScreenshotViewModel
     @State private var placesViewModel: PlacesViewModel
     @State private var privacyViewModel: PrivacyViewModel
@@ -145,6 +146,12 @@ struct PersonalApp: App {
         )
         experimentVM.reload()
 
+        let devicesVM = DevicesViewModel(
+            storeFactory: makeStore,
+            clock: clock
+        )
+        devicesVM.reload()
+
         let screenshotVM = ScreenshotViewModel(
             timelineViewModel: vm,
             storeFactory: makeStore
@@ -175,6 +182,7 @@ struct PersonalApp: App {
                     photoReviewVM.resetAfterPrivacyWipe()
                     _ = spendVM.reload()
                     experimentVM.resetAfterPrivacyWipe()
+                    devicesVM.resetAfterPrivacyWipe()
                     _ = todayVM.reload()
                 case .ownPersonalData:
                     noteParseVM.clearAllInMemoryState()
@@ -187,6 +195,7 @@ struct PersonalApp: App {
                     _ = matterVM.loadMatters()
                     _ = spendVM.reload()
                     experimentVM.resetAfterPrivacyWipe()
+                    devicesVM.resetAfterPrivacyWipe()
                     screenshotVM.resetSession()
                     _ = screenshotVM.loadExtractions()
                     _ = placesVM.loadPlaces()
@@ -202,6 +211,7 @@ struct PersonalApp: App {
                     _ = matterVM.loadMatters()
                     _ = spendVM.reload()
                     experimentVM.resetAfterPrivacyWipe()
+                    devicesVM.resetAfterPrivacyWipe()
                     screenshotVM.resetSession()
                     _ = screenshotVM.loadExtractions()
                     _ = placesVM.loadPlaces()
@@ -221,6 +231,7 @@ struct PersonalApp: App {
         _matterViewModel = State(initialValue: matterVM)
         _spendViewModel = State(initialValue: spendVM)
         _experimentViewModel = State(initialValue: experimentVM)
+        _devicesViewModel = State(initialValue: devicesVM)
         _screenshotViewModel = State(initialValue: screenshotVM)
         _placesViewModel = State(initialValue: placesVM)
         _privacyViewModel = State(initialValue: privacyVM)
@@ -251,6 +262,8 @@ struct PersonalApp: App {
                 spendViewModel.reload()
                 // Refresh late-coffee vs next-day sleep experiment comparison on foreground.
                 experimentViewModel.reload()
+                // Refresh digital device repair follow-ups & companion days on foreground.
+                devicesViewModel.reload()
                 // Refresh persisted local screenshot extractions on foreground.
                 screenshotViewModel.loadExtractions()
                 // Refresh persisted local places & visit statistics on foreground.
@@ -284,6 +297,7 @@ struct PersonalApp: App {
             matterViewModel: matterViewModel,
             spendViewModel: spendViewModel,
             experimentViewModel: experimentViewModel,
+            devicesViewModel: devicesViewModel,
             screenshotViewModel: screenshotViewModel,
             placesViewModel: placesViewModel,
             privacyViewModel: privacyViewModel,
@@ -303,6 +317,7 @@ struct PersonalApp: App {
             matterViewModel: matterViewModel,
             spendViewModel: spendViewModel,
             experimentViewModel: experimentViewModel,
+            devicesViewModel: devicesViewModel,
             screenshotViewModel: screenshotViewModel,
             placesViewModel: placesViewModel,
             privacyViewModel: privacyViewModel,

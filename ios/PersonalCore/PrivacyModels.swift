@@ -905,6 +905,73 @@ public struct ExportedExperimentPreferences: Codable, Sendable, Equatable {
     }
 }
 
+public struct ExportedDeviceRepairBindingMetadata: Codable, Sendable, Equatable {
+    public let matterId: String
+    public let sourceId: String?
+    public let sourceEntryId: String?
+    public let state: String
+    public let revision: Int
+    public let createdAtMs: Int64
+    public let updatedAtMs: Int64
+
+    public init(
+        matterId: String,
+        sourceId: String?,
+        sourceEntryId: String?,
+        state: String,
+        revision: Int,
+        createdAtMs: Int64,
+        updatedAtMs: Int64
+    ) {
+        self.matterId = matterId
+        self.sourceId = sourceId
+        self.sourceEntryId = sourceEntryId
+        self.state = state
+        self.revision = revision
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+public struct ExportedDeviceLifecycleDate: Codable, Sendable, Equatable {
+    public let sourceId: String
+    public let sourceEntryId: String
+    public let startDay: String?
+    public let retiredDay: String?
+    public let updatedAtMs: Int64
+
+    public init(
+        sourceId: String,
+        sourceEntryId: String,
+        startDay: String?,
+        retiredDay: String?,
+        updatedAtMs: Int64
+    ) {
+        self.sourceId = sourceId
+        self.sourceEntryId = sourceEntryId
+        self.startDay = startDay
+        self.retiredDay = retiredDay
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+public struct ExportedDeviceAssetsData: Codable, Sendable, Equatable {
+    public let repairBindings: [ExportedDeviceRepairBindingMetadata]
+    public let lifecycleDates: [ExportedDeviceLifecycleDate]
+
+    public init(
+        repairBindings: [ExportedDeviceRepairBindingMetadata] = [],
+        lifecycleDates: [ExportedDeviceLifecycleDate] = []
+    ) {
+        self.repairBindings = repairBindings
+        self.lifecycleDates = lifecycleDates
+    }
+
+    public var recordCount: Int {
+        repairBindings.count + lifecycleDates.count
+    }
+}
+
 public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
 
@@ -926,6 +993,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public let entryReviewMetadata: [ExportedEntryReviewMetadata]
     public let todayPreferences: ExportedTodayPreferences
     public let experimentPreferences: ExportedExperimentPreferences
+    public let deviceAssets: ExportedDeviceAssetsData
 
     public init(
         schemaVersion: Int = PersonalArchiveExport.currentSchemaVersion,
@@ -949,7 +1017,8 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         photoReviewOverrides: ExportedPhotoReviewOverrides,
         entryReviewMetadata: [ExportedEntryReviewMetadata] = [],
         todayPreferences: ExportedTodayPreferences = ExportedTodayPreferences(),
-        experimentPreferences: ExportedExperimentPreferences = ExportedExperimentPreferences()
+        experimentPreferences: ExportedExperimentPreferences = ExportedExperimentPreferences(),
+        deviceAssets: ExportedDeviceAssetsData = ExportedDeviceAssetsData()
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
@@ -969,6 +1038,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         self.entryReviewMetadata = entryReviewMetadata
         self.todayPreferences = todayPreferences
         self.experimentPreferences = experimentPreferences
+        self.deviceAssets = deviceAssets
     }
 
     public var totalOwnRecordCount: Int {
@@ -985,6 +1055,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
             + entryReviewMetadata.count
             + todayPreferences.recordCount
             + experimentPreferences.recordCount
+            + deviceAssets.recordCount
     }
 }
 

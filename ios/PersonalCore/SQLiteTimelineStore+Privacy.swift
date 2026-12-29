@@ -65,6 +65,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 + (try tableRowCountLocked("today_on_this_day_mutes"))
             let experimentCaffeineFreeCount = try tableRowCountLocked("experiment_caffeine_free_days")
             let experimentCoffeeLinksCount = try tableRowCountLocked("experiment_coffee_evidence_links")
+            let deviceRepairBindingsCount = try tableRowCountLocked("device_repair_bindings")
+            let deviceLifecycleDatesCount = try tableRowCountLocked("device_lifecycle_dates")
 
             let importedSourcesCount = try tableRowCountLocked("space_sources")
             let importedEntriesCount = try tableRowCountLocked("space_entries")
@@ -204,6 +206,24 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "条",
                     exportIncluded: true,
                     ownershipNote: "仅导出本机咖啡与外来饮食 ID 的关联状态，不含外来正文"
+                ),
+                PrivacyDataCategoryCount(
+                    id: "own.device_repair_bindings",
+                    displayName: "设备维修关联元数据",
+                    ownership: .ownPersonal,
+                    itemCount: deviceRepairBindingsCount,
+                    unit: "条",
+                    exportIncluded: true,
+                    ownershipNote: "仅导出本机维修事项与外来设备 ID 的关联状态，不含外来标题与正文"
+                ),
+                PrivacyDataCategoryCount(
+                    id: "own.device_lifecycle_dates",
+                    displayName: "设备启用与停用日期",
+                    ownership: .ownPersonal,
+                    itemCount: deviceLifecycleDatesCount,
+                    unit: "条",
+                    exportIncluded: true,
+                    ownershipNote: "你为设备记录的本地启用与停用日期（纯日期）"
                 ),
 
                 // Imported external read-only source copies
@@ -359,6 +379,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     ) { stmt in
                         sqlite3_bind_int64(stmt, 1, nowMs)
                     }
+                    try detachAllBoundDeviceRepairBindingsLocked(nowMs: nowMs)
+                    try deleteAllDeviceLifecycleDatesLocked()
                     try runStatement("DELETE FROM space_search_index;", bind: { _ in })
                     try runStatement("DELETE FROM space_entries;", bind: { _ in })
                     try runStatement("DELETE FROM space_sources;", bind: { _ in })
@@ -464,6 +486,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
 
     private func deleteOwnPersonalTablesLocked(includeAllPhotoRecommendations: Bool) throws {
         // Strict FK leaf-to-root order so `PRAGMA foreign_keys = ON` always succeeds cleanly.
+        try runStatement("DELETE FROM device_repair_bindings;", bind: { _ in })
+        try runStatement("DELETE FROM device_lifecycle_dates;", bind: { _ in })
         try runStatement("DELETE FROM experiment_coffee_evidence_links;", bind: { _ in })
         try runStatement("DELETE FROM experiment_caffeine_free_days;", bind: { _ in })
         try runStatement("DELETE FROM today_dismissed_matters;", bind: { _ in })
@@ -589,6 +613,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 + (try tableRowCountLocked("today_on_this_day_mutes"))
             let experimentCaffeineFree = try tableRowCountLocked("experiment_caffeine_free_days")
             let experimentCoffeeLinks = try tableRowCountLocked("experiment_coffee_evidence_links")
+            let deviceRepairBindings = try tableRowCountLocked("device_repair_bindings")
+            let deviceLifecycleDates = try tableRowCountLocked("device_lifecycle_dates")
             let parseCache = try tableRowCountLocked("note_parse_requests")
                 + (try tableRowCountLocked("note_parse_candidates"))
             let shareFiles = countShareQueueArtifacts(shareQueue: shareQueue)
@@ -608,6 +634,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 PrivacyDeletionImpactItem(id: "own.today_preferences", displayName: "今日页布局与那年今日偏好", count: todayPreferences, unit: "项", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.experiment_caffeine_free", displayName: "明确无咖啡日记录", count: experimentCaffeineFree, unit: "天", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.experiment_coffee_links", displayName: "咖啡来源判重关联元数据", count: experimentCoffeeLinks, unit: "条", actionSummary: "清除"),
+                PrivacyDeletionImpactItem(id: "own.device_repair_bindings", displayName: "设备维修关联元数据", count: deviceRepairBindings, unit: "条", actionSummary: "清除"),
+                PrivacyDeletionImpactItem(id: "own.device_lifecycle_dates", displayName: "设备启用与停用日期", count: deviceLifecycleDates, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.note_parse", displayName: "单条解析缓存", count: parseCache, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.share_queue", displayName: "待处理分享任务与查重索引", count: shareFiles, unit: "份", actionSummary: "清除")
             ])
@@ -654,6 +682,22 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "条",
                     actionSummary: "断开关联（保留本机咖啡记录）"
                 ))
+                let boundDeviceRepairs = try queryCountLocked("SELECT COUNT(*) FROM device_repair_bindings WHERE state = 'bound';")
+                items.append(PrivacyDeletionImpactItem(
+                    id: "own.device_repair_bindings.detach",
+                    displayName: "已关联设备维修事项",
+                    count: boundDeviceRepairs,
+                    unit: "条",
+                    actionSummary: "断开关联并清除来源标题（保留本机事项）"
+                ))
+                let deviceLifecycleDates = try tableRowCountLocked("device_lifecycle_dates")
+                items.append(PrivacyDeletionImpactItem(
+                    id: "own.device_lifecycle_dates.revoke",
+                    displayName: "关联外部设备的启用与停用日期",
+                    count: deviceLifecycleDates,
+                    unit: "条",
+                    actionSummary: "随来源一并清除"
+                ))
             }
         }
 
@@ -662,7 +706,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         switch scope {
         case .importedSourcesAndCaches:
             try appendImportedAndCacheItems(includeSpendDetach: true, includeParseCache: true, photoCacheOnlyAuto: true)
-            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记、今日页布局与那年今日偏好，以及明确无咖啡日与咖啡判重元数据。"
+            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记、今日页布局与那年今日偏好、明确无咖啡日与咖啡判重元数据，以及已断开的设备维修关联元数据（关联外部设备的启用与停用日期将随来源一并清除）。"
         case .ownPersonalData:
             try appendOwnItems()
             preservedSummary = "将保留已导入的外来只读 Persona 空间副本与搜索索引。"
@@ -734,6 +778,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         let reviewMetadata = try exportEntryReviewMetadataLocked()
         let todayPreferences = try exportTodayPreferencesLocked()
         let experimentPreferences = try exportExperimentPreferencesLocked()
+        let deviceAssets = try exportDeviceAssetsLocked()
 
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -760,7 +805,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             photoReviewOverrides: photoOverrides,
             entryReviewMetadata: reviewMetadata,
             todayPreferences: todayPreferences,
-            experimentPreferences: experimentPreferences
+            experimentPreferences: experimentPreferences,
+            deviceAssets: deviceAssets
         )
     }
 
@@ -1379,6 +1425,54 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         return ExportedExperimentPreferences(
             caffeineFreeDays: caffeineFreeDays,
             coffeeEvidenceLinks: coffeeLinks
+        )
+    }
+
+    private func exportDeviceAssetsLocked() throws -> ExportedDeviceAssetsData {
+        // Strictly export metadata ONLY — NEVER export `derived_device_title` so zero external title leaks.
+        let repairBindings: [ExportedDeviceRepairBindingMetadata] = try queryExportRowsLocked(
+            sql: """
+                SELECT matter_id, source_id, source_entry_id, state, revision, created_at_ms, updated_at_ms
+                FROM device_repair_bindings
+                ORDER BY matter_id ASC;
+                """,
+            context: "设备维修关联元数据"
+        ) { stmt in
+            guard let matterId = columnText(stmt, 0),
+                  let state = columnText(stmt, 3) else { return nil }
+            return ExportedDeviceRepairBindingMetadata(
+                matterId: matterId,
+                sourceId: columnText(stmt, 1),
+                sourceEntryId: columnText(stmt, 2),
+                state: state,
+                revision: Int(sqlite3_column_int64(stmt, 4)),
+                createdAtMs: sqlite3_column_int64(stmt, 5),
+                updatedAtMs: sqlite3_column_int64(stmt, 6)
+            )
+        }
+
+        let lifecycleDates: [ExportedDeviceLifecycleDate] = try queryExportRowsLocked(
+            sql: """
+                SELECT source_id, source_entry_id, start_day, retired_day, updated_at_ms
+                FROM device_lifecycle_dates
+                ORDER BY source_id ASC, source_entry_id ASC;
+                """,
+            context: "设备启用与停用日期"
+        ) { stmt in
+            guard let sourceId = columnText(stmt, 0),
+                  let sourceEntryId = columnText(stmt, 1) else { return nil }
+            return ExportedDeviceLifecycleDate(
+                sourceId: sourceId,
+                sourceEntryId: sourceEntryId,
+                startDay: columnText(stmt, 2),
+                retiredDay: columnText(stmt, 3),
+                updatedAtMs: sqlite3_column_int64(stmt, 4)
+            )
+        }
+
+        return ExportedDeviceAssetsData(
+            repairBindings: repairBindings,
+            lifecycleDates: lifecycleDates
         )
     }
 

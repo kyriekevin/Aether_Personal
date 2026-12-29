@@ -1,0 +1,80 @@
+{
+  "package_version": 1,
+  "kind": "personal.readonly-space-package",
+  "source_instance": "spaces-mcp/0.8.0/tech-synth",
+  "space": {
+    "id": "tech",
+    "name": "数码科技"
+  },
+  "observed_at": "2026-12-26T04:34:00Z",
+  "scope": {
+    "complete": true,
+    "categories": [
+      {
+        "space_id": "tech",
+        "category_key": "device",
+        "category_name": "数码设备",
+        "kind": "business",
+        "fields": [
+          "model",
+          "purchased_on",
+          "serial"
+        ]
+      }
+    ]
+  },
+  "entry_count": 3,
+  "content_fingerprint": "6936997512cb46185de5fe6fae6660a7ebf2927f13929aa54c166f1da6f62f32",
+  "entries": [
+    {
+      "id": "dev-mbp-a",
+      "space_id": "tech",
+      "category_key": "device",
+      "title": "MacBook Pro 14",
+      "status": "在用",
+      "phase": "doing",
+      "values": {
+        "model": "MacBook Pro 14 M4",
+        "serial": "SN-WORK-A01",
+        "purchased_on": "2025-12-26"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "e639bc01b61aaa4a54cb87fe44ba3472634a76657dab0f0618fa29654e6ebc2c",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "dev-mbp-b",
+      "space_id": "tech",
+      "category_key": "device",
+      "title": "MacBook Pro 14",
+      "status": "在用",
+      "phase": "doing",
+      "values": {
+        "model": "MacBook Pro 14 M4",
+        "serial": "SN-HOME-B02",
+        "purchased_on": "2026-06-01"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "5ad2807ef58c4c95e3d64e376b704281a6e68299abaeb5b3adadac7f03d8cf61",
+      "observed_at": "2026-12-26T04:34:00Z"
+    },
+    {
+      "id": "dev-cam-c",
+      "space_id": "tech",
+      "category_key": "device",
+      "title": "Sony A7C II",
+      "status": "在用",
+      "phase": "doing",
+      "values": {
+        "model": "ILCE-7CM2",
+        "serial": "SN-CAM-C03"
+      },
+      "created": "2026-12-26T04:34:00Z",
+      "updated": "2026-12-26T04:34:00Z",
+      "fingerprint": "f23b18e55899bc47c25b19d8e7853f97113e2ef044130c378029002e7e251aa8",
+      "observed_at": "2026-12-26T04:34:00Z"
+    }
+  ]
+}
