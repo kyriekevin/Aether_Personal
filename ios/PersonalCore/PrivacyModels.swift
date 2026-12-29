@@ -1096,6 +1096,134 @@ public struct ExportedPersonalPreference: Codable, Sendable, Equatable {
     }
 }
 
+public struct ExportedResearchBriefCitation: Codable, Sendable, Equatable {
+    public let id: String
+    public let citationIndex: Int
+    public let savedLinkId: String
+    public let sourceVersion: Int
+    public let sourceTitle: String
+    public let quotedSpan: String
+    public let utf16Location: Int
+    public let utf16Length: Int
+
+    public init(
+        id: String,
+        citationIndex: Int,
+        savedLinkId: String,
+        sourceVersion: Int,
+        sourceTitle: String,
+        quotedSpan: String,
+        utf16Location: Int,
+        utf16Length: Int
+    ) {
+        self.id = id
+        self.citationIndex = citationIndex
+        self.savedLinkId = savedLinkId
+        self.sourceVersion = sourceVersion
+        self.sourceTitle = sourceTitle
+        self.quotedSpan = quotedSpan
+        self.utf16Location = utf16Location
+        self.utf16Length = utf16Length
+    }
+}
+
+public struct ExportedResearchBriefParagraph: Codable, Sendable, Equatable {
+    public let id: String
+    public let paragraphIndex: Int
+    public let paragraphKey: String
+    public let bodyText: String
+    public let citations: [ExportedResearchBriefCitation]
+
+    public init(
+        id: String,
+        paragraphIndex: Int,
+        paragraphKey: String,
+        bodyText: String,
+        citations: [ExportedResearchBriefCitation]
+    ) {
+        self.id = id
+        self.paragraphIndex = paragraphIndex
+        self.paragraphKey = paragraphKey
+        self.bodyText = bodyText
+        self.citations = citations
+    }
+}
+
+public struct ExportedResearchBriefVersionSource: Codable, Sendable, Equatable {
+    public let id: String
+    public let savedLinkId: String
+    public let sourceTitle: String
+    public let excerptVersion: Int
+    public let contentFingerprint: String
+
+    public init(
+        id: String,
+        savedLinkId: String,
+        sourceTitle: String,
+        excerptVersion: Int,
+        contentFingerprint: String
+    ) {
+        self.id = id
+        self.savedLinkId = savedLinkId
+        self.sourceTitle = sourceTitle
+        self.excerptVersion = excerptVersion
+        self.contentFingerprint = contentFingerprint
+    }
+}
+
+public struct ExportedResearchBriefVersion: Codable, Sendable, Equatable {
+    public let id: String
+    public let versionNumber: Int
+    public let requestId: String
+    public let channelVersion: String
+    public let createdAtMs: Int64
+    public let sources: [ExportedResearchBriefVersionSource]
+    public let paragraphs: [ExportedResearchBriefParagraph]
+
+    public init(
+        id: String,
+        versionNumber: Int,
+        requestId: String,
+        channelVersion: String,
+        createdAtMs: Int64,
+        sources: [ExportedResearchBriefVersionSource],
+        paragraphs: [ExportedResearchBriefParagraph]
+    ) {
+        self.id = id
+        self.versionNumber = versionNumber
+        self.requestId = requestId
+        self.channelVersion = channelVersion
+        self.createdAtMs = createdAtMs
+        self.sources = sources
+        self.paragraphs = paragraphs
+    }
+}
+
+public struct ExportedResearchBrief: Codable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let currentVersionNumber: Int
+    public let createdAtMs: Int64
+    public let updatedAtMs: Int64
+    public let versions: [ExportedResearchBriefVersion]
+
+    public init(
+        id: String,
+        title: String,
+        currentVersionNumber: Int,
+        createdAtMs: Int64,
+        updatedAtMs: Int64,
+        versions: [ExportedResearchBriefVersion]
+    ) {
+        self.id = id
+        self.title = title
+        self.currentVersionNumber = currentVersionNumber
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+        self.versions = versions
+    }
+}
+
 public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
 
@@ -1120,6 +1248,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
     public let deviceAssets: ExportedDeviceAssetsData
     public let spendAskMetadata: [ExportedSpendAskMetadata]
     public let personalPreferences: [ExportedPersonalPreference]
+    public let researchBriefs: [ExportedResearchBrief]
 
     public init(
         schemaVersion: Int = PersonalArchiveExport.currentSchemaVersion,
@@ -1146,7 +1275,8 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         experimentPreferences: ExportedExperimentPreferences = ExportedExperimentPreferences(),
         deviceAssets: ExportedDeviceAssetsData = ExportedDeviceAssetsData(),
         spendAskMetadata: [ExportedSpendAskMetadata] = [],
-        personalPreferences: [ExportedPersonalPreference] = []
+        personalPreferences: [ExportedPersonalPreference] = [],
+        researchBriefs: [ExportedResearchBrief] = []
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
@@ -1169,6 +1299,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
         self.deviceAssets = deviceAssets
         self.spendAskMetadata = spendAskMetadata
         self.personalPreferences = personalPreferences
+        self.researchBriefs = researchBriefs
     }
 
     public var totalOwnRecordCount: Int {
@@ -1188,6 +1319,7 @@ public struct PersonalArchiveExport: Codable, Sendable, Equatable {
             + deviceAssets.recordCount
             + spendAskMetadata.count
             + personalPreferences.count
+            + researchBriefs.count
     }
 }
 

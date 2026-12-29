@@ -169,6 +169,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         try createDeviceAssetsTablesIfNeeded()
         try createSpendAskTablesIfNeeded()
         try createPreferenceMemoryTablesIfNeeded()
+        try createResearchBriefTablesIfNeeded()
         try createPrivacyMetaTablesIfNeeded()
     }
 
@@ -222,6 +223,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 received_at_ms INTEGER NOT NULL,
                 imported_at_ms INTEGER NOT NULL,
                 seq INTEGER NOT NULL,
+                excerpt_version INTEGER NOT NULL DEFAULT 1,
                 CHECK (length(trim(url)) > 0)
             );
             CREATE TABLE IF NOT EXISTS saved_link_excerpts (
@@ -243,6 +245,9 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
             CREATE INDEX IF NOT EXISTS idx_saved_links_url ON saved_links(url);
             CREATE INDEX IF NOT EXISTS idx_saved_links_seq ON saved_links(seq DESC);
             """)
+        if try !tableColumnNames("saved_links").contains("excerpt_version") {
+            try exec("ALTER TABLE saved_links ADD COLUMN excerpt_version INTEGER NOT NULL DEFAULT 1;")
+        }
     }
 
     /// Local result tables are additive: databases created by PA-01/PA-03/PA-04 gain empty tables on
@@ -1044,6 +1049,12 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                             receivedAtMs: handoff.createdAtMs,
                             seq: nextExcerptSeq
                         )
+                        try runStatement(
+                            "UPDATE saved_links SET excerpt_version = excerpt_version + 1 WHERE id = ?;"
+                        ) { stmt in
+                            sqlite3_bind_text(stmt, 1, existing.id.uuidString, -1, sqliteTransient)
+                        }
+                        try bumpBriefSourceEpochLocked()
                     }
                     try insertSavedLinkRequestLocked(
                         requestId: handoff.requestId,
@@ -1152,7 +1163,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
     ) throws -> [SavedLink] {
         guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
         let sql = """
-            SELECT id, url, source, received_at_ms, imported_at_ms, seq
+            SELECT id, url, source, received_at_ms, imported_at_ms, seq, excerpt_version
             FROM saved_links
             \(whereClause ?? "ORDER BY seq DESC")
             ;
@@ -1164,7 +1175,7 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
         defer { sqlite3_finalize(stmt) }
         bind?(stmt)
 
-        var partials: [(id: UUID, url: String, source: String, receivedAt: Date)] = []
+        var partials: [(id: UUID, url: String, source: String, receivedAt: Date, excerptVersion: Int)] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let idText = columnText(stmt, 0),
                   let id = UUID(uuidString: idText),
@@ -1173,7 +1184,8 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 throw TimelineStoreError.storageUnavailable("Corrupt saved link row in local archive")
             }
             let receivedAt = Self.fromEpochMs(sqlite3_column_int64(stmt, 3))
-            partials.append((id, url, source, receivedAt))
+            let excerptVersion = max(1, Int(sqlite3_column_int64(stmt, 6)))
+            partials.append((id, url, source, receivedAt, excerptVersion))
         }
         return try partials.map { partial in
             let excerpts = try savedLinkExcerptsLocked(linkId: partial.id.uuidString)
@@ -1182,7 +1194,8 @@ public final class SQLiteTimelineStore: TimelineStore, @unchecked Sendable {
                 url: partial.url,
                 source: partial.source,
                 receivedAt: partial.receivedAt,
-                excerpts: excerpts
+                excerpts: excerpts,
+                excerptVersion: partial.excerptVersion
             )
         }
     }
@@ -2602,6 +2615,7 @@ extension SQLiteTimelineStore: SavedLinksStore {
                 sqlite3_bind_int64(stmt, 1, nowMs)
                 sqlite3_bind_text(stmt, 2, id.uuidString, -1, sqliteTransient)
             }
+            try revokeResearchBriefReferencesLocked(forSavedLinkId: id)
             try runStatement("DELETE FROM saved_link_excerpts WHERE link_id = ?;") { stmt in
                 sqlite3_bind_text(stmt, 1, id.uuidString, -1, sqliteTransient)
             }

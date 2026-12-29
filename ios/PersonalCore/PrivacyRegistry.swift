@@ -267,6 +267,51 @@ public enum PrivacyDataRegistry {
             deletionScopes: [.ownPersonalData, .allLocalData],
             ownershipNote: "在用偏好的确认与修改记录；忘记偏好时随主记录一并清除"
         ),
+        PrivacyRegisteredModule(
+            id: "research_briefs",
+            storageKind: .sqliteTable,
+            displayName: "专题研究简报",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "由你选中的收藏摘录生成的专题研究简报主记录"
+        ),
+        PrivacyRegisteredModule(
+            id: "research_brief_versions",
+            storageKind: .sqliteTable,
+            displayName: "专题简报版本历史",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "专题简报历次生成的版本快照，用于前后版本对比"
+        ),
+        PrivacyRegisteredModule(
+            id: "research_brief_version_sources",
+            storageKind: .sqliteTable,
+            displayName: "专题简报来源版本记录",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "简报各版本绑定的收藏版本与指纹；关联收藏删除后已撤权条目不导出"
+        ),
+        PrivacyRegisteredModule(
+            id: "research_brief_paragraphs",
+            storageKind: .sqliteTable,
+            displayName: "专题简报段落",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "带引用的简报段落；关联收藏删除后立即隐去且不导出已隐去段落"
+        ),
+        PrivacyRegisteredModule(
+            id: "research_brief_citations",
+            storageKind: .sqliteTable,
+            displayName: "专题简报原文引用",
+            ownership: .ownPersonal,
+            exportInclusion: .included,
+            deletionScopes: [.ownPersonalData, .allLocalData],
+            ownershipNote: "指向选中收藏摘录精确区间的引用；已撤权引用已清除且不导出"
+        ),
 
         // MARK: Imported external read-only source copies
         PrivacyRegisteredModule(

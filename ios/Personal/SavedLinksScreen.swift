@@ -5,19 +5,26 @@ import PersonalCore
 struct SavedLinksScreen: View {
     @Bindable var viewModel: SavedLinksViewModel
     let placesViewModel: PlacesViewModel?
+    let briefsViewModel: ResearchBriefsViewModel?
 
     init(
         viewModel: SavedLinksViewModel,
-        placesViewModel: PlacesViewModel? = nil
+        placesViewModel: PlacesViewModel? = nil,
+        briefsViewModel: ResearchBriefsViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.placesViewModel = placesViewModel
+        self.briefsViewModel = briefsViewModel
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 searchCard
+
+                if let briefsViewModel {
+                    briefsNavigationCard(briefsViewModel)
+                }
 
                 if let placesViewModel {
                     placesNavigationCard(placesViewModel)
@@ -48,7 +55,39 @@ struct SavedLinksScreen: View {
         .onAppear {
             _ = viewModel.loadLinks()
             _ = placesViewModel?.loadPlaces()
+            _ = briefsViewModel?.reload()
         }
+    }
+
+    private func briefsNavigationCard(_ briefsViewModel: ResearchBriefsViewModel) -> some View {
+        NavigationLink {
+            ResearchBriefsScreen(
+                viewModel: briefsViewModel,
+                savedLinksViewModel: viewModel,
+                placesViewModel: placesViewModel
+            )
+        } label: {
+            AdaptiveRow(horizontalSpacing: 12, verticalSpacing: 6) {
+                Label("专题简报", systemImage: "text.book.closed")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+            } trailing: {
+                HStack(spacing: 6) {
+                    Text("共 \(briefsViewModel.briefs.count) 份简报")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.indigo)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .placeSectionCard(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("savedLinks.openBriefs")
+        .accessibilityLabel("专题简报")
+        .accessibilityValue("共 \(briefsViewModel.briefs.count) 份简报")
     }
 
     private func placesNavigationCard(_ placesViewModel: PlacesViewModel) -> some View {
@@ -244,21 +283,27 @@ struct SavedLinkDetailScreen: View {
     @Bindable var viewModel: SavedLinksViewModel
     let linkId: UUID
     let placesViewModel: PlacesViewModel?
+    let highlightedQuote: String?
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @State private var placeNameDraft: String = ""
     @State private var placeCityDraft: String = ""
     @State private var placeFeedbackNotice: String?
     @State private var showingDeleteConfirmation = false
+    @State private var isEditingExcerpt = false
+    @State private var excerptDraft: String = ""
+    @State private var excerptFeedbackNotice: String?
 
     init(
         viewModel: SavedLinksViewModel,
         linkId: UUID,
-        placesViewModel: PlacesViewModel? = nil
+        placesViewModel: PlacesViewModel? = nil,
+        highlightedQuote: String? = nil
     ) {
         self.viewModel = viewModel
         self.linkId = linkId
         self.placesViewModel = placesViewModel
+        self.highlightedQuote = highlightedQuote
     }
 
     private var link: SavedLink? {
@@ -309,7 +354,50 @@ struct SavedLinkDetailScreen: View {
             .accessibilityIdentifier("savedLink.confirmDeleteButton")
             Button("取消", role: .cancel) {}
         } message: {
-            Text("删除收藏后，已关联的地点与到访记录仍会保留，用户摘录不会丢失")
+            Text("删除收藏后，已关联的地点与到访记录仍会保留，关联专题简报中引用此收藏的段落会立即隐去")
+        }
+        .sheet(isPresented: $isEditingExcerpt) {
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("编辑摘录后将升级摘录版本，引用此摘录的专题简报会提示重新生成。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    TextEditor(text: $excerptDraft)
+                        .font(.body)
+                        .frame(minHeight: 160)
+                        .padding(8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
+                        .accessibilityIdentifier("savedLink.excerptEditor.textEditor")
+
+                    Spacer()
+                }
+                .padding(16)
+                .background(Color(.systemGroupedBackground).ignoresSafeArea())
+                .navigationTitle("编辑摘录")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") {
+                            isEditingExcerpt = false
+                        }
+                        .accessibilityIdentifier("savedLink.excerptEditor.cancelButton")
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            if let updated = viewModel.updateExcerpt(linkId: linkId, newText: excerptDraft) {
+                                excerptFeedbackNotice = "已保存第 \(updated.excerptVersion) 版摘录"
+                                isEditingExcerpt = false
+                            }
+                        }
+                        .accessibilityIdentifier("savedLink.excerptEditor.saveButton")
+                    }
+                }
+            }
         }
     }
 
@@ -472,27 +560,99 @@ struct SavedLinkDetailScreen: View {
     private func excerptCard(_ link: SavedLink) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
-                Text("摘录")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-            } trailing: {
-                if link.excerpts.count > 1 {
-                    Text("共 \(link.excerpts.count) 条摘录")
-                        .font(.caption.monospacedDigit())
+                HStack(spacing: 8) {
+                    Text("摘录")
+                        .font(.headline)
                         .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("savedLink.excerptCount")
+                    if link.hasExcerpt {
+                        Text("第 \(link.excerptVersion) 版")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.indigo)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(Color.indigo.opacity(0.12))
+                            )
+                            .accessibilityIdentifier("savedLink.excerptVersion")
+                    }
                 }
+            } trailing: {
+                Button {
+                    excerptDraft = link.combinedExcerptText
+                    isEditingExcerpt = true
+                } label: {
+                    Label("编辑摘录", systemImage: "pencil")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityIdentifier("savedLink.editExcerptButton")
             }
 
-            Text(link.excerpts.isEmpty ? SharedLinkPresentation.missingExcerptText : link.excerpts.map(\.text).joined(separator: "\n\n"))
+            if let highlightedQuote, !highlightedQuote.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("专题简报引用片段", systemImage: "quote.opening")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.indigo)
+                    Text("「\(highlightedQuote)」")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.indigo.opacity(0.12))
+                )
+                .accessibilityIdentifier("savedLink.highlightedCitation")
+            }
+
+            if let excerptFeedbackNotice {
+                Label(excerptFeedbackNotice, systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.indigo)
+                    .accessibilityIdentifier("savedLink.excerptFeedback")
+            }
+
+            if link.excerpts.count > 1 {
+                Text("共 \(link.excerpts.count) 条摘录")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("savedLink.excerptCount")
+            }
+
+            highlightedExcerptText(for: link)
                 .font(.body)
-                .foregroundStyle(link.hasExcerpt ? Color.primary : Color.secondary)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("savedLink.excerpt")
         }
         .placeSectionCard()
+    }
+
+    private func highlightedExcerptText(for link: SavedLink) -> Text {
+        guard link.hasExcerpt else {
+            return Text(SharedLinkPresentation.missingExcerptText).foregroundColor(.secondary)
+        }
+        let fullText = link.combinedExcerptText
+        guard let quote = highlightedQuote,
+              !quote.isEmpty,
+              let range = fullText.range(of: quote) else {
+            return Text(fullText).foregroundColor(.primary)
+        }
+        var attributed = AttributedString(fullText)
+        if let attrRange = Range(range, in: attributed) {
+            attributed[attrRange].backgroundColor = Color.indigo.opacity(0.22)
+            attributed[attrRange].foregroundColor = .primary
+        }
+        return Text(attributed)
     }
 
     private func originalLinkCard(_ link: SavedLink) -> some View {
