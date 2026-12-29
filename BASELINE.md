@@ -53,3 +53,16 @@
 ## Forge 来源
 
 [指定仓库](https://github.com/kyriekevin/Aether_Forge) 的本地副本 `~/dev/Aether_Forge` 观察提交 `26bc39710764d5aca80e8f163db6d804d2837b86`。本地 `skills/mattpocock/to-spec`、`to-tickets` 与加载模板逐字一致。实现按同目录 `implement-spec`、`tdd`、`code-review` 的原文，不能仅依赖工具菜单。无本项目远端 tracker；本次输出为本地待评审工单，不在 Forge、Atlas 或 Persona 发布。
+
+## 2026-12-29 只读结构增量更新
+
+> 说明：保留上方 2026-12-26 原基线记录不变，以下仅记录 2026-12-29 获准同步的只读结构定义变更，不引入任何真实个人条目内容。
+
+* **本机 `spaces` 扩展版本与能力发现**：本机 `spaces` 扩展已由原 `0.8.0` 升至 `0.13.0`（28 个工具；读桥与宿主已完成自动发现与兼容改造，按运行能力谈判，并已自动兼容后续只读小版本更新，如终验实测本机 `0.15.1` / 32 个工具）。
+* **「娱乐」空间影视分类拆分**：原单分类 `media` 已拆分为三个独立影视分类，三者生命周期均为 `想看(todo) / 在看(doing) / 看完(done) / 弃看(dropped)`；`game` 与 `channel_event` 仍保持独立分类：
+  * `movie`（电影）：不含 `progress` 与 `season_range`；
+  * `series`（剧集与番剧）：含 `season_range` 与 `progress`；
+  * `variety`（综艺与纪录片）：含 `season_range` 与 `progress`。
+* **跨空间统一评分体系结构**：
+  * `device`、`subscription`、`flight`、`hotel`、`game` 新增双轨字段：`rating`（10 分制纯效果分）与 `value_rating`（五档性价比枚举：`超值真香` / `物有所值` / `中规中矩` / `偏贵略亏` / `血亏踩坑`）；
+  * `movie`、`series`、`variety`、`destination` 含纯 10 分制 `rating`。
