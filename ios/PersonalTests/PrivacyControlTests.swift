@@ -572,6 +572,8 @@ final class PrivacyControlTests: XCTestCase {
             "device_repair_bindings",
             "device_lifecycle_dates",
             "spend_ask_records",
+            "personal_preferences",
+            "preference_revisions",
             "space_sources",
             "space_entries",
             "space_search_index",
@@ -579,6 +581,9 @@ final class PrivacyControlTests: XCTestCase {
             "note_parse_candidates",
             "photo_recommendations",
             "spend_ask_source_refs",
+            "preference_scope_index",
+            "preference_context_cache",
+            "preference_suppressions",
             "privacy_meta",
             "screenshots_attachments",
             "share_handoff_queue"
@@ -1275,5 +1280,69 @@ final class PrivacyControlTests: XCTestCase {
         let exported = try migrated.buildPersonalArchiveExport()
         XCTAssertEqual(exported.entries.count, 1)
         XCTAssertEqual(exported.entries.first?.rawText, "旧档案里的一条离线笔记")
+    }
+
+    // MARK: - PA-20 Personal Preference Privacy Completeness Gate
+
+    @MainActor
+    func testPA20_PreferenceMemoryPrivacyInventoryExportExcludesForgottenAndSelectiveWipe() async throws {
+        let store = try makeStore(fileName: "pa20-privacy-gate.sqlite")
+        let shareQueue = makeShareQueue(name: "pa20-privacy-queue")
+        let extURL = tempDir.appendingPathComponent("pa20-privacy-ext.json")
+        _ = try seedComprehensiveOwnAndExternalData(store: store, shareQueue: shareQueue, externalFixtureURL: extURL)
+
+        let vm = PreferenceMemoryViewModel(
+            store: store,
+            channel: UnavailablePreferenceSuggestionChannel(),
+            clock: makeClock()
+        )
+        let note = try store.saveCapture(rawText: "这次坐飞机喜欢窗边，平时不吃香菜", requestId: "pa20-priv-note")
+        let candidates = vm.scanNoteForCandidates(entryId: note.entry.id)
+        XCTAssertEqual(candidates.count, 2)
+
+        let windowPref = try XCTUnwrap(candidates.first(where: { $0.valueText.contains("窗边") }))
+        let herbPref = try XCTUnwrap(candidates.first(where: { $0.valueText.contains("香菜") }))
+
+        let approvedWindow = try XCTUnwrap(vm.approvePreference(id: windowPref.id, scope: .travel, valueText: "喜欢窗边", expiresOnDay: nil))
+        let approvedHerb = try XCTUnwrap(vm.approvePreference(id: herbPref.id, scope: .dining, valueText: "不吃香菜", expiresOnDay: nil))
+        let pendingCandidate = try XCTUnwrap(vm.proposeManualCandidate(valueText: "喜欢安静角落", scope: .general, requestId: "pa20-priv-pending"))
+        XCTAssertEqual(pendingCandidate.status, .pending)
+        _ = await vm.runScopedSuggestion(scope: .travel)
+
+        // Forget "不吃香菜" -> MUST NOT appear anywhere in PersonalArchiveExport JSON!
+        XCTAssertNotNil(vm.forgetPreference(id: approvedHerb.id))
+
+        let inv = try store.fetchPrivacyInventory(shareQueue: shareQueue)
+        XCTAssertFalse(inv.hasUnregisteredTables)
+        XCTAssertEqual(inv.categories.first(where: { $0.id == "own.personal_preferences" })?.itemCount, 2)
+
+        let payload = try store.encodePersonalArchiveExportJSON()
+        XCTAssertEqual(payload.archive.personalPreferences.count, 1)
+        XCTAssertEqual(payload.archive.personalPreferences.first?.valueText, approvedWindow.valueText)
+        let exportText = try XCTUnwrap(String(data: payload.data, encoding: .utf8))
+        XCTAssertTrue(exportText.contains("喜欢窗边"))
+        XCTAssertFalse(exportText.contains(approvedHerb.id.uuidString))
+        XCTAssertFalse(exportText.contains(pendingCandidate.id.uuidString))
+        XCTAssertFalse(exportText.contains("喜欢安静角落"))
+        XCTAssertFalse(payload.archive.personalPreferences.contains(where: { $0.valueText == "不吃香菜" }))
+        XCTAssertFalse(payload.archive.personalPreferences.contains(where: { $0.id == pendingCandidate.id.uuidString }))
+
+        // Wipe `.importedSourcesAndCaches` -> clears preference_context_cache while preserving preferences & suppressions!
+        _ = await vm.runScopedSuggestion(scope: .travel)
+        XCTAssertFalse(try store.fetchSuggestionRuns(limit: 10).isEmpty)
+        _ = try store.confirmDeletion(scope: .importedSourcesAndCaches, shareQueue: shareQueue)
+        XCTAssertTrue(try store.fetchSuggestionRuns(limit: 10).isEmpty)
+        XCTAssertEqual(try store.fetchAllPreferences().count, 2)
+        XCTAssertEqual(try store.fetchActivePreferences(scope: .travel, on: EventCalendarDay(year: 2026, month: 12, day: 26)).count, 1)
+        XCTAssertGreaterThanOrEqual(try store.fetchSuppressionCount(), 1)
+
+        // Wipe `.ownPersonalData` -> removes ALL preferences, revisions, scope index, cache & suppressions cleanly (FK-safe)
+        _ = try store.confirmDeletion(scope: .ownPersonalData, shareQueue: shareQueue)
+        vm.resetAfterPrivacyWipe()
+        XCTAssertTrue(try store.fetchAllPreferences().isEmpty)
+        XCTAssertTrue(try store.fetchActivePreferences(scope: .travel, on: EventCalendarDay(year: 2026, month: 12, day: 26)).isEmpty)
+        XCTAssertTrue(try store.fetchSuggestionRuns(limit: 10).isEmpty)
+        XCTAssertEqual(try store.fetchSuppressionCount(), 0)
+        XCTAssertTrue(vm.preferences.isEmpty)
     }
 }

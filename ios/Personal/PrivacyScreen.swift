@@ -26,6 +26,11 @@ struct PersonalArchiveDocument: FileDocument {
 
 struct PrivacyScreen: View {
     @Bindable var viewModel: PrivacyViewModel
+    let preferenceMemoryViewModel: PreferenceMemoryViewModel?
+    let timelineViewModel: TimelineViewModel?
+    let noteParseViewModel: NoteParseViewModel?
+    let matterViewModel: MatterViewModel?
+    let stageReviewViewModel: StageReviewViewModel?
     #if DEBUG
     let debugExportDirectory: URL?
     #endif
@@ -38,14 +43,36 @@ struct PrivacyScreen: View {
     #if DEBUG
     init(
         viewModel: PrivacyViewModel,
+        preferenceMemoryViewModel: PreferenceMemoryViewModel? = nil,
+        timelineViewModel: TimelineViewModel? = nil,
+        noteParseViewModel: NoteParseViewModel? = nil,
+        matterViewModel: MatterViewModel? = nil,
+        stageReviewViewModel: StageReviewViewModel? = nil,
         debugExportDirectory: URL? = nil
     ) {
         self.viewModel = viewModel
+        self.preferenceMemoryViewModel = preferenceMemoryViewModel
+        self.timelineViewModel = timelineViewModel
+        self.noteParseViewModel = noteParseViewModel
+        self.matterViewModel = matterViewModel
+        self.stageReviewViewModel = stageReviewViewModel
         self.debugExportDirectory = debugExportDirectory
     }
     #else
-    init(viewModel: PrivacyViewModel) {
+    init(
+        viewModel: PrivacyViewModel,
+        preferenceMemoryViewModel: PreferenceMemoryViewModel? = nil,
+        timelineViewModel: TimelineViewModel? = nil,
+        noteParseViewModel: NoteParseViewModel? = nil,
+        matterViewModel: MatterViewModel? = nil,
+        stageReviewViewModel: StageReviewViewModel? = nil
+    ) {
         self.viewModel = viewModel
+        self.preferenceMemoryViewModel = preferenceMemoryViewModel
+        self.timelineViewModel = timelineViewModel
+        self.noteParseViewModel = noteParseViewModel
+        self.matterViewModel = matterViewModel
+        self.stageReviewViewModel = stageReviewViewModel
     }
     #endif
 
@@ -60,6 +87,10 @@ struct PrivacyScreen: View {
                     statusBanner(message: status)
                 }
 
+                if let preferenceMemoryViewModel {
+                    preferenceMemoryEntryCard(preferenceMemoryViewModel)
+                }
+
                 inventoryCard
                 exportCard
                 deletionCard
@@ -72,6 +103,7 @@ struct PrivacyScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             _ = viewModel.loadInventory()
+            _ = preferenceMemoryViewModel?.reload()
         }
         .fileExporter(
             isPresented: $isFileExporterPresented,
@@ -112,6 +144,51 @@ struct PrivacyScreen: View {
     }
 
     // MARK: - Cards
+
+    private func preferenceMemoryEntryCard(_ memoryVM: PreferenceMemoryViewModel) -> some View {
+        NavigationLink {
+            PreferenceMemoryScreen(
+                viewModel: memoryVM,
+                timelineViewModel: timelineViewModel,
+                noteParseViewModel: noteParseViewModel,
+                matterViewModel: matterViewModel,
+                stageReviewViewModel: stageReviewViewModel
+            )
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                AdaptiveRow(horizontalSpacing: 8, verticalSpacing: 4) {
+                    Label("个人偏好", systemImage: "person.text.rectangle")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                } trailing: {
+                    HStack(spacing: 4) {
+                        Text("生效 \(memoryVM.activeApprovedCount) · 待确认 \(memoryVM.pendingPreferences.count)")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.indigo)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                }
+
+                Text("检查来源、范围、有效期与修改记录，支持随时修改或忘记并在重新提问中对比脱敏请求。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("privacy.openPreferenceMemory")
+        .accessibilityLabel("个人偏好")
+    }
 
     private var inventoryCard: some View {
         VStack(alignment: .leading, spacing: 12) {

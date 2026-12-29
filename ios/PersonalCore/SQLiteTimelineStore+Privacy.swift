@@ -11,6 +11,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 int_value INTEGER NOT NULL
             );
             INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('privacy_wipe_epoch', 0);
+            INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('preference_memory_epoch', 0);
             """)
     }
 
@@ -68,6 +69,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             let deviceRepairBindingsCount = try tableRowCountLocked("device_repair_bindings")
             let deviceLifecycleDatesCount = try tableRowCountLocked("device_lifecycle_dates")
             let spendAskRecordsCount = try tableRowCountLocked("spend_ask_records")
+            let personalPreferencesCount = try tableRowCountLocked("personal_preferences")
 
             let importedSourcesCount = try tableRowCountLocked("space_sources")
             let importedEntriesCount = try tableRowCountLocked("space_entries")
@@ -76,6 +78,9 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             let parseRequestsCount = try tableRowCountLocked("note_parse_requests")
             let parseCandidatesCount = try tableRowCountLocked("note_parse_candidates")
             let spendAskSourceRefsCount = try tableRowCountLocked("spend_ask_source_refs")
+            let preferenceCacheCount = (try tableRowCountLocked("preference_scope_index"))
+                + (try tableRowCountLocked("preference_context_cache"))
+                + (try tableRowCountLocked("preference_suppressions"))
             let photoAutoCacheCount = try queryCountLocked(
                 "SELECT COUNT(*) FROM photo_recommendations WHERE source = 'automatic';"
             )
@@ -236,6 +241,15 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     exportIncluded: true,
                     ownershipNote: "仅导出问题、时间窗与状态元数据，严禁包含外部金额、商户标题与凭证"
                 ),
+                PrivacyDataCategoryCount(
+                    id: "own.personal_preferences",
+                    displayName: "个人偏好与修改记录",
+                    ownership: .ownPersonal,
+                    itemCount: personalPreferencesCount,
+                    unit: "条",
+                    exportIncluded: true,
+                    ownershipNote: "仅导出已确认的个人偏好与修改记录，已忘记的偏好已彻底移除"
+                ),
 
                 // Imported external read-only source copies
                 PrivacyDataCategoryCount(
@@ -293,6 +307,15 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "条",
                     exportIncluded: false,
                     ownershipNote: "用于来源撤权或清除时立即失效历史提问的本机依赖索引"
+                ),
+                PrivacyDataCategoryCount(
+                    id: "derived.preference_cache",
+                    displayName: "偏好索引与脱敏请求缓存",
+                    ownership: .derivedLocalCacheAndPending,
+                    itemCount: preferenceCacheCount,
+                    unit: "条",
+                    exportIncluded: false,
+                    ownershipNote: "用于范围筛选与脱敏请求对比的本机派生缓存及防复活指纹，不混入个人导出"
                 ),
                 PrivacyDataCategoryCount(
                     id: "derived.share_queue",
@@ -407,6 +430,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     try runStatement("DELETE FROM space_sources;", bind: { _ in })
                     try runStatement("DELETE FROM note_parse_candidates;", bind: { _ in })
                     try runStatement("DELETE FROM note_parse_requests;", bind: { _ in })
+                    try runStatement("DELETE FROM preference_context_cache;", bind: { _ in })
                     // NEVER delete user_replaced overrides here — those belong to ownPersonal data.
                     try runStatement("DELETE FROM photo_recommendations WHERE source = 'automatic';", bind: { _ in })
 
@@ -427,6 +451,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     """,
                     bind: { _ in }
                 )
+                try bumpPreferenceMemoryEpochLocked()
 
                 if faultInjector.consumeFailureIfArmed() {
                     throw TimelineStoreError.privacyWipeFailed("清除失败，原始数据未受影响，请重试")
@@ -507,6 +532,11 @@ extension SQLiteTimelineStore: PrivacyControlStore {
 
     private func deleteOwnPersonalTablesLocked(includeAllPhotoRecommendations: Bool) throws {
         // Strict FK leaf-to-root order so `PRAGMA foreign_keys = ON` always succeeds cleanly.
+        try runStatement("DELETE FROM preference_context_cache;", bind: { _ in })
+        try runStatement("DELETE FROM preference_scope_index;", bind: { _ in })
+        try runStatement("DELETE FROM preference_suppressions;", bind: { _ in })
+        try runStatement("DELETE FROM preference_revisions;", bind: { _ in })
+        try runStatement("DELETE FROM personal_preferences;", bind: { _ in })
         try runStatement("DELETE FROM spend_ask_source_refs;", bind: { _ in })
         try runStatement("DELETE FROM spend_ask_records;", bind: { _ in })
         try runStatement("DELETE FROM device_repair_bindings;", bind: { _ in })
@@ -640,6 +670,10 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             let deviceLifecycleDates = try tableRowCountLocked("device_lifecycle_dates")
             let spendAskRecords = try tableRowCountLocked("spend_ask_records")
             let spendAskSourceRefs = try tableRowCountLocked("spend_ask_source_refs")
+            let personalPreferences = try tableRowCountLocked("personal_preferences")
+            let preferenceDerivedCache = (try tableRowCountLocked("preference_scope_index"))
+                + (try tableRowCountLocked("preference_context_cache"))
+                + (try tableRowCountLocked("preference_suppressions"))
             let parseCache = try tableRowCountLocked("note_parse_requests")
                 + (try tableRowCountLocked("note_parse_candidates"))
             let shareFiles = countShareQueueArtifacts(shareQueue: shareQueue)
@@ -662,7 +696,9 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 PrivacyDeletionImpactItem(id: "own.device_repair_bindings", displayName: "设备维修关联元数据", count: deviceRepairBindings, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.device_lifecycle_dates", displayName: "设备启用与停用日期", count: deviceLifecycleDates, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.spend_ask_records", displayName: "消费提问历史记录", count: spendAskRecords, unit: "条", actionSummary: "清除"),
+                PrivacyDeletionImpactItem(id: "own.personal_preferences", displayName: "个人偏好与修改记录", count: personalPreferences, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.spend_ask_source_refs", displayName: "消费提问来源依赖索引", count: spendAskSourceRefs, unit: "条", actionSummary: "清除"),
+                PrivacyDeletionImpactItem(id: "derived.preference_cache", displayName: "偏好索引与脱敏请求缓存", count: preferenceDerivedCache, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.note_parse", displayName: "单条解析缓存", count: parseCache, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.share_queue", displayName: "待处理分享任务与查重索引", count: shareFiles, unit: "份", actionSummary: "清除")
             ])
@@ -743,6 +779,14 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "条",
                     actionSummary: "清除"
                 ))
+                let prefContextCache = try tableRowCountLocked("preference_context_cache")
+                items.append(PrivacyDeletionImpactItem(
+                    id: "derived.preference_context_cache",
+                    displayName: "偏好脱敏请求预览缓存",
+                    count: prefContextCache,
+                    unit: "条",
+                    actionSummary: "清除"
+                ))
             }
         }
 
@@ -751,7 +795,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         switch scope {
         case .importedSourcesAndCaches:
             try appendImportedAndCacheItems(includeSpendDetach: true, includeParseCache: true, photoCacheOnlyAuto: true)
-            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记、今日页布局与那年今日偏好、明确无咖啡日与咖啡判重元数据、已断开的设备维修关联元数据（关联外部设备的启用与停用日期将随来源一并清除），以及已失效的消费提问元数据（已清除金额与来源明细）。"
+            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、个人偏好与修改记录、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记、今日页布局与那年今日偏好、明确无咖啡日与咖啡判重元数据、已断开的设备维修关联元数据（关联外部设备的启用与停用日期将随来源一并清除），以及已失效的消费提问元数据（已清除金额与来源明细）。"
         case .ownPersonalData:
             try appendOwnItems()
             preservedSummary = "将保留已导入的外来只读 Persona 空间副本与搜索索引。"
@@ -825,6 +869,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         let experimentPreferences = try exportExperimentPreferencesLocked()
         let deviceAssets = try exportDeviceAssetsLocked()
         let spendAskMetadata = try exportSpendAskMetadataLocked()
+        let personalPreferences = try exportPersonalPreferencesLocked()
 
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -853,7 +898,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             todayPreferences: todayPreferences,
             experimentPreferences: experimentPreferences,
             deviceAssets: deviceAssets,
-            spendAskMetadata: spendAskMetadata
+            spendAskMetadata: spendAskMetadata,
+            personalPreferences: personalPreferences
         )
     }
 
@@ -1556,6 +1602,77 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 channelVersion: channelVersion,
                 createdAtMs: sqlite3_column_int64(stmt, 9),
                 updatedAtMs: sqlite3_column_int64(stmt, 10)
+            )
+        }
+    }
+
+    private func exportPersonalPreferencesLocked() throws -> [ExportedPersonalPreference] {
+        // Export ONLY currently approved preferences; forgotten preferences are deleted from disk
+        // and pending unconfirmed candidates are excluded from official personal archives.
+        let revisionPairs: [(String, ExportedPreferenceRevision)] = try queryExportRowsLocked(
+            sql: """
+                SELECT r.id, r.preference_id, r.revision_number, r.kind,
+                       r.previous_value, r.new_value, r.previous_scope, r.new_scope,
+                       r.previous_expires_on_day, r.new_expires_on_day, r.note, r.created_at_ms
+                FROM preference_revisions r
+                JOIN personal_preferences p ON p.id = r.preference_id
+                WHERE p.status = 'approved'
+                ORDER BY r.preference_id ASC, r.revision_number ASC;
+                """,
+            context: "偏好修改记录"
+        ) { stmt in
+            guard let id = columnText(stmt, 0),
+                  let prefId = columnText(stmt, 1),
+                  let kind = columnText(stmt, 3),
+                  let note = columnText(stmt, 10) else { return nil }
+            return (
+                prefId,
+                ExportedPreferenceRevision(
+                    id: id,
+                    revisionNumber: Int(sqlite3_column_int64(stmt, 2)),
+                    kind: kind,
+                    previousValue: columnText(stmt, 4),
+                    newValue: columnText(stmt, 5),
+                    previousScope: columnText(stmt, 6),
+                    newScope: columnText(stmt, 7),
+                    previousExpiresOnDay: columnText(stmt, 8),
+                    newExpiresOnDay: columnText(stmt, 9),
+                    note: note,
+                    createdAtMs: sqlite3_column_int64(stmt, 11)
+                )
+            )
+        }
+        var revisionsByPref: [String: [ExportedPreferenceRevision]] = [:]
+        for (prefId, rev) in revisionPairs {
+            revisionsByPref[prefId, default: []].append(rev)
+        }
+
+        return try queryExportRowsLocked(
+            sql: """
+                SELECT id, value_text, scope, source_origin, source_entry_id, source_quote,
+                       expires_on_day, revision, created_at_ms, updated_at_ms
+                FROM personal_preferences
+                WHERE status = 'approved'
+                ORDER BY seq ASC, id ASC;
+                """,
+            context: "个人偏好"
+        ) { stmt in
+            guard let id = columnText(stmt, 0),
+                  let valueText = columnText(stmt, 1),
+                  let scope = columnText(stmt, 2),
+                  let origin = columnText(stmt, 3) else { return nil }
+            return ExportedPersonalPreference(
+                id: id,
+                valueText: valueText,
+                scope: scope,
+                sourceOrigin: origin,
+                sourceEntryId: columnText(stmt, 4),
+                sourceQuote: columnText(stmt, 5),
+                expiresOnDay: columnText(stmt, 6),
+                revision: Int(sqlite3_column_int64(stmt, 7)),
+                createdAtMs: sqlite3_column_int64(stmt, 8),
+                updatedAtMs: sqlite3_column_int64(stmt, 9),
+                revisions: revisionsByPref[id] ?? []
             )
         }
     }
