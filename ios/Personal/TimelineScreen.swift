@@ -46,6 +46,8 @@ struct TimelineScreen: View {
     let preferenceMemoryViewModel: PreferenceMemoryViewModel?
     // Optional only so pre-PA-09 harnesses/tests can mount the timeline without the 今日 screen.
     let todayViewModel: TodayViewModel?
+    // Optional only so pre-PA-24 harnesses/tests can mount the timeline without paired exchange.
+    let pairedExchangeViewModel: PairedExchangeViewModel?
     #if DEBUG
     let screenshotFixtureProvider: DebugScreenshotFixtureProvider?
     let privacyDebugExportDirectory: URL?
@@ -78,6 +80,7 @@ struct TimelineScreen: View {
         privacyViewModel: PrivacyViewModel? = nil,
         preferenceMemoryViewModel: PreferenceMemoryViewModel? = nil,
         todayViewModel: TodayViewModel? = nil,
+        pairedExchangeViewModel: PairedExchangeViewModel? = nil,
         screenshotFixtureProvider: DebugScreenshotFixtureProvider? = nil,
         privacyDebugExportDirectory: URL? = nil
     ) {
@@ -100,6 +103,7 @@ struct TimelineScreen: View {
         self.privacyViewModel = privacyViewModel
         self.preferenceMemoryViewModel = preferenceMemoryViewModel
         self.todayViewModel = todayViewModel
+        self.pairedExchangeViewModel = pairedExchangeViewModel
         self.screenshotFixtureProvider = screenshotFixtureProvider
         self.privacyDebugExportDirectory = privacyDebugExportDirectory
     }
@@ -123,7 +127,8 @@ struct TimelineScreen: View {
         placesViewModel: PlacesViewModel? = nil,
         privacyViewModel: PrivacyViewModel? = nil,
         preferenceMemoryViewModel: PreferenceMemoryViewModel? = nil,
-        todayViewModel: TodayViewModel? = nil
+        todayViewModel: TodayViewModel? = nil,
+        pairedExchangeViewModel: PairedExchangeViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
@@ -144,6 +149,7 @@ struct TimelineScreen: View {
         self.privacyViewModel = privacyViewModel
         self.preferenceMemoryViewModel = preferenceMemoryViewModel
         self.todayViewModel = todayViewModel
+        self.pairedExchangeViewModel = pairedExchangeViewModel
     }
     #endif
 
@@ -283,7 +289,8 @@ struct TimelineScreen: View {
                                 devicesViewModel: devicesViewModel,
                                 timelineViewModel: viewModel,
                                 noteParseViewModel: noteParseViewModel,
-                                stageReviewViewModel: stageReviewViewModel
+                                stageReviewViewModel: stageReviewViewModel,
+                                pairedExchangeViewModel: pairedExchangeViewModel
                             )
                         } label: {
                             Label("空间", systemImage: "square.stack.3d.up")

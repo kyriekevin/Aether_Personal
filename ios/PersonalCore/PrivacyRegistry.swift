@@ -312,6 +312,15 @@ public enum PrivacyDataRegistry {
             deletionScopes: [.ownPersonalData, .allLocalData],
             ownershipNote: "指向选中收藏摘录精确区间的引用；已撤权引用已清除且不导出"
         ),
+        PrivacyRegisteredModule(
+            id: "paired_exchange_devices",
+            storageKind: .sqliteTable,
+            displayName: "已配对设备连接元数据",
+            ownership: .ownPersonal,
+            exportInclusion: .metadataOnly,
+            deletionScopes: [.importedSourcesAndCaches, .ownPersonalData, .allLocalData],
+            ownershipNote: "仅保存你授权配对的 Mac 名称、状态与断开时间；个人导出严禁包含配对密钥、核对码或外来条目内容"
+        ),
 
         // MARK: Imported external read-only source copies
         PrivacyRegisteredModule(
@@ -407,13 +416,22 @@ public enum PrivacyDataRegistry {
             ownershipNote: "仅存单向哈希指纹以阻止旧随手记重新复活已忘记偏好，不含明文偏好内容，不混入个人导出"
         ),
         PrivacyRegisteredModule(
+            id: "paired_exchange_transfers",
+            storageKind: .sqliteTable,
+            displayName: "配对刷新批次与版本记录",
+            ownership: .derivedLocalCacheAndPending,
+            exportInclusion: .excluded,
+            deletionScopes: [.importedSourcesAndCaches, .ownPersonalData, .allLocalData],
+            ownershipNote: "仅用于防重复写入与阻止旧版覆盖新版的本机传输批次记录，不混入个人导出"
+        ),
+        PrivacyRegisteredModule(
             id: "privacy_meta",
             storageKind: .sqliteTable,
             displayName: "本机清除代次控制表",
             ownership: .derivedLocalCacheAndPending,
             exportInclusion: .excluded,
             deletionScopes: [],
-            ownershipNote: "仅记录本机清除代次、来源版本代次与简报生成停用开关（brief_generation_enabled）以阻止旧异步响应回写，不含个人内容"
+            ownershipNote: "仅记录本机清除代次、来源版本代次、简报生成开关与配对刷新开关（paired_exchange_enabled），不含个人内容"
         ),
 
         // MARK: File-backed local storage

@@ -33,6 +33,7 @@ struct PersonalApp: App {
     @State private var privacyViewModel: PrivacyViewModel
     @State private var preferenceMemoryViewModel: PreferenceMemoryViewModel
     @State private var todayViewModel: TodayViewModel
+    @State private var pairedExchangeViewModel: PairedExchangeViewModel
     #if DEBUG
     private let screenshotFixtureProvider: DebugScreenshotFixtureProvider?
     private let privacyDebugExportDirectory: URL?
@@ -240,7 +241,33 @@ struct PersonalApp: App {
         )
         todayVM.reload()
 
+        #if DEBUG
+        let exchangeRecipientId = Self.stringValue(after: "--personal-exchange-recipient-id", in: args)
+            ?? "iphone-personal-local"
+        let pairedExchangeVM = PairedExchangeViewModel(
+            storeFactory: makeStore,
+            clock: clock,
+            localRecipientDeviceId: exchangeRecipientId
+        )
+        #else
+        let pairedExchangeVM = PairedExchangeViewModel(
+            storeFactory: makeStore,
+            clock: clock
+        )
+        #endif
+        pairedExchangeVM.reload()
+
         spacesVM.onDidMutateSources = {
+            _ = spendVM.reload()
+            spendAskVM.handleSourcesMutated()
+            _ = experimentVM.reload()
+            _ = devicesVM.reload()
+            _ = todayVM.reload()
+            _ = pairedExchangeVM.reload()
+        }
+
+        pairedExchangeVM.onDidMutateSources = {
+            _ = spacesVM.loadSources()
             _ = spendVM.reload()
             spendAskVM.handleSourcesMutated()
             _ = experimentVM.reload()
@@ -264,6 +291,7 @@ struct PersonalApp: App {
                     devicesVM.resetAfterPrivacyWipe()
                     preferenceMemoryVM.resetAfterPrivacyWipe()
                     researchBriefsVM.cancelInFlightGeneration()
+                    pairedExchangeVM.resetAfterPrivacyWipe()
                     _ = todayVM.reload()
                 case .ownPersonalData:
                     noteParseVM.clearAllInMemoryState()
@@ -284,6 +312,7 @@ struct PersonalApp: App {
                     _ = screenshotVM.loadExtractions()
                     _ = placesVM.loadPlaces()
                     preferenceMemoryVM.resetAfterPrivacyWipe()
+                    pairedExchangeVM.resetAfterPrivacyWipe()
                     todayVM.resetAfterPrivacyWipe()
                 case .allLocalData:
                     noteParseVM.clearAllInMemoryState()
@@ -304,6 +333,7 @@ struct PersonalApp: App {
                     _ = screenshotVM.loadExtractions()
                     _ = placesVM.loadPlaces()
                     preferenceMemoryVM.resetAfterPrivacyWipe()
+                    pairedExchangeVM.resetAfterPrivacyWipe()
                     todayVM.resetAfterPrivacyWipe()
                 }
             }
@@ -339,6 +369,28 @@ struct PersonalApp: App {
         }
         #endif
 
+        #if DEBUG
+        if let pairSpec = Self.stringValue(after: "--personal-exchange-demo-pair", in: args) {
+            let parts = pairSpec.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            if parts.count == 3 {
+                _ = pairedExchangeVM.pairMac(
+                    peerDeviceId: String(parts[0]),
+                    displayName: String(parts[1]),
+                    pairingSecretHex: String(parts[2])
+                )
+            }
+        }
+        if let stagePath = Self.stringValue(after: "--personal-exchange-demo-stage", in: args),
+           !stagePath.isEmpty,
+           let envData = try? Data(contentsOf: URL(fileURLWithPath: stagePath)) {
+            _ = pairedExchangeVM.stageEnvelopeData(envData)
+        }
+        if let listenPort = Self.intValue(after: "--personal-exchange-listen-port", in: args),
+           listenPort > 0 && listenPort <= 65535 {
+            _ = pairedExchangeVM.startLoopbackListener(port: UInt16(listenPort))
+        }
+        #endif
+
         _viewModel = State(initialValue: vm)
         _spacesViewModel = State(initialValue: spacesVM)
         _savedLinksViewModel = State(initialValue: savedLinksVM)
@@ -358,6 +410,7 @@ struct PersonalApp: App {
         _privacyViewModel = State(initialValue: privacyVM)
         _preferenceMemoryViewModel = State(initialValue: preferenceMemoryVM)
         _todayViewModel = State(initialValue: todayVM)
+        _pairedExchangeViewModel = State(initialValue: pairedExchangeVM)
         #if DEBUG
         self.screenshotFixtureProvider = Self.resolveScreenshotFixtureProvider(arguments: args)
         self.privacyDebugExportDirectory = Self.resolvePrivacyDebugExportDirectory(arguments: args)
@@ -402,6 +455,8 @@ struct PersonalApp: App {
                 preferenceMemoryViewModel.reload()
                 // Refresh Today due matters, pinned cards & 「那年今日」 on foreground.
                 todayViewModel.reload()
+                // Refresh paired exchange status on foreground.
+                pairedExchangeViewModel.reload()
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
@@ -436,6 +491,7 @@ struct PersonalApp: App {
             privacyViewModel: privacyViewModel,
             preferenceMemoryViewModel: preferenceMemoryViewModel,
             todayViewModel: todayViewModel,
+            pairedExchangeViewModel: pairedExchangeViewModel,
             screenshotFixtureProvider: screenshotFixtureProvider,
             privacyDebugExportDirectory: privacyDebugExportDirectory
         )
@@ -459,7 +515,8 @@ struct PersonalApp: App {
             placesViewModel: placesViewModel,
             privacyViewModel: privacyViewModel,
             preferenceMemoryViewModel: preferenceMemoryViewModel,
-            todayViewModel: todayViewModel
+            todayViewModel: todayViewModel,
+            pairedExchangeViewModel: pairedExchangeViewModel
         )
         #endif
     }

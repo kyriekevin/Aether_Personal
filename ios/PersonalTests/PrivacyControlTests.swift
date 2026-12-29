@@ -579,6 +579,7 @@ final class PrivacyControlTests: XCTestCase {
             "research_brief_version_sources",
             "research_brief_paragraphs",
             "research_brief_citations",
+            "paired_exchange_devices",
             "space_sources",
             "space_entries",
             "space_search_index",
@@ -589,6 +590,7 @@ final class PrivacyControlTests: XCTestCase {
             "preference_scope_index",
             "preference_context_cache",
             "preference_suppressions",
+            "paired_exchange_transfers",
             "privacy_meta",
             "screenshots_attachments",
             "share_handoff_queue"

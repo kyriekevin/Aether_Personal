@@ -60,6 +60,17 @@ public struct BridgeCLI {
         var confirmFlag = false
         var exclusiveTestCopy = false
         var writeTimeoutMs = 5000
+        var datasetPath: String?
+        var envelopePath: String?
+        var peerDeviceId: String?
+        var peerDisplayName: String?
+        var recipientDeviceId: String?
+        var pairingSecretHex: String?
+        var exchangeVersion: Int = 1
+        var transferBatchId: String?
+        var exchangeHost: String = "127.0.0.1"
+        var exchangePort: UInt16?
+        var truncateBytes: Int?
 
         var i = 1
         while i < arguments.count {
@@ -139,6 +150,40 @@ public struct BridgeCLI {
                     throw BridgeError(code: .invalidArguments, message: "--write-timeout-ms 必须是正整数")
                 }
                 writeTimeoutMs = parsed
+            case "--dataset":
+                datasetPath = try nextValue(arg)
+            case "--envelope":
+                envelopePath = try nextValue(arg)
+            case "--peer-device-id":
+                peerDeviceId = try nextValue(arg)
+            case "--peer-name":
+                peerDisplayName = try nextValue(arg)
+            case "--recipient-device-id":
+                recipientDeviceId = try nextValue(arg)
+            case "--pairing-secret":
+                pairingSecretHex = try nextValue(arg)
+            case "--version":
+                let raw = try nextValue(arg)
+                guard let parsed = Int(raw), parsed >= 1 else {
+                    throw BridgeError(code: .invalidArguments, message: "--version 必须是大于等于 1 的整数")
+                }
+                exchangeVersion = parsed
+            case "--batch-id":
+                transferBatchId = try nextValue(arg)
+            case "--host":
+                exchangeHost = try nextValue(arg)
+            case "--port":
+                let raw = try nextValue(arg)
+                guard let parsed = UInt16(raw), parsed > 0 else {
+                    throw BridgeError(code: .invalidArguments, message: "--port 必须是有效端口号")
+                }
+                exchangePort = parsed
+            case "--truncate-bytes":
+                let raw = try nextValue(arg)
+                guard let parsed = Int(raw), parsed >= 0 else {
+                    throw BridgeError(code: .invalidArguments, message: "--truncate-bytes 必须是非负整数")
+                }
+                truncateBytes = parsed
             case "--track", "--allow-track":
                 throw BridgeError(
                     code: .invalidArguments,
@@ -148,6 +193,28 @@ public struct BridgeCLI {
                 throw BridgeError(code: .invalidArguments, message: "未知参数：\(arg)")
             }
             i += 1
+        }
+
+        if subcommand == "exchange-prepare" || subcommand == "exchange-send" {
+            return try executePairedExchange(
+                subcommand: subcommand,
+                format: format,
+                datasetPath: datasetPath,
+                envelopePath: envelopePath,
+                categoryKey: categoryKey,
+                allowFields: allowFields,
+                peerDeviceId: peerDeviceId,
+                peerDisplayName: peerDisplayName,
+                recipientDeviceId: recipientDeviceId,
+                pairingSecretHex: pairingSecretHex,
+                packageVersion: exchangeVersion,
+                transferBatchId: transferBatchId,
+                clockOverride: clockOverride,
+                host: exchangeHost,
+                port: exchangePort,
+                truncateBytes: truncateBytes,
+                outPath: outPath
+            )
         }
 
         guard let dataDir else {
@@ -515,6 +582,115 @@ public struct BridgeCLI {
         FileHandle.standardError.write(Data(s.utf8))
     }
 
+    private static func executePairedExchange(
+        subcommand: String,
+        format: OutputFormat,
+        datasetPath: String?,
+        envelopePath: String?,
+        categoryKey: String?,
+        allowFields: [String]?,
+        peerDeviceId: String?,
+        peerDisplayName: String?,
+        recipientDeviceId: String?,
+        pairingSecretHex: String?,
+        packageVersion: Int,
+        transferBatchId: String?,
+        clockOverride: String?,
+        host: String,
+        port: UInt16?,
+        truncateBytes: Int?,
+        outPath: String?
+    ) throws -> Int32 {
+        let envelope: BridgeExchangeEnvelope
+        if let envelopePath {
+            try PairedExchangeBridgeService.assertSyntheticPathAllowed(envelopePath)
+            let data = try Data(contentsOf: URL(fileURLWithPath: SpacesMCPClient.expandTildeAgainstRealHome(envelopePath)))
+            do {
+                envelope = try JSONDecoder().decode(BridgeExchangeEnvelope.self, from: data)
+            } catch {
+                throw BridgeError(code: .invalidSchema, message: "无法解析加密传输信封文件")
+            }
+        } else {
+            guard let datasetPath,
+                  let categoryKey,
+                  let peerDeviceId,
+                  let recipientDeviceId,
+                  let pairingSecretHex else {
+                throw BridgeError(
+                    code: .invalidArguments,
+                    message: "\(subcommand) 必须提供 --dataset、--category、--peer-device-id、--recipient-device-id 与 --pairing-secret（或 --envelope）"
+                )
+            }
+            try PairedExchangeBridgeService.assertSyntheticPathAllowed(datasetPath)
+            let data = try Data(contentsOf: URL(fileURLWithPath: SpacesMCPClient.expandTildeAgainstRealHome(datasetPath)))
+            let dataset = try BridgeExchangeDataset.parse(data: data)
+            let observedAtOverride: String? = try clockOverride.map { try ReaderService.makeObservedAt(overrideClock: $0) }
+            envelope = try PairedExchangeBridgeService.sealEnvelope(
+                dataset: dataset,
+                selectedCategoryKey: categoryKey,
+                allowedFields: allowFields ?? [],
+                senderDeviceId: peerDeviceId,
+                senderDisplayName: peerDisplayName ?? peerDeviceId,
+                recipientDeviceId: recipientDeviceId,
+                pairingSecretHex: pairingSecretHex,
+                packageVersion: packageVersion,
+                transferBatchId: transferBatchId ?? UUID().uuidString.lowercased(),
+                observedAtOverride: observedAtOverride
+            )
+        }
+
+        if subcommand == "exchange-prepare" {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let envData = try encoder.encode(envelope)
+            let envText = String(decoding: envData, as: UTF8.self) + "\n"
+            if let outPath {
+                try writeAtomically(envText, to: outPath)
+            }
+            if format == .json {
+                writeStdout(envText)
+            } else {
+                let code = pairingSecretHex.map {
+                    PairedExchangeBridgeService.verificationCode(peerDeviceId: envelope.header.senderDeviceId, pairingSecretHex: $0)
+                } ?? "（已有信封）"
+                let summary = """
+                【单分类加密传输信封已就绪】
+                目标设备：\(envelope.header.recipientDeviceId) | 发送设备：\(envelope.header.senderDisplayName)（核对码 \(code)）
+                分类：\(envelope.header.categoryName) [\(envelope.header.categoryKey)] | 第 \(envelope.header.packageVersion) 版 | 条目：\(envelope.header.entryCount) 条
+                许可字段：\(envelope.header.allowedFields.joined(separator: ", "))
+                批次：\(envelope.header.transferBatchId)
+                """
+                writeStdout(summary + "\n")
+            }
+            return 0
+        }
+
+        guard let port else {
+            throw BridgeError(code: .invalidArguments, message: "exchange-send 必须提供 --port <port>")
+        }
+        let ack = try PairedExchangeBridgeService.sendEnvelopeOverLoopback(
+            envelope,
+            host: host,
+            port: port,
+            truncateAfterBytes: truncateBytes
+        )
+        let ackObj: [String: Any] = [
+            "status": ack.status,
+            "code": ack.code ?? NSNull(),
+            "message": ack.message,
+            "transfer_batch_id": ack.transferBatchId ?? envelope.header.transferBatchId,
+            "package_version": ack.packageVersion ?? envelope.header.packageVersion
+        ]
+        if format == .json {
+            let rendered = try renderJSON(ackObj)
+            try emitOutput(rendered, outPath: outPath)
+        } else {
+            let text = "【本机回环传输回执】状态：\(ack.status) | \(ack.message)\n"
+            try emitOutput(text, outPath: outPath)
+        }
+        return (ack.status == "staged_for_approval" || ack.status == "duplicate_staged") ? 0 : 1
+    }
+
     private static func usageText() -> String {
         """
         pa-bridge — Mac 只读 Persona Spaces 读桥（仅限显式隔离数据源）
@@ -527,6 +703,8 @@ public struct BridgeCLI {
           pa-bridge write-cancel   --data <dir> --proposal <proposal.json> [--format text|json]
           pa-bridge write-confirm  --data <dir> --proposal <proposal.json> --allow <space>:<category> --confirm --exclusive-test-copy [--write-timeout-ms <ms>] [--out <receipt.json>] [--format text|json]
           pa-bridge write-compensate --data <dir> --receipt <receipt.json> --allow <space>:<category> [--out <proposal.json>] [--format text|json]
+          pa-bridge exchange-prepare --dataset <synthetic.json> --category <key> --allow-fields <k1,k2> --peer-device-id <id> --peer-name <name> --recipient-device-id <id> --pairing-secret <hex> [--version <n>] [--batch-id <id>] [--out <envelope.json>] [--format text|json]
+          pa-bridge exchange-send   --host 127.0.0.1 --port <port> (--envelope <envelope.json> | --dataset <synthetic.json> --category <key> ...) [--truncate-bytes <n>] [--format text|json]
 
         可选参数：
           --spaces-bin <path>   指定 Spaces 二进制路径（默认优先 PERSONA_SPACES_BIN，其次自动发现本机最新已安装版本）

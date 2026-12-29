@@ -14,6 +14,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('preference_memory_epoch', 0);
             INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('brief_source_epoch', 0);
             INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('brief_generation_enabled', 1);
+            INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('paired_exchange_enabled', 1);
             """)
     }
 
@@ -73,6 +74,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             let spendAskRecordsCount = try tableRowCountLocked("spend_ask_records")
             let personalPreferencesCount = try tableRowCountLocked("personal_preferences")
             let researchBriefsCount = try tableRowCountLocked("research_briefs")
+            let pairedDevicesCount = try tableRowCountLocked("paired_exchange_devices")
 
             let importedSourcesCount = try tableRowCountLocked("space_sources")
             let importedEntriesCount = try tableRowCountLocked("space_entries")
@@ -81,6 +83,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             let parseRequestsCount = try tableRowCountLocked("note_parse_requests")
             let parseCandidatesCount = try tableRowCountLocked("note_parse_candidates")
             let spendAskSourceRefsCount = try tableRowCountLocked("spend_ask_source_refs")
+            let pairedTransfersCount = try tableRowCountLocked("paired_exchange_transfers")
             let preferenceCacheCount = (try tableRowCountLocked("preference_scope_index"))
                 + (try tableRowCountLocked("preference_context_cache"))
                 + (try tableRowCountLocked("preference_suppressions"))
@@ -262,6 +265,15 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     exportIncluded: true,
                     ownershipNote: "基于选中收藏摘录生成的带引用专题简报，不含已删除收藏的隐去段落"
                 ),
+                PrivacyDataCategoryCount(
+                    id: "own.paired_exchange_devices",
+                    displayName: "已配对设备连接元数据",
+                    ownership: .ownPersonal,
+                    itemCount: pairedDevicesCount,
+                    unit: "台",
+                    exportIncluded: true,
+                    ownershipNote: "仅导出已配对 Mac 名称与连接状态，严禁导出配对密钥或外来内容"
+                ),
 
                 // Imported external read-only source copies
                 PrivacyDataCategoryCount(
@@ -328,6 +340,15 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "条",
                     exportIncluded: false,
                     ownershipNote: "用于范围筛选与脱敏请求对比的本机派生缓存及防复活指纹，不混入个人导出"
+                ),
+                PrivacyDataCategoryCount(
+                    id: "derived.paired_exchange_transfers",
+                    displayName: "配对刷新批次与版本记录",
+                    ownership: .derivedLocalCacheAndPending,
+                    itemCount: pairedTransfersCount,
+                    unit: "次",
+                    exportIncluded: false,
+                    ownershipNote: "仅用于防重复写入与阻止旧版覆盖新版的本机传输批次记录，不混入个人导出"
                 ),
                 PrivacyDataCategoryCount(
                     id: "derived.share_queue",
@@ -440,6 +461,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     try runStatement("DELETE FROM space_search_index;", bind: { _ in })
                     try runStatement("DELETE FROM space_entries;", bind: { _ in })
                     try runStatement("DELETE FROM space_sources;", bind: { _ in })
+                    try runStatement("DELETE FROM paired_exchange_transfers;", bind: { _ in })
+                    try runStatement("DELETE FROM paired_exchange_devices;", bind: { _ in })
                     try runStatement("DELETE FROM note_parse_candidates;", bind: { _ in })
                     try runStatement("DELETE FROM note_parse_requests;", bind: { _ in })
                     try runStatement("DELETE FROM preference_context_cache;", bind: { _ in })
@@ -545,6 +568,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
 
     private func deleteOwnPersonalTablesLocked(includeAllPhotoRecommendations: Bool) throws {
         // Strict FK leaf-to-root order so `PRAGMA foreign_keys = ON` always succeeds cleanly.
+        try runStatement("DELETE FROM paired_exchange_transfers;", bind: { _ in })
+        try runStatement("DELETE FROM paired_exchange_devices;", bind: { _ in })
         try runStatement("DELETE FROM preference_context_cache;", bind: { _ in })
         try runStatement("DELETE FROM preference_scope_index;", bind: { _ in })
         try runStatement("DELETE FROM preference_suppressions;", bind: { _ in })
@@ -690,6 +715,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             let spendAskSourceRefs = try tableRowCountLocked("spend_ask_source_refs")
             let personalPreferences = try tableRowCountLocked("personal_preferences")
             let researchBriefs = try tableRowCountLocked("research_briefs")
+            let pairedDevices = try tableRowCountLocked("paired_exchange_devices")
+            let pairedTransfers = try tableRowCountLocked("paired_exchange_transfers")
             let preferenceDerivedCache = (try tableRowCountLocked("preference_scope_index"))
                 + (try tableRowCountLocked("preference_context_cache"))
                 + (try tableRowCountLocked("preference_suppressions"))
@@ -717,6 +744,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 PrivacyDeletionImpactItem(id: "own.spend_ask_records", displayName: "消费提问历史记录", count: spendAskRecords, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.personal_preferences", displayName: "个人偏好与修改记录", count: personalPreferences, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.research_briefs", displayName: "专题研究简报", count: researchBriefs, unit: "份", actionSummary: "清除"),
+                PrivacyDeletionImpactItem(id: "own.paired_exchange_devices", displayName: "已配对设备连接元数据", count: pairedDevices, unit: "台", actionSummary: "清除并抹除本机配对密钥"),
+                PrivacyDeletionImpactItem(id: "derived.paired_exchange_transfers", displayName: "配对刷新批次与版本记录", count: pairedTransfers, unit: "次", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.spend_ask_source_refs", displayName: "消费提问来源依赖索引", count: spendAskSourceRefs, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.preference_cache", displayName: "偏好索引与脱敏请求缓存", count: preferenceDerivedCache, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.note_parse", displayName: "单条解析缓存", count: parseCache, unit: "条", actionSummary: "清除"),
@@ -807,6 +836,22 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "条",
                     actionSummary: "清除"
                 ))
+                let pairedDevicesCount = try tableRowCountLocked("paired_exchange_devices")
+                items.append(PrivacyDeletionImpactItem(
+                    id: "own.paired_exchange_devices.revoke",
+                    displayName: "已配对设备与本机密钥",
+                    count: pairedDevicesCount,
+                    unit: "台",
+                    actionSummary: "随来源一并断开并清除"
+                ))
+                let pairedTransfersCount = try tableRowCountLocked("paired_exchange_transfers")
+                items.append(PrivacyDeletionImpactItem(
+                    id: "derived.paired_exchange_transfers",
+                    displayName: "配对刷新批次与版本记录",
+                    count: pairedTransfersCount,
+                    unit: "次",
+                    actionSummary: "清除"
+                ))
             }
         }
 
@@ -815,7 +860,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         switch scope {
         case .importedSourcesAndCaches:
             try appendImportedAndCacheItems(includeSpendDetach: true, includeParseCache: true, photoCacheOnlyAuto: true)
-            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、个人偏好与修改记录、专题简报、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记、今日页布局与那年今日偏好、明确无咖啡日与咖啡判重元数据、已断开的设备维修关联元数据（关联外部设备的启用与停用日期将随来源一并清除），以及已失效的消费提问元数据（已清除金额与来源明细）。"
+            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、个人偏好与修改记录、专题简报、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记、今日页布局与那年今日偏好、明确无咖啡日与咖啡判重元数据、已断开的设备维修关联元数据（关联外部设备的启用与停用日期以及已配对设备连接与密钥将随来源一并清除），以及已失效的消费提问元数据（已清除金额与来源明细）。"
         case .ownPersonalData:
             try appendOwnItems()
             preservedSummary = "将保留已导入的外来只读 Persona 空间副本与搜索索引。"
@@ -891,6 +936,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         let spendAskMetadata = try exportSpendAskMetadataLocked()
         let personalPreferences = try exportPersonalPreferencesLocked()
         let researchBriefs = try exportResearchBriefsLocked()
+        let pairedExchangeDevices = try exportPairedExchangeDevicesMetadataLocked()
 
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -921,7 +967,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             deviceAssets: deviceAssets,
             spendAskMetadata: spendAskMetadata,
             personalPreferences: personalPreferences,
-            researchBriefs: researchBriefs
+            researchBriefs: researchBriefs,
+            pairedExchangeDevices: pairedExchangeDevices
         )
     }
 
@@ -1846,6 +1893,32 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 createdAtMs: sqlite3_column_int64(stmt, 3),
                 updatedAtMs: sqlite3_column_int64(stmt, 4),
                 versions: versionsByBrief[id] ?? []
+            )
+        }
+    }
+
+    private func exportPairedExchangeDevicesMetadataLocked() throws -> [ExportedPairedExchangeDeviceMetadata] {
+        // Strictly metadata-only: NEVER export pairing_secret_hex, verification_code, or external entry payloads.
+        try queryExportRowsLocked(
+            sql: """
+                SELECT peer_device_id, display_name, state, paired_at_ms, revoked_at_ms
+                FROM paired_exchange_devices
+                ORDER BY paired_at_ms ASC, peer_device_id ASC;
+                """,
+            context: "已配对设备连接元数据"
+        ) { stmt in
+            guard let peerId = columnText(stmt, 0),
+                  let displayName = columnText(stmt, 1),
+                  let state = columnText(stmt, 2) else { return nil }
+            let revokedAtMs: Int64? = sqlite3_column_type(stmt, 4) == SQLITE_NULL
+                ? nil
+                : sqlite3_column_int64(stmt, 4)
+            return ExportedPairedExchangeDeviceMetadata(
+                peerDeviceId: peerId,
+                displayName: displayName,
+                state: state,
+                pairedAtMs: sqlite3_column_int64(stmt, 3),
+                revokedAtMs: revokedAtMs
             )
         }
     }
