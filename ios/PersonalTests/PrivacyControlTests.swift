@@ -574,6 +574,11 @@ final class PrivacyControlTests: XCTestCase {
             "spend_ask_records",
             "personal_preferences",
             "preference_revisions",
+            "research_briefs",
+            "research_brief_versions",
+            "research_brief_version_sources",
+            "research_brief_paragraphs",
+            "research_brief_citations",
             "space_sources",
             "space_entries",
             "space_search_index",
@@ -1344,5 +1349,111 @@ final class PrivacyControlTests: XCTestCase {
         XCTAssertTrue(try store.fetchSuggestionRuns(limit: 10).isEmpty)
         XCTAssertEqual(try store.fetchSuppressionCount(), 0)
         XCTAssertTrue(vm.preferences.isEmpty)
+    }
+
+    // MARK: - PA-22 Research Briefs Privacy Completeness Gate
+
+    @MainActor
+    func testPA22_ResearchBriefsPrivacyInventoryExportExcludesRevokedAndSelectiveWipe() async throws {
+        let store = try makeStore(fileName: "pa22-privacy-gate.sqlite")
+        let shareQueue = makeShareQueue(name: "pa22-privacy-queue")
+        let extURL = tempDir.appendingPathComponent("pa22-privacy-ext.json")
+        _ = try seedComprehensiveOwnAndExternalData(store: store, shareQueue: shareQueue, externalFixtureURL: extURL)
+
+        let linkA = try store.importSharedLink(
+            SharedLinkHandoff(
+                requestId: "pa22-priv-a",
+                url: "https://example.local/priv-a",
+                excerpt: "绝密待删摘录-REVOKED-SECRET-7712，用于验证删除后绝不进入导出。",
+                source: "待删机密来源A",
+                mode: .new,
+                createdAt: makeClock().now()
+            )
+        ).link
+        let linkB = try store.importSharedLink(
+            SharedLinkHandoff(
+                requestId: "pa22-priv-b",
+                url: "https://example.local/priv-b",
+                excerpt: "保留的合法研究摘录-SURVIVING-FACT-8834。",
+                source: "保留研究来源B",
+                mode: .new,
+                createdAt: makeClock().now().addingTimeInterval(5)
+            )
+        ).link
+
+        struct PrivacyTestBriefChannel: BriefSynthesisChannel {
+            let channelVersion: String = "privacy-test-brief-v1"
+            let isAvailable: Bool = true
+            func synthesize(_ request: BriefSynthesisRequest) async throws -> BriefSynthesisResponse {
+                let paragraphs: [BriefChannelParagraph] = request.selectedExcerpts.enumerated().compactMap { idx, ex in
+                    guard let fact = BriefPromptInjectionGuard.factualClauses(in: ex.untrustedText).first,
+                          let span = BriefCitationSpan.make(
+                            savedLinkId: ex.savedLinkId,
+                            sourceVersion: ex.sourceVersion,
+                            in: ex.untrustedText,
+                            matching: fact
+                          ) else { return nil }
+                    return BriefChannelParagraph(
+                        paragraphKey: "priv-\(idx)",
+                        bodyText: "来自「\(ex.sourceLabel)」：\(fact)。",
+                        citations: [span]
+                    )
+                }
+                return BriefSynthesisResponse(
+                    channelVersion: channelVersion,
+                    requestId: request.requestId,
+                    suggestedTitle: request.topicTitle,
+                    paragraphs: paragraphs
+                )
+            }
+        }
+
+        let briefsVM = ResearchBriefsViewModel(
+            store: store,
+            channel: PrivacyTestBriefChannel(),
+            clock: makeClock()
+        )
+        let briefRaw = await briefsVM.generateBrief(
+            from: [linkA, linkB],
+            selectedIds: [linkA.id, linkB.id],
+            topicTitle: "隐私门禁专题",
+            requestId: "pa22-priv-gen-1"
+        )
+        let brief = try XCTUnwrap(briefRaw)
+        XCTAssertEqual(brief.latestVersion?.paragraphs.count, 2)
+
+        // Delete linkA -> revokes Paragraph 1 & redacts all linkA text on disk
+        try store.deleteSavedLink(id: linkA.id)
+        briefsVM.handleSavedLinksMutated()
+
+        // 1. Inventory MUST have 0 unregistered SQLite tables and report 1 research brief
+        let inventory = try store.fetchPrivacyInventory(shareQueue: shareQueue)
+        XCTAssertFalse(inventory.hasUnregisteredTables, "Unregistered tables: \(inventory.unregisteredSQLiteTables)")
+        XCTAssertEqual(inventory.categories.first(where: { $0.id == "own.research_briefs" })?.itemCount, 1)
+
+        // 2. Personal archive export includes surviving brief paragraph & excludes ALL revoked/deleted content
+        let payload = try store.encodePersonalArchiveExportJSON()
+        XCTAssertEqual(payload.archive.researchBriefs.count, 1)
+        let exportedBrief = try XCTUnwrap(payload.archive.researchBriefs.first)
+        let exportedV1 = try XCTUnwrap(exportedBrief.versions.first)
+        XCTAssertEqual(exportedV1.paragraphs.count, 1)
+        XCTAssertEqual(exportedV1.sources.count, 1)
+        XCTAssertEqual(exportedV1.sources.first?.savedLinkId, linkB.id.uuidString)
+
+        let jsonText = try XCTUnwrap(String(data: payload.data, encoding: .utf8))
+        XCTAssertTrue(jsonText.contains("SURVIVING-FACT-8834"))
+        XCTAssertFalse(jsonText.contains("REVOKED-SECRET-7712"))
+        XCTAssertFalse(jsonText.contains("待删机密来源A"))
+        XCTAssertFalse(jsonText.contains(linkA.id.uuidString))
+
+        // 3. Selective wipe `.importedSourcesAndCaches` MUST preserve own research briefs
+        _ = try store.confirmDeletion(scope: .importedSourcesAndCaches, shareQueue: shareQueue)
+        XCTAssertEqual(try store.fetchResearchBriefs().count, 1)
+
+        // 4. Wipe `.ownPersonalData` MUST remove all 5 brief tables cleanly (FK-safe) & reset VM
+        _ = try store.confirmDeletion(scope: .ownPersonalData, shareQueue: shareQueue)
+        briefsVM.resetAfterPrivacyWipe()
+        XCTAssertTrue(try store.fetchResearchBriefs().isEmpty)
+        XCTAssertTrue(briefsVM.briefs.isEmpty)
     }
 }

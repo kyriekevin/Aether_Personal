@@ -497,6 +497,11 @@ public enum TimelineStoreError: Error, Sendable, Equatable {
     case stalePreferenceRevision
     case stalePreferenceMemoryEpoch
     case invalidPreference(String)
+    case savedLinkNotFound
+    case briefNotFound
+    case invalidBrief(String)
+    case briefGenerationDisabled
+    case staleBriefSourceEpoch
 }
 
 public protocol TimelineClock: Sendable {

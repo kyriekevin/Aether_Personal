@@ -14,6 +14,8 @@ struct TimelineScreen: View {
     let spacesViewModel: SpacesViewModel?
     // Optional only so pre-PA-12 harnesses/tests can mount the timeline without the 收藏 entry.
     let savedLinksViewModel: SavedLinksViewModel?
+    // Optional only so pre-PA-22 harnesses/tests can mount the timeline without 专题简报.
+    let researchBriefsViewModel: ResearchBriefsViewModel?
     // Optional only so pre-PA-29 harnesses/tests can mount the timeline without the 回顾 entry.
     let photoReviewViewModel: PhotoReviewViewModel?
     // Optional only so pre-PA-31 harnesses/tests can mount the timeline without stage review summaries.
@@ -58,6 +60,7 @@ struct TimelineScreen: View {
         viewModel: TimelineViewModel,
         spacesViewModel: SpacesViewModel? = nil,
         savedLinksViewModel: SavedLinksViewModel? = nil,
+        researchBriefsViewModel: ResearchBriefsViewModel? = nil,
         photoReviewViewModel: PhotoReviewViewModel? = nil,
         stageReviewViewModel: StageReviewViewModel? = nil,
         quickCoffeeViewModel: QuickCoffeeViewModel? = nil,
@@ -78,6 +81,7 @@ struct TimelineScreen: View {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
         self.savedLinksViewModel = savedLinksViewModel
+        self.researchBriefsViewModel = researchBriefsViewModel
         self.photoReviewViewModel = photoReviewViewModel
         self.stageReviewViewModel = stageReviewViewModel
         self.quickCoffeeViewModel = quickCoffeeViewModel
@@ -100,6 +104,7 @@ struct TimelineScreen: View {
         viewModel: TimelineViewModel,
         spacesViewModel: SpacesViewModel? = nil,
         savedLinksViewModel: SavedLinksViewModel? = nil,
+        researchBriefsViewModel: ResearchBriefsViewModel? = nil,
         photoReviewViewModel: PhotoReviewViewModel? = nil,
         stageReviewViewModel: StageReviewViewModel? = nil,
         quickCoffeeViewModel: QuickCoffeeViewModel? = nil,
@@ -118,6 +123,7 @@ struct TimelineScreen: View {
         self.viewModel = viewModel
         self.spacesViewModel = spacesViewModel
         self.savedLinksViewModel = savedLinksViewModel
+        self.researchBriefsViewModel = researchBriefsViewModel
         self.photoReviewViewModel = photoReviewViewModel
         self.stageReviewViewModel = stageReviewViewModel
         self.quickCoffeeViewModel = quickCoffeeViewModel
@@ -210,6 +216,7 @@ struct TimelineScreen: View {
                                 spendViewModel: spendViewModel,
                                 placesViewModel: placesViewModel,
                                 savedLinksViewModel: savedLinksViewModel,
+                                researchBriefsViewModel: researchBriefsViewModel,
                                 stageReviewViewModel: stageReviewViewModel,
                                 photoReviewViewModel: photoReviewViewModel,
                                 noteParseViewModel: noteParseViewModel
@@ -281,7 +288,8 @@ struct TimelineScreen: View {
                         NavigationLink {
                             SavedLinksScreen(
                                 viewModel: savedLinksViewModel,
-                                placesViewModel: placesViewModel
+                                placesViewModel: placesViewModel,
+                                briefsViewModel: researchBriefsViewModel
                             )
                         } label: {
                             Label("收藏", systemImage: "bookmark")

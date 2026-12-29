@@ -12,6 +12,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             );
             INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('privacy_wipe_epoch', 0);
             INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('preference_memory_epoch', 0);
+            INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('brief_source_epoch', 0);
+            INSERT OR IGNORE INTO privacy_meta (key, int_value) VALUES ('brief_generation_enabled', 1);
             """)
     }
 
@@ -70,6 +72,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             let deviceLifecycleDatesCount = try tableRowCountLocked("device_lifecycle_dates")
             let spendAskRecordsCount = try tableRowCountLocked("spend_ask_records")
             let personalPreferencesCount = try tableRowCountLocked("personal_preferences")
+            let researchBriefsCount = try tableRowCountLocked("research_briefs")
 
             let importedSourcesCount = try tableRowCountLocked("space_sources")
             let importedEntriesCount = try tableRowCountLocked("space_entries")
@@ -249,6 +252,15 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     unit: "条",
                     exportIncluded: true,
                     ownershipNote: "仅导出已确认的个人偏好与修改记录，已忘记的偏好已彻底移除"
+                ),
+                PrivacyDataCategoryCount(
+                    id: "own.research_briefs",
+                    displayName: "专题研究简报",
+                    ownership: .ownPersonal,
+                    itemCount: researchBriefsCount,
+                    unit: "份",
+                    exportIncluded: true,
+                    ownershipNote: "基于选中收藏摘录生成的带引用专题简报，不含已删除收藏的隐去段落"
                 ),
 
                 // Imported external read-only source copies
@@ -452,6 +464,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                     bind: { _ in }
                 )
                 try bumpPreferenceMemoryEpochLocked()
+                try bumpBriefSourceEpochLocked()
 
                 if faultInjector.consumeFailureIfArmed() {
                     throw TimelineStoreError.privacyWipeFailed("清除失败，原始数据未受影响，请重试")
@@ -562,6 +575,11 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         try runStatement("DELETE FROM events;", bind: { _ in })
         try runStatement("DELETE FROM captures;", bind: { _ in })
         try runStatement("DELETE FROM quick_coffee_logs;", bind: { _ in })
+        try runStatement("DELETE FROM research_brief_citations;", bind: { _ in })
+        try runStatement("DELETE FROM research_brief_paragraphs;", bind: { _ in })
+        try runStatement("DELETE FROM research_brief_version_sources;", bind: { _ in })
+        try runStatement("DELETE FROM research_brief_versions;", bind: { _ in })
+        try runStatement("DELETE FROM research_briefs;", bind: { _ in })
         try runStatement("DELETE FROM saved_link_excerpts;", bind: { _ in })
         try runStatement("DELETE FROM saved_link_requests;", bind: { _ in })
         try runStatement("DELETE FROM saved_links;", bind: { _ in })
@@ -671,6 +689,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             let spendAskRecords = try tableRowCountLocked("spend_ask_records")
             let spendAskSourceRefs = try tableRowCountLocked("spend_ask_source_refs")
             let personalPreferences = try tableRowCountLocked("personal_preferences")
+            let researchBriefs = try tableRowCountLocked("research_briefs")
             let preferenceDerivedCache = (try tableRowCountLocked("preference_scope_index"))
                 + (try tableRowCountLocked("preference_context_cache"))
                 + (try tableRowCountLocked("preference_suppressions"))
@@ -697,6 +716,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 PrivacyDeletionImpactItem(id: "own.device_lifecycle_dates", displayName: "设备启用与停用日期", count: deviceLifecycleDates, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.spend_ask_records", displayName: "消费提问历史记录", count: spendAskRecords, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "own.personal_preferences", displayName: "个人偏好与修改记录", count: personalPreferences, unit: "条", actionSummary: "清除"),
+                PrivacyDeletionImpactItem(id: "own.research_briefs", displayName: "专题研究简报", count: researchBriefs, unit: "份", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.spend_ask_source_refs", displayName: "消费提问来源依赖索引", count: spendAskSourceRefs, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.preference_cache", displayName: "偏好索引与脱敏请求缓存", count: preferenceDerivedCache, unit: "条", actionSummary: "清除"),
                 PrivacyDeletionImpactItem(id: "derived.note_parse", displayName: "单条解析缓存", count: parseCache, unit: "条", actionSummary: "清除"),
@@ -795,7 +815,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         switch scope {
         case .importedSourcesAndCaches:
             try appendImportedAndCacheItems(includeSpendDetach: true, includeParseCache: true, photoCacheOnlyAuto: true)
-            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、个人偏好与修改记录、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记、今日页布局与那年今日偏好、明确无咖啡日与咖啡判重元数据、已断开的设备维修关联元数据（关联外部设备的启用与停用日期将随来源一并清除），以及已失效的消费提问元数据（已清除金额与来源明细）。"
+            preservedSummary = "将保留全部本机自有原文、本地结果、快捷咖啡、事项、个人偏好与修改记录、专题简报、收藏、受保护截图附件、地点记录、照片回顾个人设置、回顾可见性与精选标记、今日页布局与那年今日偏好、明确无咖啡日与咖啡判重元数据、已断开的设备维修关联元数据（关联外部设备的启用与停用日期将随来源一并清除），以及已失效的消费提问元数据（已清除金额与来源明细）。"
         case .ownPersonalData:
             try appendOwnItems()
             preservedSummary = "将保留已导入的外来只读 Persona 空间副本与搜索索引。"
@@ -870,6 +890,7 @@ extension SQLiteTimelineStore: PrivacyControlStore {
         let deviceAssets = try exportDeviceAssetsLocked()
         let spendAskMetadata = try exportSpendAskMetadataLocked()
         let personalPreferences = try exportPersonalPreferencesLocked()
+        let researchBriefs = try exportResearchBriefsLocked()
 
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -899,7 +920,8 @@ extension SQLiteTimelineStore: PrivacyControlStore {
             experimentPreferences: experimentPreferences,
             deviceAssets: deviceAssets,
             spendAskMetadata: spendAskMetadata,
-            personalPreferences: personalPreferences
+            personalPreferences: personalPreferences,
+            researchBriefs: researchBriefs
         )
     }
 
@@ -1673,6 +1695,157 @@ extension SQLiteTimelineStore: PrivacyControlStore {
                 createdAtMs: sqlite3_column_int64(stmt, 8),
                 updatedAtMs: sqlite3_column_int64(stmt, 9),
                 revisions: revisionsByPref[id] ?? []
+            )
+        }
+    }
+
+    private func exportResearchBriefsLocked() throws -> [ExportedResearchBrief] {
+        // Strictly exclude revoked/hidden paragraphs, revoked citations, and revoked version sources
+        // so ZERO deleted-source content or metadata can leak into personal archive exports.
+        let citationPairs: [(String, ExportedResearchBriefCitation)] = try queryExportRowsLocked(
+            sql: """
+                SELECT c.id, c.paragraph_id, c.citation_index, c.saved_link_id, c.source_version,
+                       c.source_title, c.quoted_span, c.utf16_location, c.utf16_length
+                FROM research_brief_citations c
+                JOIN research_brief_paragraphs p ON p.id = c.paragraph_id
+                WHERE c.is_revoked = 0
+                  AND p.is_hidden_revoked = 0
+                  AND c.saved_link_id IS NOT NULL
+                ORDER BY c.paragraph_id ASC, c.citation_index ASC;
+                """,
+            context: "专题简报原文引用"
+        ) { stmt in
+            guard let id = columnText(stmt, 0),
+                  let paragraphId = columnText(stmt, 1),
+                  let savedLinkId = columnText(stmt, 3),
+                  let sourceTitle = columnText(stmt, 5),
+                  let quotedSpan = columnText(stmt, 6) else { return nil }
+            return (
+                paragraphId,
+                ExportedResearchBriefCitation(
+                    id: id,
+                    citationIndex: Int(sqlite3_column_int64(stmt, 2)),
+                    savedLinkId: savedLinkId,
+                    sourceVersion: Int(sqlite3_column_int64(stmt, 4)),
+                    sourceTitle: sourceTitle,
+                    quotedSpan: quotedSpan,
+                    utf16Location: Int(sqlite3_column_int64(stmt, 7)),
+                    utf16Length: Int(sqlite3_column_int64(stmt, 8))
+                )
+            )
+        }
+        var citationsByParagraph: [String: [ExportedResearchBriefCitation]] = [:]
+        for (pId, cit) in citationPairs {
+            citationsByParagraph[pId, default: []].append(cit)
+        }
+
+        let paragraphPairs: [(String, ExportedResearchBriefParagraph)] = try queryExportRowsLocked(
+            sql: """
+                SELECT id, version_id, paragraph_index, paragraph_key, body_text
+                FROM research_brief_paragraphs
+                WHERE is_hidden_revoked = 0
+                ORDER BY version_id ASC, paragraph_index ASC;
+                """,
+            context: "专题简报段落"
+        ) { stmt in
+            guard let id = columnText(stmt, 0),
+                  let versionId = columnText(stmt, 1),
+                  let key = columnText(stmt, 3),
+                  let bodyText = columnText(stmt, 4) else { return nil }
+            return (
+                versionId,
+                ExportedResearchBriefParagraph(
+                    id: id,
+                    paragraphIndex: Int(sqlite3_column_int64(stmt, 2)),
+                    paragraphKey: key,
+                    bodyText: bodyText,
+                    citations: citationsByParagraph[id] ?? []
+                )
+            )
+        }
+        var paragraphsByVersion: [String: [ExportedResearchBriefParagraph]] = [:]
+        for (vId, p) in paragraphPairs {
+            paragraphsByVersion[vId, default: []].append(p)
+        }
+
+        let sourcePairs: [(String, ExportedResearchBriefVersionSource)] = try queryExportRowsLocked(
+            sql: """
+                SELECT id, version_id, saved_link_id, source_title, excerpt_version, content_fingerprint
+                FROM research_brief_version_sources
+                WHERE is_revoked = 0
+                  AND saved_link_id IS NOT NULL
+                ORDER BY version_id ASC, seq ASC;
+                """,
+            context: "专题简报来源版本记录"
+        ) { stmt in
+            guard let id = columnText(stmt, 0),
+                  let versionId = columnText(stmt, 1),
+                  let savedLinkId = columnText(stmt, 2),
+                  let sourceTitle = columnText(stmt, 3),
+                  let fingerprint = columnText(stmt, 5) else { return nil }
+            return (
+                versionId,
+                ExportedResearchBriefVersionSource(
+                    id: id,
+                    savedLinkId: savedLinkId,
+                    sourceTitle: sourceTitle,
+                    excerptVersion: Int(sqlite3_column_int64(stmt, 4)),
+                    contentFingerprint: fingerprint
+                )
+            )
+        }
+        var sourcesByVersion: [String: [ExportedResearchBriefVersionSource]] = [:]
+        for (vId, src) in sourcePairs {
+            sourcesByVersion[vId, default: []].append(src)
+        }
+
+        let versionPairs: [(String, ExportedResearchBriefVersion)] = try queryExportRowsLocked(
+            sql: """
+                SELECT id, brief_id, version_number, request_id, channel_version, created_at_ms
+                FROM research_brief_versions
+                ORDER BY brief_id ASC, version_number ASC;
+                """,
+            context: "专题简报版本历史"
+        ) { stmt in
+            guard let id = columnText(stmt, 0),
+                  let briefId = columnText(stmt, 1),
+                  let requestId = columnText(stmt, 3),
+                  let channelVersion = columnText(stmt, 4) else { return nil }
+            return (
+                briefId,
+                ExportedResearchBriefVersion(
+                    id: id,
+                    versionNumber: Int(sqlite3_column_int64(stmt, 2)),
+                    requestId: requestId,
+                    channelVersion: channelVersion,
+                    createdAtMs: sqlite3_column_int64(stmt, 5),
+                    sources: sourcesByVersion[id] ?? [],
+                    paragraphs: paragraphsByVersion[id] ?? []
+                )
+            )
+        }
+        var versionsByBrief: [String: [ExportedResearchBriefVersion]] = [:]
+        for (bId, v) in versionPairs {
+            versionsByBrief[bId, default: []].append(v)
+        }
+
+        return try queryExportRowsLocked(
+            sql: """
+                SELECT id, title, current_version_number, created_at_ms, updated_at_ms
+                FROM research_briefs
+                ORDER BY seq ASC;
+                """,
+            context: "专题研究简报"
+        ) { stmt in
+            guard let id = columnText(stmt, 0),
+                  let title = columnText(stmt, 1) else { return nil }
+            return ExportedResearchBrief(
+                id: id,
+                title: title,
+                currentVersionNumber: Int(sqlite3_column_int64(stmt, 2)),
+                createdAtMs: sqlite3_column_int64(stmt, 3),
+                updatedAtMs: sqlite3_column_int64(stmt, 4),
+                versions: versionsByBrief[id] ?? []
             )
         }
     }

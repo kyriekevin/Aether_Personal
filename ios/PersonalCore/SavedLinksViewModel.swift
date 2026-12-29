@@ -14,6 +14,9 @@ public final class SavedLinksViewModel {
     public private(set) var errorMessage: String?
     public private(set) var importNotice: String?
     public private(set) var lastDrainSummary: ShareDrainSummary?
+    /// Invoked whenever a saved link is edited, deleted, or newly imported so dependent modules
+    /// (such as PA-22 research briefs) can immediately refresh stale badges or abort in-flight runs.
+    public var onDidMutateLinks: (() -> Void)?
 
     private var store: (any SavedLinksStore)?
     private let storeFactory: (@Sendable () throws -> any SavedLinksStore)?
@@ -58,11 +61,52 @@ public final class SavedLinksViewModel {
         guard let activeStore = ensureStore() else {
             return ShareDrainSummary(errorMessage: errorMessage)
         }
-        return drainAndReload(from: activeStore).summary
+        let outcome = drainAndReload(from: activeStore)
+        if !outcome.summary.importedRequestIds.isEmpty {
+            onDidMutateLinks?()
+        }
+        return outcome.summary
     }
 
     public func link(id: UUID) -> SavedLink? {
         links.first { $0.id == id }
+    }
+
+    @discardableResult
+    public func updateExcerpt(linkId: UUID, newText: String) -> SavedLink? {
+        guard let activeStore = ensureStore() else { return nil }
+        do {
+            let updated = try activeStore.updateSavedLinkExcerpt(linkId: linkId, newText: newText)
+            errorMessage = nil
+            _ = reloadLinks(from: activeStore)
+            onDidMutateLinks?()
+            return updated
+        } catch TimelineStoreError.invalidSharedLink(let message) {
+            errorMessage = message
+            return nil
+        } catch {
+            errorMessage = "无法更新这条摘录，请重试"
+            return nil
+        }
+    }
+
+    public func clearError() {
+        errorMessage = nil
+    }
+
+    @discardableResult
+    public func setSavedLinkBriefSendable(id: UUID, sendable: Bool) -> SavedLink? {
+        guard let activeStore = ensureStore() else { return nil }
+        do {
+            let updated = try activeStore.setSavedLinkBriefSendable(id: id, sendable: sendable)
+            errorMessage = nil
+            _ = reloadLinks(from: activeStore)
+            onDidMutateLinks?()
+            return updated
+        } catch {
+            errorMessage = "无法更新该收藏的简报发送权限，请重试"
+            return nil
+        }
     }
 
     @discardableResult
@@ -71,7 +115,9 @@ public final class SavedLinksViewModel {
         do {
             try activeStore.deleteSavedLink(id: id)
             errorMessage = nil
-            return reloadLinks(from: activeStore)
+            let reloaded = reloadLinks(from: activeStore)
+            onDidMutateLinks?()
+            return reloaded
         } catch {
             errorMessage = "无法删除这条收藏，请重试"
             return false

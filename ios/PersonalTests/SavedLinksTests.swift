@@ -43,6 +43,14 @@ private final class FlakySavedLinksStore: SavedLinksStore, @unchecked Sendable {
         try underlying.searchSavedLinks(query: query)
     }
 
+    func updateSavedLinkExcerpt(linkId: UUID, newText: String) throws -> SavedLink {
+        try underlying.updateSavedLinkExcerpt(linkId: linkId, newText: newText)
+    }
+
+    func setSavedLinkBriefSendable(id: UUID, sendable: Bool) throws -> SavedLink {
+        try underlying.setSavedLinkBriefSendable(id: id, sendable: sendable)
+    }
+
     func deleteSavedLink(id: UUID) throws {
         try underlying.deleteSavedLink(id: id)
     }

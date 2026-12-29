@@ -46,24 +46,47 @@ public struct SavedLink: Identifiable, Sendable, Equatable, Hashable {
     public let source: String
     public let receivedAt: Date
     public let excerpts: [SavedLinkExcerpt]
+    /// Monotonically incremented whenever the saved link's excerpt text is edited or appended.
+    public let excerptVersion: Int
+    /// Whether the user allows this saved link's excerpt to be sent for research brief synthesis.
+    public let isSendableByUser: Bool
 
     public init(
         id: UUID,
         url: String,
         source: String,
         receivedAt: Date,
-        excerpts: [SavedLinkExcerpt] = []
+        excerpts: [SavedLinkExcerpt] = [],
+        excerptVersion: Int = 1,
+        isSendableByUser: Bool = true
     ) {
         self.id = id
         self.url = url
         self.source = source
         self.receivedAt = receivedAt
         self.excerpts = excerpts
+        self.excerptVersion = max(1, excerptVersion)
+        self.isSendableByUser = isSendableByUser
     }
 
     public var bodyNoticeText: String { SharedLinkPresentation.missingBodyNoticeText }
 
     public var hasExcerpt: Bool { !excerpts.isEmpty }
+
+    /// Full combined excerpt text verbatim (used as the exact citation source for PA-22 research briefs).
+    public var combinedExcerptText: String {
+        excerpts.map(\.text).joined(separator: "\n\n")
+    }
+
+    /// Stable SHA-256 fingerprint of `combinedExcerptText` for detecting source excerpt edits.
+    public var contentFingerprint: String {
+        BriefContentFingerprint.sha256Hex(of: combinedExcerptText)
+    }
+
+    /// True iff the user allows this saved link for brief synthesis AND it carries non-empty excerpt text.
+    public var isSendableForBrief: Bool {
+        isSendableByUser && hasExcerpt && !combinedExcerptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     /// First saved excerpt, or an explicit marker. Never synthesizes a summary from the URL.
     public var excerptSummaryText: String {
@@ -91,5 +114,7 @@ public protocol SavedLinksStore: Sendable {
     func fetchSavedLinks() throws -> [SavedLink]
     func fetchSavedLink(id: UUID) throws -> SavedLink?
     func searchSavedLinks(query: String) throws -> [SavedLink]
+    func updateSavedLinkExcerpt(linkId: UUID, newText: String) throws -> SavedLink
+    func setSavedLinkBriefSendable(id: UUID, sendable: Bool) throws -> SavedLink
     func deleteSavedLink(id: UUID) throws
 }

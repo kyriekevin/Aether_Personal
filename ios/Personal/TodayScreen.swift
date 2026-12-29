@@ -10,6 +10,7 @@ struct TodayScreen: View {
     let spendViewModel: SpendViewModel?
     let placesViewModel: PlacesViewModel?
     let savedLinksViewModel: SavedLinksViewModel?
+    let researchBriefsViewModel: ResearchBriefsViewModel?
     let stageReviewViewModel: StageReviewViewModel?
     let photoReviewViewModel: PhotoReviewViewModel?
     let noteParseViewModel: NoteParseViewModel?
@@ -33,6 +34,7 @@ struct TodayScreen: View {
         spendViewModel: SpendViewModel? = nil,
         placesViewModel: PlacesViewModel? = nil,
         savedLinksViewModel: SavedLinksViewModel? = nil,
+        researchBriefsViewModel: ResearchBriefsViewModel? = nil,
         stageReviewViewModel: StageReviewViewModel? = nil,
         photoReviewViewModel: PhotoReviewViewModel? = nil,
         noteParseViewModel: NoteParseViewModel? = nil
@@ -44,6 +46,7 @@ struct TodayScreen: View {
         self.spendViewModel = spendViewModel
         self.placesViewModel = placesViewModel
         self.savedLinksViewModel = savedLinksViewModel
+        self.researchBriefsViewModel = researchBriefsViewModel
         self.stageReviewViewModel = stageReviewViewModel
         self.photoReviewViewModel = photoReviewViewModel
         self.noteParseViewModel = noteParseViewModel
@@ -495,7 +498,8 @@ struct TodayScreen: View {
                 NavigationLink {
                     SavedLinksScreen(
                         viewModel: savedLinksViewModel,
-                        placesViewModel: placesViewModel
+                        placesViewModel: placesViewModel,
+                        briefsViewModel: researchBriefsViewModel
                     )
                 } label: {
                     nextStepLabel("查看收藏摘录")
