@@ -156,7 +156,8 @@ public enum SpendAskEngine {
             sourceEntries: sourceEntries,
             localEntries: localEntries,
             localResults: localResults,
-            links: links
+            links: links,
+            timeZone: timeZone
         )
 
         let today = EventCalendarDay(date: referenceDate, timeZone: timeZone)
@@ -228,13 +229,13 @@ public enum SpendAskEngine {
             }
             let effectiveEnd: EventCalendarDay
             switch window.kind {
-            case .thisWeek, .thisMonth:
+            case .thisWeek, .thisMonth, .customRange:
                 var candidateEnd = min(endIncl, max(today, start))
                 if let maxImported = maxWindowDay, maxImported > candidateEnd {
                     candidateEnd = min(endIncl, maxImported)
                 }
                 effectiveEnd = candidateEnd
-            case .lastWeek, .customRange:
+            case .lastWeek:
                 effectiveEnd = endIncl
             }
             return max(1, start.days(until: effectiveEnd) + 1)

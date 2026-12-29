@@ -53,7 +53,8 @@ final class SpendAskTests: XCTestCase {
         month: Int = 12,
         day: Int = 23,
         hour: Int = 12,
-        minute: Int = 34
+        minute: Int = 34,
+        second: Int = 0
     ) throws -> (Date, TimeZone) {
         let tz = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
         var comps = DateComponents()
@@ -64,6 +65,7 @@ final class SpendAskTests: XCTestCase {
         comps.day = day
         comps.hour = hour
         comps.minute = minute
+        comps.second = second
         return (try XCTUnwrap(comps.date), tz)
     }
 
@@ -776,6 +778,494 @@ final class SpendAskTests: XCTestCase {
         XCTAssertTrue(try reopened.fetchSpendAskRecords().isEmpty)
         let inv = try reopened.fetchPrivacyInventory()
         XCTAssertTrue(inv.unregisteredSQLiteTables.isEmpty)
+    }
+
+    // MARK: - Review Fix Regression Tests
+
+    @MainActor
+    func testRefreshInvalidationOnAddedExpenseOrRemovedExcludedReimbursementOriginal() throws {
+        let (now, tz) = try makeShanghaiDate(year: 2026, month: 12, day: 23, hour: 12, minute: 34)
+        let clock = SpendAskFixedClock(date: now, timeZone: tz)
+        let storeURL = tempDir.appendingPathComponent("refresh-invalidation.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+
+        // 1. Seed Mon 20 + Tue 30 -> Ask thisWeek -> ¥50.00 (2 citations).
+        let pkg1 = try makeAC1Package(observedAt: "2026-12-23T04:00:00Z")
+        _ = try store.applyPackage(pkg1)
+        let vm = SpendAskViewModel(store: store, channel: UnavailableSpendAskIntentChannel(), clock: clock)
+        let recAddedCase = try XCTUnwrap(vm.runManualWindow(kind: .thisWeek, questionOverride: "本周花了多少"))
+        XCTAssertEqual(recAddedCase.status, .answered)
+        XCTAssertEqual(recAddedCase.summary(forCurrency: "CNY")?.effectiveTotalCents, 5000)
+
+        // Re-importing the exact same unchanged snapshot must NOT unnecessarily invalidate.
+        _ = try store.applyPackage(pkg1)
+        XCTAssertTrue(vm.reload())
+        XCTAssertEqual(vm.records.first(where: { $0.id == recAddedCase.id })?.status, .answered)
+
+        // 2. Refresh source adding a NEW in-window expense (Wed 40) while keeping Mon 20 & Tue 30 unchanged
+        // -> previous persisted Ask card MUST immediately invalidate!
+        let pkgWithAddedExpense = try makeFinancePackage(
+            sourceInstance: pkg1.sourceInstance,
+            spaceId: pkg1.spaceId,
+            observedAt: "2026-12-23T05:00:00Z",
+            entries: [
+                (
+                    id: "exp-mon-20",
+                    title: "周一早餐铺",
+                    values: [
+                        "date": .string("2026-12-21"),
+                        "amount": .int(20),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "evidence_ref": .string("kapi:2026-12-21#mon-20")
+                    ],
+                    status: "已核",
+                    phase: "done"
+                ),
+                (
+                    id: "exp-tue-30",
+                    title: "周二午饭食堂",
+                    values: [
+                        "date": .string("2026-12-22"),
+                        "amount": .int(30),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "evidence_ref": .string("kapi:2026-12-22#tue-30")
+                    ],
+                    status: "已核",
+                    phase: "done"
+                ),
+                (
+                    id: "exp-wed-40",
+                    title: "周三晚饭面馆",
+                    values: [
+                        "date": .string("2026-12-23"),
+                        "amount": .int(40),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "evidence_ref": .string("kapi:2026-12-23#wed-40")
+                    ],
+                    status: "已核",
+                    phase: "done"
+                ),
+                (
+                    id: "exp-reimb-orig",
+                    title: "出差报销原单",
+                    values: [
+                        "date": .string("2026-12-23"),
+                        "amount": .int(200),
+                        "currency": .string("CNY"),
+                        "category": .string("交通"),
+                        "tags": .array([.string("已报销")]),
+                        "evidence_ref": .string("kapi:2026-12-23#reimb-orig")
+                    ],
+                    status: "已核",
+                    phase: "done"
+                )
+            ]
+        )
+        _ = try store.applyPackage(pkgWithAddedExpense)
+        vm.handleSourcesMutated()
+        let invalidatedAfterAdd = try XCTUnwrap(vm.records.first { $0.id == recAddedCase.id })
+        XCTAssertEqual(invalidatedAfterAdd.status, .invalidatedSourceRevoked)
+        XCTAssertTrue(invalidatedAfterAdd.currencyTotals.isEmpty)
+        XCTAssertNil(invalidatedAfterAdd.coverage)
+
+        // 3. Ask again under updated snapshot -> ¥90.00 (3 cited rows) + 1 excluded reimbursement original.
+        let recReimbCase = try XCTUnwrap(vm.runManualWindow(kind: .thisWeek, questionOverride: "更新后本周花了多少"))
+        XCTAssertEqual(recReimbCase.status, .answered)
+        XCTAssertEqual(recReimbCase.summary(forCurrency: "CNY")?.effectiveTotalCents, 9000)
+        XCTAssertEqual(recReimbCase.coverage?.excludedNonActualCountInWindow, 1)
+
+        // 4. Refresh source removing ONLY the non-cited excluded reimbursement original (`exp-reimb-orig`)
+        // -> previous persisted Ask card MUST ALSO invalidate so stale coverage/excluded counts never persist!
+        let pkgWithoutReimbOrig = try makeFinancePackage(
+            sourceInstance: pkg1.sourceInstance,
+            spaceId: pkg1.spaceId,
+            observedAt: "2026-12-23T06:00:00Z",
+            entries: [
+                (
+                    id: "exp-mon-20",
+                    title: "周一早餐铺",
+                    values: [
+                        "date": .string("2026-12-21"),
+                        "amount": .int(20),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "evidence_ref": .string("kapi:2026-12-21#mon-20")
+                    ],
+                    status: "已核",
+                    phase: "done"
+                ),
+                (
+                    id: "exp-tue-30",
+                    title: "周二午饭食堂",
+                    values: [
+                        "date": .string("2026-12-22"),
+                        "amount": .int(30),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "evidence_ref": .string("kapi:2026-12-22#tue-30")
+                    ],
+                    status: "已核",
+                    phase: "done"
+                ),
+                (
+                    id: "exp-wed-40",
+                    title: "周三晚饭面馆",
+                    values: [
+                        "date": .string("2026-12-23"),
+                        "amount": .int(40),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "evidence_ref": .string("kapi:2026-12-23#wed-40")
+                    ],
+                    status: "已核",
+                    phase: "done"
+                )
+            ]
+        )
+        _ = try store.applyPackage(pkgWithoutReimbOrig)
+        vm.handleSourcesMutated()
+        let invalidatedAfterReimbDrop = try XCTUnwrap(vm.records.first { $0.id == recReimbCase.id })
+        XCTAssertEqual(invalidatedAfterReimbDrop.status, .invalidatedSourceRevoked)
+        XCTAssertTrue(invalidatedAfterReimbDrop.currencyTotals.isEmpty)
+        XCTAssertNil(invalidatedAfterReimbDrop.coverage)
+        try assertNoLeakedStringsInSpendAskTables(
+            at: storeURL,
+            forbidden: ["周一早餐铺", "周三晚饭面馆", "9000", "5000", "exp-wed-40"]
+        )
+    }
+
+    @MainActor
+    func testConcurrentRevocationDuringInFlightSubmitDropsStaleResponseAndEmptyNoDataTOCTOURejected() async throws {
+        let (now, tz) = try makeShanghaiDate(year: 2026, month: 12, day: 23, hour: 12, minute: 34)
+        let clock = SpendAskFixedClock(date: now, timeZone: tz)
+        let storeURL = tempDir.appendingPathComponent("inflight-race.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        let pkg = try makeAC1Package()
+        _ = try store.applyPackage(pkg)
+
+        // Prepare an `.emptyNoData` record evaluated while `pkg` is still active (discloses overall dates).
+        let emptyWindow = try XCTUnwrap(
+            SpendAskResolvedWindow.resolve(
+                kind: .customRange,
+                customStartDay: EventCalendarDay(year: 2026, month: 11, day: 1),
+                customEndDayInclusive: EventCalendarDay(year: 2026, month: 11, day: 7),
+                referenceDate: now,
+                timeZone: tz
+            )
+        )
+        let emptyNoDataBeforeRevoke = SpendAskEngine.evaluate(
+            question: "11月第一周花了多少",
+            requestId: "req-toctou-empty",
+            window: emptyWindow,
+            channelVersion: "manual-local-v1",
+            sourceEntries: try store.fetchSpendSourceEntries(),
+            referenceDate: now,
+            timeZone: tz
+        )
+        XCTAssertEqual(emptyNoDataBeforeRevoke.status, .emptyNoData)
+        XCTAssertEqual(emptyNoDataBeforeRevoke.referencedSourceIds, [pkg.sourceId])
+
+        // Coordinate an in-flight async `submitQuestion` paused inside the channel.
+        let (startedStream, startedContinuation) = AsyncStream<Void>.makeStream()
+        let (releaseStream, releaseContinuation) = AsyncStream<Void>.makeStream()
+
+        let slowChannel = StubSpendAskIntentChannel(channelVersion: "stub-slow-v1") { request in
+            startedContinuation.yield(())
+            for await _ in releaseStream {
+                break
+            }
+            return SpendAskIntentResponse(
+                channelVersion: "stub-slow-v1",
+                requestId: request.requestId,
+                resolution: .resolved(metric: .spendTotal, windowKind: .thisWeek)
+            )
+        }
+
+        let vm = SpendAskViewModel(store: store, channel: slowChannel, clock: clock, timeoutDuration: .seconds(10))
+
+        // Start in-flight ask request.
+        let submitTask = Task {
+            await vm.submitQuestion("本周花了多少")
+        }
+
+        // Wait until channel has actually started executing.
+        for await _ in startedStream {
+            break
+        }
+        XCTAssertTrue(vm.isProcessing)
+
+        // Concurrently revoke the source and notify the view model mid-flight!
+        try store.revokeSource(id: pkg.sourceId)
+        vm.handleSourcesMutated()
+        releaseContinuation.yield(())
+        releaseContinuation.finish()
+
+        let staleResult = await submitTask.value
+        XCTAssertNil(staleResult, "In-flight response after source revocation/mutation MUST be dropped")
+        XCTAssertFalse(vm.isProcessing)
+        XCTAssertNil(vm.pendingClarification)
+        XCTAssertTrue(try store.fetchSpendAskRecords().isEmpty, "Stale in-flight response MUST NOT persist")
+
+        // TOCTOU check: attempting to persist the previously evaluated `.emptyNoData` record
+        // referencing the now-revoked source MUST be rejected with `.spendAskSourceRevoked`!
+        XCTAssertThrowsError(try store.saveSpendAskRecord(emptyNoDataBeforeRevoke)) { error in
+            XCTAssertEqual(error as? TimelineStoreError, .spendAskSourceRevoked)
+        }
+        XCTAssertTrue(try store.fetchSpendAskRecords().isEmpty)
+    }
+
+    func testLocalTimeZoneSundayMondayBoundaryAndUTCISO8601ExpenseTimestamps() throws {
+        // Sunday 2026-12-20 23:59:59 Asia/Shanghai == 2026-12-20T15:59:59Z
+        let (sunLate, tz) = try makeShanghaiDate(year: 2026, month: 12, day: 20, hour: 23, minute: 59, second: 59)
+        let sunWindow = try XCTUnwrap(
+            SpendAskResolvedWindow.resolve(kind: .thisWeek, referenceDate: sunLate, timeZone: tz)
+        )
+        XCTAssertEqual(sunWindow.startDayISO, "2026-12-14")
+        XCTAssertEqual(sunWindow.endDayExclusiveISO, "2026-12-21")
+
+        // Monday 2026-12-21 00:00:00 Asia/Shanghai == 2026-12-20T16:00:00Z (still Sunday in UTC!)
+        let (monZero, _) = try makeShanghaiDate(year: 2026, month: 12, day: 21, hour: 0, minute: 0, second: 0)
+        let monWindow = try XCTUnwrap(
+            SpendAskResolvedWindow.resolve(kind: .thisWeek, referenceDate: monZero, timeZone: tz)
+        )
+        XCTAssertEqual(monWindow.startDayISO, "2026-12-21")
+        XCTAssertEqual(monWindow.endDayExclusiveISO, "2026-12-28")
+
+        // Seed expenses with explicit UTC ISO-8601 timestamps straddling Asia/Shanghai Monday 00:00:
+        // - `2026-12-20T15:59:59Z` -> 2026-12-20 23:59:59 Asia/Shanghai (Sunday -> excluded from new week)
+        // - `2026-12-20T16:30:00Z` -> 2026-12-21 00:30:00 Asia/Shanghai (Monday -> included in new week!)
+        let storeURL = tempDir.appendingPathComponent("tz-boundary.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: SpendAskFixedClock(date: monZero, timeZone: tz))
+        let pkg = try makeFinancePackage(
+            observedAt: "2026-12-20T17:00:00Z",
+            entries: [
+                (
+                    id: "exp-utc-sun",
+                    title: "周日深夜宵夜",
+                    values: [
+                        "date": .string("2026-12-20T15:59:59Z"),
+                        "amount": .int(75),
+                        "currency": .string("CNY"),
+                        "category": .string("餐饮"),
+                        "evidence_ref": .string("kapi:tz#sun")
+                    ],
+                    status: "已核",
+                    phase: "done"
+                ),
+                (
+                    id: "exp-utc-mon",
+                    title: "周一凌晨打车",
+                    values: [
+                        "date": .string("2026-12-20T16:30:00Z"),
+                        "amount": .int(42),
+                        "currency": .string("CNY"),
+                        "category": .string("交通"),
+                        "evidence_ref": .string("kapi:tz#mon")
+                    ],
+                    status: "已核",
+                    phase: "done"
+                )
+            ]
+        )
+        _ = try store.applyPackage(pkg)
+
+        let record = SpendAskEngine.evaluate(
+            question: "本周花了多少",
+            requestId: "req-tz-boundary",
+            window: monWindow,
+            channelVersion: "manual-local-v1",
+            sourceEntries: try store.fetchSpendSourceEntries(),
+            referenceDate: monZero,
+            timeZone: tz
+        )
+
+        let cny = try XCTUnwrap(record.summary(forCurrency: "CNY"))
+        XCTAssertEqual(cny.effectiveTotalCents, 4200)
+        XCTAssertEqual(cny.citedRowCount, 1)
+        XCTAssertEqual(cny.citations.first?.entryId, "exp-utc-mon")
+        XCTAssertEqual(cny.citations.first?.dayISO, "2026-12-21")
+    }
+
+    func testCustomRangeExtendingPastTodayDoesNotCountFutureDaysAsMissing() throws {
+        // Anchor: Wednesday 2026-12-23 Asia/Shanghai; imported rows exist for Mon 21, Tue 22, Wed 23.
+        let (now, tz) = try makeShanghaiDate(year: 2026, month: 12, day: 23, hour: 12, minute: 34)
+        let storeURL = tempDir.appendingPathComponent("custom-future.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: SpendAskFixedClock(date: now, timeZone: tz))
+        let pkg = try makeFinancePackage(entries: [
+            (
+                id: "exp-21",
+                title: "周一午饭",
+                values: [
+                    "date": .string("2026-12-21"),
+                    "amount": .int(20),
+                    "currency": .string("CNY"),
+                    "category": .string("餐饮"),
+                    "evidence_ref": .string("kapi:cf#21")
+                ],
+                status: "已核",
+                phase: "done"
+            ),
+            (
+                id: "exp-22",
+                title: "周二午饭",
+                values: [
+                    "date": .string("2026-12-22"),
+                    "amount": .int(30),
+                    "currency": .string("CNY"),
+                    "category": .string("餐饮"),
+                    "evidence_ref": .string("kapi:cf#22")
+                ],
+                status: "已核",
+                phase: "done"
+            ),
+            (
+                id: "exp-23",
+                title: "周三午饭",
+                values: [
+                    "date": .string("2026-12-23"),
+                    "amount": .int(25),
+                    "currency": .string("CNY"),
+                    "category": .string("餐饮"),
+                    "evidence_ref": .string("kapi:cf#23")
+                ],
+                status: "已核",
+                phase: "done"
+            )
+        ])
+        _ = try store.applyPackage(pkg)
+
+        // Custom range extends 8 days into the future (`2026-12-21` .. `2026-12-31`).
+        let window = try XCTUnwrap(
+            SpendAskResolvedWindow.resolve(
+                kind: .customRange,
+                customStartDay: EventCalendarDay(year: 2026, month: 12, day: 21),
+                customEndDayInclusive: EventCalendarDay(year: 2026, month: 12, day: 31),
+                referenceDate: now,
+                timeZone: tz
+            )
+        )
+        let record = SpendAskEngine.evaluate(
+            question: "12月21日到31日花了多少",
+            requestId: "req-custom-future",
+            window: window,
+            channelVersion: "manual-local-v1",
+            sourceEntries: try store.fetchSpendSourceEntries(),
+            referenceDate: now,
+            timeZone: tz
+        )
+
+        let cov = try XCTUnwrap(record.coverage)
+        XCTAssertEqual(cov.distinctImportedDaysInWindow, 3)
+        XCTAssertEqual(cov.expectedElapsedDaysInWindow, 3, "Future days after today must be clamped out of expectedElapsedDays")
+        XCTAssertEqual(cov.missingDayCount, 0)
+        XCTAssertNil(cov.gapNoticeText)
+    }
+
+    @MainActor
+    func testChannelErrorsDebugOutOfScopeRejectionAndPrivacyAllLocalDataWipe() async throws {
+        let (now, tz) = try makeShanghaiDate(year: 2026, month: 12, day: 23, hour: 12, minute: 34)
+        let clock = SpendAskFixedClock(date: now, timeZone: tz)
+        let storeURL = tempDir.appendingPathComponent("channel-errors-all-wipe.sqlite")
+        let store = try SQLiteTimelineStore(storageURL: storeURL, clock: clock)
+        _ = try store.applyPackage(try makeAC1Package())
+
+        // 1. Channel `.timedOut`
+        let timeoutChannel = StubSpendAskIntentChannel(channelVersion: "stub-timeout-v1") { request in
+            try await Task.sleep(for: .seconds(5))
+            return SpendAskIntentResponse(
+                channelVersion: "stub-timeout-v1",
+                requestId: request.requestId,
+                resolution: .resolved(metric: .spendTotal, windowKind: .thisWeek)
+            )
+        }
+        let timeoutVM = SpendAskViewModel(
+            store: store,
+            channel: timeoutChannel,
+            clock: clock,
+            timeoutDuration: .milliseconds(80)
+        )
+        let timedOutRes = await timeoutVM.submitQuestion("本周花了多少")
+        XCTAssertNil(timedOutRes)
+        XCTAssertTrue(timeoutVM.errorMessage?.contains("超时") == true)
+        XCTAssertNotNil(timeoutVM.manualFallbackPrompt)
+        XCTAssertTrue(try store.fetchSpendAskRecords().isEmpty)
+
+        // 2. Channel `.malformedOutput` (protocol mismatch)
+        let malformedChannel = StubSpendAskIntentChannel(channelVersion: "stub-bad-v1") { request in
+            SpendAskIntentResponse(
+                protocolVersion: 999,
+                channelVersion: "stub-bad-v1",
+                requestId: request.requestId,
+                resolution: .resolved(metric: .spendTotal, windowKind: .thisWeek)
+            )
+        }
+        let malformedVM = SpendAskViewModel(store: store, channel: malformedChannel, clock: clock)
+        let malformedRes = await malformedVM.submitQuestion("本周花了多少")
+        XCTAssertNil(malformedRes)
+        XCTAssertTrue(malformedVM.errorMessage?.contains("格式无效") == true)
+        XCTAssertNotNil(malformedVM.manualFallbackPrompt)
+        XCTAssertTrue(try store.fetchSpendAskRecords().isEmpty)
+
+        // 3. Channel returning `attemptedFreeFormSQL` on an otherwise benign prompt
+        let sqlInjectionChannel = StubSpendAskIntentChannel(channelVersion: "stub-sql-v1") { request in
+            SpendAskIntentResponse(
+                channelVersion: "stub-sql-v1",
+                requestId: request.requestId,
+                resolution: .resolved(metric: .spendTotal, windowKind: .thisWeek),
+                attemptedFreeFormSQL: "SELECT SUM(amount) FROM space_entries"
+            )
+        }
+        let sqlVM = SpendAskViewModel(store: store, channel: sqlInjectionChannel, clock: clock)
+        let sqlRes = await sqlVM.submitQuestion("本周花了多少")
+        XCTAssertNil(sqlRes)
+        XCTAssertTrue(sqlVM.errorMessage?.contains("SQL") == true)
+        XCTAssertTrue(try store.fetchSpendAskRecords().isEmpty)
+
+        // 4. DEBUG double rejects Out-of-Scope investment/stock/fund/SQL prompts BEFORE matching "本周"
+        #if DEBUG
+        let debugChannel = DebugSpendAskChannel(mode: .deterministic)
+        for prompt in ["本周买什么股票好", "本周有什么投资和基金建议", "用 SQL 查一下本周花多少"] {
+            let req = SpendAskIntentRequest(
+                requestId: UUID().uuidString,
+                question: prompt,
+                referenceLocalDay: "2026-12-23",
+                timeZoneId: "Asia/Shanghai"
+            )
+            let resp = try await debugChannel.parseIntent(req)
+            guard case .unsupported(let reason) = resp.resolution else {
+                XCTFail("Expected `.unsupported` for out-of-scope prompt: \(prompt)")
+                continue
+            }
+            XCTAssertFalse(reason.isEmpty)
+        }
+        #endif
+
+        // 5. Privacy `.allLocalData` wipe on populated `spend_ask_records` + `spend_ask_source_refs`
+        let vm = SpendAskViewModel(store: store, channel: UnavailableSpendAskIntentChannel(), clock: clock)
+        let saved = try XCTUnwrap(vm.runManualWindow(kind: .thisWeek, questionOverride: "本周花了多少"))
+        XCTAssertEqual(saved.status, .answered)
+        XCTAssertEqual(try store.fetchSpendAskRecords().count, 1)
+
+        let invBefore = try store.fetchPrivacyInventory()
+        XCTAssertTrue(invBefore.unregisteredSQLiteTables.isEmpty)
+        XCTAssertEqual(invBefore.categories.first(where: { $0.id == "own.spend_ask_records" })?.itemCount, 1)
+        XCTAssertEqual(invBefore.categories.first(where: { $0.id == "derived.spend_ask_source_refs" })?.itemCount, 1)
+
+        _ = try store.confirmDeletion(scope: .allLocalData)
+        vm.resetAfterPrivacyWipe()
+        XCTAssertTrue(vm.records.isEmpty)
+        XCTAssertTrue(try store.fetchSpendAskRecords().isEmpty)
+
+        let invAfter = try store.fetchPrivacyInventory()
+        XCTAssertEqual(invAfter.categories.first(where: { $0.id == "own.spend_ask_records" })?.itemCount, 0)
+        XCTAssertEqual(invAfter.categories.first(where: { $0.id == "derived.spend_ask_source_refs" })?.itemCount, 0)
+        try assertNoLeakedStringsInSpendAskTables(
+            at: storeURL,
+            forbidden: ["周一早餐铺", "周二午饭食堂", "5000", "exp-mon-20"]
+        )
     }
 
     // MARK: - Raw SQLite Leak Inspection Helper

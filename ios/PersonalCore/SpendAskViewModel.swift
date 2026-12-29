@@ -23,58 +23,6 @@ public struct SpendAskPendingClarification: Sendable, Equatable {
     }
 }
 
-private final class SpendAskRaceGate: @unchecked Sendable {
-    typealias RaceResult = Result<SpendAskIntentResponse, SpendAskIntentChannelError>
-
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<RaceResult, Never>?
-    private var pendingResult: RaceResult?
-    private var finished = false
-    private var tasks: [Task<Void, Never>] = []
-
-    func setTasks(_ newTasks: [Task<Void, Never>]) {
-        let shouldCancel = lock.withLock {
-            tasks = newTasks
-            return finished
-        }
-        if shouldCancel {
-            for task in newTasks { task.cancel() }
-        }
-    }
-
-    func attachContinuation(_ cont: CheckedContinuation<RaceResult, Never>) {
-        let immediate: RaceResult? = lock.withLock {
-            if let pending = pendingResult {
-                pendingResult = nil
-                return pending
-            }
-            continuation = cont
-            return nil
-        }
-        if let immediate {
-            cont.resume(returning: immediate)
-        }
-    }
-
-    func finish(with result: RaceResult) {
-        let (cont, tasksToCancel): (CheckedContinuation<RaceResult, Never>?, [Task<Void, Never>]) = lock.withLock {
-            guard !finished else { return (nil, []) }
-            finished = true
-            let captured = tasks
-            tasks = []
-            if let existing = continuation {
-                continuation = nil
-                return (existing, captured)
-            } else {
-                pendingResult = result
-                return (nil, captured)
-            }
-        }
-        for task in tasksToCancel { task.cancel() }
-        cont?.resume(returning: result)
-    }
-}
-
 @MainActor
 @Observable
 public final class SpendAskViewModel {
@@ -104,7 +52,7 @@ public final class SpendAskViewModel {
     private let clock: any TimelineClock
     public let timeoutDuration: Duration
 
-    private var activeTask: Task<Void, Never>?
+    private var activeRaceGate: AsyncRaceGate<SpendAskIntentResponse, SpendAskIntentChannelError>?
     private var retryableEvaluation: RetryableEvaluation?
     private var generationCounter: UInt64 = 0
 
@@ -174,11 +122,25 @@ public final class SpendAskViewModel {
         }
     }
 
+    /// Cancels any in-flight intent request, clears stale pending clarification/retry state
+    /// tied to previous sources, and reloads persisted ask records after source import, refresh,
+    /// or revocation.
+    public func handleSourcesMutated() {
+        generationCounter &+= 1
+        activeRaceGate?.finish(with: .failure(.cancelled))
+        activeRaceGate = nil
+        isProcessing = false
+        pendingClarification = nil
+        manualFallbackPrompt = nil
+        retryableEvaluation = nil
+        _ = reload()
+    }
+
     /// Cancels in-flight work and wipes all in-memory ask state (called after confirmed privacy wipe).
     public func resetAfterPrivacyWipe() {
         generationCounter &+= 1
-        activeTask?.cancel()
-        activeTask = nil
+        activeRaceGate?.finish(with: .failure(.cancelled))
+        activeRaceGate = nil
         isProcessing = false
         pendingClarification = nil
         manualFallbackPrompt = nil
@@ -268,7 +230,8 @@ public final class SpendAskViewModel {
             return nil
         }
 
-        activeTask?.cancel()
+        activeRaceGate?.finish(with: .failure(.cancelled))
+        activeRaceGate = nil
         generationCounter &+= 1
         let expectedGeneration = generationCounter
         let wipeEpochBefore = (try? activeStore.fetchPrivacyWipeEpoch()) ?? 0
@@ -526,36 +489,46 @@ public final class SpendAskViewModel {
     private func raceIntentChannel(
         request: SpendAskIntentRequest
     ) async -> Result<SpendAskIntentResponse, SpendAskIntentChannelError> {
-        let gate = SpendAskRaceGate()
+        let gate = AsyncRaceGate<SpendAskIntentResponse, SpendAskIntentChannelError>()
+        activeRaceGate = gate
+        defer {
+            if activeRaceGate === gate {
+                activeRaceGate = nil
+            }
+        }
         let channelRef = channel
         let timeout = timeoutDuration
 
-        let worker = Task.detached(priority: .userInitiated) {
-            do {
-                let response = try await channelRef.parseIntent(request)
-                gate.finish(with: .success(response))
-            } catch let channelErr as SpendAskIntentChannelError {
-                gate.finish(with: .failure(channelErr))
-            } catch is CancellationError {
-                gate.finish(with: .failure(.cancelled))
-            } catch {
-                gate.finish(with: .failure(.malformedOutput("未知错误")))
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                gate.attachContinuation(cont)
+
+                let worker = Task.detached(priority: .userInitiated) {
+                    do {
+                        let response = try await channelRef.parseIntent(request)
+                        gate.finish(with: .success(response))
+                    } catch let channelErr as SpendAskIntentChannelError {
+                        gate.finish(with: .failure(channelErr))
+                    } catch is CancellationError {
+                        gate.finish(with: .failure(.cancelled))
+                    } catch {
+                        gate.finish(with: .failure(.malformedOutput("未知错误")))
+                    }
+                }
+
+                let timer = Task.detached(priority: .utility) {
+                    do {
+                        try await Task.sleep(for: timeout)
+                        gate.finish(with: .failure(.timedOut))
+                    } catch {
+                        // Cancelled once worker finishes first or outer task cancels.
+                    }
+                }
+
+                gate.setTasks([worker, timer])
             }
-        }
-
-        let timer = Task.detached(priority: .utility) {
-            do {
-                try await Task.sleep(for: timeout)
-                gate.finish(with: .failure(.timedOut))
-            } catch {
-                // Cancelled once worker finishes first.
-            }
-        }
-
-        gate.setTasks([worker, timer])
-
-        return await withCheckedContinuation { cont in
-            gate.attachContinuation(cont)
+        } onCancel: {
+            gate.finish(with: .failure(.cancelled))
         }
     }
 

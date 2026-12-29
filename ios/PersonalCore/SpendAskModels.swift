@@ -282,7 +282,6 @@ public struct SpendAskCitation: Identifiable, Codable, Sendable, Equatable, Hash
     public let currency: String
     public let rawAmountCents: Int
     public let effectiveAmountCents: Int
-    public let classificationRaw: String
     public let reasonText: String
     public let evidenceRef: String?
     public let fingerprint: String
@@ -301,7 +300,6 @@ public struct SpendAskCitation: Identifiable, Codable, Sendable, Equatable, Hash
         currency: String,
         rawAmountCents: Int,
         effectiveAmountCents: Int,
-        classificationRaw: String,
         reasonText: String,
         evidenceRef: String?,
         fingerprint: String,
@@ -319,7 +317,6 @@ public struct SpendAskCitation: Identifiable, Codable, Sendable, Equatable, Hash
         self.currency = currency
         self.rawAmountCents = rawAmountCents
         self.effectiveAmountCents = effectiveAmountCents
-        self.classificationRaw = classificationRaw
         self.reasonText = reasonText
         self.evidenceRef = evidenceRef
         self.fingerprint = fingerprint
@@ -339,7 +336,6 @@ public struct SpendAskCitation: Identifiable, Codable, Sendable, Equatable, Hash
         self.currency = auditRow.currency
         self.rawAmountCents = auditRow.rawAmountCents
         self.effectiveAmountCents = auditRow.effectiveAmountCents
-        self.classificationRaw = auditRow.classification.rawValue
         self.reasonText = auditRow.reasonText
         self.evidenceRef = auditRow.evidenceRef
         self.fingerprint = auditRow.provenance.fingerprint

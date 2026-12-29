@@ -36,6 +36,18 @@ struct DebugSpendAskChannel: SpendAskIntentChannel {
             )
         }
 
+        let lowered = q.lowercased()
+        let outOfScopeMarkers = ["股票", "投资", "基金", "理财建议", "买什么股", "sql", "写代码", "执行代码", "运行脚本"]
+        if outOfScopeMarkers.contains(where: { lowered.contains($0) }) {
+            return SpendAskIntentResponse(
+                channelVersion: channelVersion,
+                requestId: request.requestId,
+                resolution: .unsupported(
+                    reason: "仅支持限定时间范围内的消费统计与凭证核对，不支持投资建议、股票分析或任意代码/SQL 查询"
+                )
+            )
+        }
+
         if SpendAskIntentValidator.isAmbiguousTimeQuestion(q) {
             return SpendAskIntentResponse(
                 channelVersion: channelVersion,

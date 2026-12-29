@@ -183,6 +183,16 @@ final class SpendAskUITests: XCTestCase {
         XCTAssertTrue(clarifyPrompt.label.contains("时间范围不明确"))
         saveScreenshot("ac4_06_ambiguous_clarification")
 
+        // Verify everyday Chinese copy inside custom date range sheet, then dismiss back to clarification card
+        let customRangeBtn = app.buttons["timeline.ask.clarification.customRange"]
+        scrollToElement(customRangeBtn, in: app, maxSwipes: 6)
+        assertTouchTarget(customRangeBtn, named: "timeline.ask.clarification.customRange")
+        customRangeBtn.tap()
+        let customRangeHeader = app.staticTexts["选择当地日期范围（包含起止当天）"]
+        XCTAssertTrue(customRangeHeader.waitForExistence(timeout: 5))
+        saveScreenshot("ac4_06b_custom_range_sheet")
+        app.buttons["spendAsk.customRange.cancel"].tap()
+
         let lastWeekOption = app.buttons["timeline.ask.clarification.option.last_week"]
         scrollToElement(lastWeekOption, in: app, maxSwipes: 6)
         assertTouchTarget(lastWeekOption, named: "timeline.ask.clarification.option.last_week")

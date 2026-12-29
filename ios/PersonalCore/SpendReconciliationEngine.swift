@@ -98,7 +98,7 @@ public enum SpendReconciliationEngine {
     public static func evaluateLinkEligibility(
         for record: SpendSourceEntryRecord
     ) -> (currency: String, classification: SpendRowClassification) {
-        let parsed = parseExpense(record)
+        let parsed = parseExpense(record, timeZone: .current)
         let outcome = preliminaryClassify(parsed)
         let classification: SpendRowClassification
         switch outcome {
@@ -117,7 +117,8 @@ public enum SpendReconciliationEngine {
         localEntries: [TimelineEntry],
         localResults: [LocalResult],
         links: [SpendCandidateLink],
-        filter: SpendFilterCriteria = SpendFilterCriteria()
+        filter: SpendFilterCriteria = SpendFilterCriteria(),
+        timeZone: TimeZone = .current
     ) -> SpendReconciliationSnapshot {
         let entryById = Dictionary(uniqueKeysWithValues: localEntries.map { ($0.id, $0) })
         let linkByCandidateId = Dictionary(uniqueKeysWithValues: links.map { ($0.localResultId, $0) })
@@ -152,7 +153,7 @@ public enum SpendReconciliationEngine {
         for record in sourceEntries {
             let key = record.entry.categoryKey.lowercased()
             if key == "expense" {
-                let parsed = parseExpense(record)
+                let parsed = parseExpense(record, timeZone: timeZone)
                 expenseTitleBySourceKey[parsed.key] = record.entry.title
 
                 if let day = parsed.date {
@@ -478,10 +479,13 @@ public enum SpendReconciliationEngine {
 
     // MARK: - Parsing Helpers
 
-    private static func parseExpense(_ record: SpendSourceEntryRecord) -> ParsedExpenseCandidate {
+    private static func parseExpense(
+        _ record: SpendSourceEntryRecord,
+        timeZone: TimeZone
+    ) -> ParsedExpenseCandidate {
         let entry = record.entry
         let values = entry.values
-        let date = parseCalendarDay(values["date"])
+        let date = parseCalendarDay(values["date"], timeZone: timeZone)
         let currency = SpendMoney.normalizedCurrency(stringValue(values["currency"]))
         let category = stringValue(values["category"]) ?? "未分类"
 
@@ -960,8 +964,17 @@ public enum SpendReconciliationEngine {
         }
     }
 
-    private static func parseCalendarDay(_ value: PackageValue?) -> EventCalendarDay? {
+    private static func parseCalendarDay(_ value: PackageValue?, timeZone: TimeZone) -> EventCalendarDay? {
         guard let raw = stringValue(value) else { return nil }
+        // Fast path for pure local calendar dates (`YYYY-MM-DD`): keep as-is without inventing a time or TZ shift.
+        if raw.count == 10 {
+            return EventCalendarDay(isoString: raw)
+        }
+        // Full ISO-8601 timestamps with explicit UTC `Z` or numeric offset (e.g. `2026-12-20T16:30:00Z`)
+        // resolve to their local calendar day in `timeZone`.
+        if raw.contains("T") || raw.contains("t"), let instant = SpaceDateFormatter.parseISO8601(raw) {
+            return EventCalendarDay(date: instant, timeZone: timeZone)
+        }
         let prefix = raw.count >= 10 ? String(raw.prefix(10)) : raw
         return EventCalendarDay(isoString: prefix)
     }

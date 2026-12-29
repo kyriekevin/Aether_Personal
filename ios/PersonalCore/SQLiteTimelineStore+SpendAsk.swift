@@ -72,9 +72,11 @@ extension SQLiteTimelineStore: SpendAskStore {
                     return existing
                 }
 
-                // Verify all referenced sources are still authorized inside the transaction.
+                // Verify all referenced sources are still authorized inside the transaction
+                // for every non-invalidated record (both `.answered` and `.emptyNoData`, whose
+                // coverage may disclose imported source dates or excluded/needs-review counts).
                 let uniqueSourceIds = Array(Set(record.referencedSourceIds)).sorted()
-                if record.status == .answered {
+                if record.status != .invalidatedSourceRevoked {
                     for sourceId in uniqueSourceIds {
                         let exists = try sourceExistsLocked(id: sourceId)
                         if !exists {
@@ -196,79 +198,51 @@ extension SQLiteTimelineStore: SpendAskStore {
         guard !affectedAskIds.isEmpty else { return }
 
         for askId in affectedAskIds {
-            try runStatement(
-                """
-                UPDATE spend_ask_records
-                SET status = 'invalidated_source_revoked',
-                    currency_totals_json = NULL,
-                    coverage_json = NULL,
-                    invalidation_reason = ?,
-                    updated_at_ms = ?
-                WHERE id = ?;
-                """
-            ) { stmt in
-                sqlite3_bind_text(stmt, 1, reason, -1, sqliteTransient)
-                sqlite3_bind_int64(stmt, 2, nowMs)
-                sqlite3_bind_text(stmt, 3, askId, -1, sqliteTransient)
-            }
-            try runStatement(
-                "DELETE FROM spend_ask_source_refs WHERE ask_id = ?;"
-            ) { stmt in
-                sqlite3_bind_text(stmt, 1, askId, -1, sqliteTransient)
-            }
+            try invalidateSpendAskRecordLocked(askId: askId, reason: reason, nowMs: nowMs)
         }
     }
 
-    /// Called inside `applyPackage` when replacing an existing source snapshot.
-    /// If any previously cited entry from `sourceId` was removed or modified in the new snapshot,
-    /// immediately invalidates the ask card and wipes cached totals/titles/citations.
+    /// Called inside `applyPackage` when replacing an existing source snapshot with changed content.
+    /// Immediately invalidates ANY active (`status != 'invalidated_source_revoked'`) ask card
+    /// referencing `sourceId` so added in-window expenses/refunds, removed reimbursement originals,
+    /// or changed excluded/needs-review entries never leave stale totals or stale coverage dates.
     func reconcileSpendAskRecordsAfterSourceRefreshLocked(sourceId: String, nowMs: Int64) throws {
         let affectedAskIds = try askIdsReferencingSourcesLocked(sourceIds: [sourceId])
         guard !affectedAskIds.isEmpty else { return }
 
-        let currentFingerprints = try currentExpenseEntryFingerprintsLocked(sourceId: sourceId)
         for askId in affectedAskIds {
-            guard let record = try querySpendAskRecordsLocked(whereClause: "WHERE id = ?", bind: { stmt in
-                sqlite3_bind_text(stmt, 1, askId, -1, sqliteTransient)
-            }).first else {
-                continue
-            }
-            let citationsFromSource = record.allCitations.filter { $0.sourceId == sourceId }
-            let mustInvalidate: Bool
-            if record.status == .emptyNoData {
-                mustInvalidate = true
-            } else if citationsFromSource.isEmpty {
-                mustInvalidate = true
-            } else {
-                mustInvalidate = citationsFromSource.contains { citation in
-                    guard let currentFP = currentFingerprints[citation.entryId] else {
-                        return true // entry dropped / access narrowed
-                    }
-                    return currentFP != citation.fingerprint
-                }
-            }
-            if mustInvalidate {
-                try runStatement(
-                    """
-                    UPDATE spend_ask_records
-                    SET status = 'invalidated_source_revoked',
-                        currency_totals_json = NULL,
-                        coverage_json = NULL,
-                        invalidation_reason = ?,
-                        updated_at_ms = ?
-                    WHERE id = ?;
-                    """
-                ) { stmt in
-                    sqlite3_bind_text(stmt, 1, "对应来源已更新且原凭证发生变化，历史结果已失效，请重新提问", -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 2, nowMs)
-                    sqlite3_bind_text(stmt, 3, askId, -1, sqliteTransient)
-                }
-                try runStatement(
-                    "DELETE FROM spend_ask_source_refs WHERE ask_id = ?;"
-                ) { stmt in
-                    sqlite3_bind_text(stmt, 1, askId, -1, sqliteTransient)
-                }
-            }
+            try invalidateSpendAskRecordLocked(
+                askId: askId,
+                reason: "对应来源快照已更新，历史统计与覆盖范围已失效，请重新提问",
+                nowMs: nowMs
+            )
+        }
+    }
+
+    private func invalidateSpendAskRecordLocked(
+        askId: String,
+        reason: String,
+        nowMs: Int64
+    ) throws {
+        try runStatement(
+            """
+            UPDATE spend_ask_records
+            SET status = 'invalidated_source_revoked',
+                currency_totals_json = NULL,
+                coverage_json = NULL,
+                invalidation_reason = ?,
+                updated_at_ms = ?
+            WHERE id = ? AND status != 'invalidated_source_revoked';
+            """
+        ) { stmt in
+            sqlite3_bind_text(stmt, 1, reason, -1, sqliteTransient)
+            sqlite3_bind_int64(stmt, 2, nowMs)
+            sqlite3_bind_text(stmt, 3, askId, -1, sqliteTransient)
+        }
+        try runStatement(
+            "DELETE FROM spend_ask_source_refs WHERE ask_id = ?;"
+        ) { stmt in
+            sqlite3_bind_text(stmt, 1, askId, -1, sqliteTransient)
         }
     }
 
@@ -356,35 +330,6 @@ extension SQLiteTimelineStore: SpendAskStore {
             }
         }
         return ids
-    }
-
-    private func currentExpenseEntryFingerprintsLocked(sourceId: String) throws -> [String: String] {
-        guard let db else { throw TimelineStoreError.storageUnavailable("Database closed") }
-        let sql = """
-            SELECT entry_id, fingerprint
-            FROM space_entries
-            WHERE source_id = ? AND lower(category_key) = 'expense';
-            """
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            throw TimelineStoreError.storageUnavailable(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, sourceId, -1, sqliteTransient)
-        var map: [String: String] = [:]
-        while true {
-            let step = sqlite3_step(stmt)
-            if step == SQLITE_ROW {
-                if let entryId = columnText(stmt, 0), let fp = columnText(stmt, 1) {
-                    map[entryId] = fp
-                }
-            } else if step == SQLITE_DONE {
-                break
-            } else {
-                throw TimelineStoreError.storageUnavailable(lastErrorMessage())
-            }
-        }
-        return map
     }
 
     private func sourceIdsForAskLocked(askId: String) throws -> [String] {

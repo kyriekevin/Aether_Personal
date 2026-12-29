@@ -185,7 +185,7 @@ struct PersonalApp: App {
 
         spacesVM.onDidMutateSources = {
             _ = spendVM.reload()
-            _ = spendAskVM.reload()
+            spendAskVM.handleSourcesMutated()
             _ = experimentVM.reload()
             _ = devicesVM.reload()
             _ = todayVM.reload()

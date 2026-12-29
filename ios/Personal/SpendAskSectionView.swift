@@ -28,9 +28,12 @@ struct SpendAskWorkspaceSection: View {
                 manualFallbackCard(prompt: fallbackPrompt)
             }
 
-            if viewModel.records.isEmpty && viewModel.pendingClarification == nil && !viewModel.isProcessing {
+            if viewModel.records.isEmpty
+                && viewModel.pendingClarification == nil
+                && viewModel.manualFallbackPrompt == nil
+                && !viewModel.isProcessing {
                 emptyAskGuideCard
-            } else {
+            } else if !viewModel.records.isEmpty {
                 ForEach(viewModel.records) { record in
                     SpendAskResultCardView(
                         record: record,
@@ -93,8 +96,8 @@ struct SpendAskWorkspaceSection: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("timeline.ask.error")
 
-            HStack(spacing: 12) {
-                if viewModel.canRetryEvaluation {
+            if viewModel.canRetryEvaluation {
+                AdaptiveRow(horizontalSpacing: 12, verticalSpacing: 8) {
                     Button {
                         _ = viewModel.retryLastEvaluation()
                     } label: {
@@ -106,8 +109,15 @@ struct SpendAskWorkspaceSection: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.indigo)
                     .accessibilityIdentifier("timeline.ask.retryButton")
+                } trailing: {
+                    Button("知道了") {
+                        viewModel.dismissMessages()
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .frame(minWidth: 72, minHeight: 44, alignment: .leading)
+                    .accessibilityIdentifier("timeline.ask.error.dismiss")
                 }
-
+            } else {
                 Button("知道了") {
                     viewModel.dismissMessages()
                 }
@@ -717,7 +727,7 @@ private struct SpendAskCustomRangeSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("选择当地日期范围（左闭右闭）") {
+                Section("选择当地日期范围（包含起止当天）") {
                     DatePicker("开始日期", selection: $startDate, displayedComponents: .date)
                         .accessibilityIdentifier("spendAsk.customRange.startDate")
                     DatePicker("结束日期", selection: $endDate, displayedComponents: .date)
