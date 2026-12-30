@@ -4,7 +4,7 @@
 
 ## 直接给 Gemini
 
-> 在 /Users/zyz/dev/Personal 工作。先读 README.md 和 GEMINI.md，按其中的 Forge 规范只实现 PA-01。用合成数据，在独立工作区做断网保存、强退恢复、重复提交和写入失败的实际演示。按票提交逐项证据，遇阻指出缺口，不触碰真实 Persona 或 Atlas，不发布，不继续下一票。
+> 在 ~/dev/Personal 工作。先读 README.md 和 GEMINI.md，按其中的 Forge 规范只实现 PA-01。用合成数据，在独立工作区做断网保存、强退恢复、重复提交和写入失败的实际演示。按票提交逐项证据，遇阻指出缺口，不触碰真实 Persona 或 Atlas，不发布，不继续下一票。
 
 ## 建议批次
 

@@ -43,7 +43,7 @@ for n in sorted(done):require(graph[n]<=done,n+' missing predecessors '+','.join
 front=[n for n in files if n not in done and graph[n]<=done]
 if args.ticket:
     n=args.ticket; require(n in files,'unknown ticket'); require(n in front,n+' already done or blocked by '+','.join(sorted(graph[n]-done)))
-    print('Read /Users/zyz/dev/Aether_Forge/skills/pstack/poteto-mode/worker.md before anything else.')
+    print('Read ~/dev/Aether_Forge/skills/pstack/poteto-mode/worker.md before anything else.')
     print(f'只实施 PA-{n}。工作区 {root}，读 GEMINI.md、README.md、PRODUCT.md、BASELINE.md、父规格和 {files[n]}。复核依赖回执后按本票 Gemini execution 做 TDD。只用合成数据，不动真实 Persona 或外部仓库，不发布。按 AC 交实测回执，阻塞如实报告，停在本票。')
 else:
     print(f'PASS {len(files)} tickets / {sum(map(len,graph.values()))} edges / {stories} ticket stories / {count} AC / forward-only DAG / index links')
